@@ -194,7 +194,7 @@ Air only, with no sonar, from a stationary condition to Mach 2.3. Aircraft geome
 
 ## 11. Measurement and release
 
-- [ ] Windows installer: try an install and uninstall on a clean PC. *Now: `python build.py` (or `build.py installer`) makes dist/RCSTestRange-<version>-setup.exe with Inno Setup from [installer.iss](installer.iss); built from the 0.1.2 build, not yet installed.*
+- [ ] Windows installer: try an install and uninstall on a clean PC. *Now: `python build.py` (or `build.py installer`) makes dist/RCSTestRange-<version>-setup.exe with Inno Setup from [installer.iss](installer.iss); built for 0.1.3 and published with the release, not yet installed.*
 
 ## 12. Missing material data
 
