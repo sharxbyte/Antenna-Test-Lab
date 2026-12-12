@@ -5,28 +5,31 @@ import json
 
 import numpy as np
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QLineEdit, QListWidget, QListWidgetItem, QMenu,
-                               QMessageBox, QSlider, QSplitter, QStackedWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem,
+                               QMenu, QMessageBox, QProgressBar, QSlider, QSplitter, QStackedWidget, QVBoxLayout, QWidget)
 
-from .. import air, defence, simulate
+from .. import air, defence, route, simulate
+from . import effects, markers
 from ..const import C0
 from ..model import face_geometry
 from ..materials import library
 from ..ocean import noise_in_beam, speed_at
 from ..project import apply_preset, presets
 from ..rcs import dbsm
-from ..terrain import MAP_TYPES, fetch_map, read_map
-from .. import flight, hot, tunnel
+from ..terrain import MAP_TYPES, MAX_FETCH_WIDTH_M, fetch_map, read_map
+from .. import hot
 from . import theme
 from .glow_panel import Glow
 from .plots import XYPlot
 from .view3d import View3D
-from .widgets import Choice, Number, Panel, Strips, Tabs, button, check, label, row
+from .widgets import Choice, Job, Number, Panel, Strips, Tabs, button, check, label, row
 
 GRID = [1, 10, 100, 1000, 10_000, 100_000]
-RING = ["accent", "weak", "error", "detected"]        # colours of defence.STATES
+RING = ["accent", "weak", "error", "detected", "error", "detected"]        # colours of defence.STATES
 RING_TEXT = ["the aircraft has not come within detection range", "within detection range, but not detected within reach of a weapon",
-             "detected within reach of a weapon", "it has left, and was never detected within reach of a weapon"]
+             "detected within reach of a weapon, and a shot can meet it", "it has left, and was never detected within reach of a weapon",
+             "the shot has met it", "detected within reach, but it left before any shot could meet it"]
+RANK = [0, 2, 4, 1, 5, 3]                                                  # how serious each of defence.STATES is
 FOGS = [("None", 0.0), ("Light: 1 km of sight", 1000.0), ("Medium: 300 m of sight", 300.0), ("Thick: 50 m of sight", 50.0)]
 
 
@@ -37,26 +40,6 @@ def dist_text(m):
 def _disc(n=24):
     a = np.linspace(0, 2 * np.pi, n, endpoint=False)
     return np.stack([np.cos(a), np.sin(a)], 1)
-
-
-def _marker(kind):
-    """Simple shapes standing on z = 0, about one unit tall."""
-    c = _disc(16)
-    n = len(c)
-    if kind == "radar":                       # a mast with a dish
-        prof = [(.18, 0), (.05, .12), (.05, .6), (.36, .8), (.36, .9), (0, .72)]
-    elif kind == "sonar":                     # a ball on a stem
-        prof = [(.04, .9), (.04, .55), (.3, .42), (.36, .2), (.22, -.06), (0, -.12)]
-    elif kind == "defence":                   # a launch tube on a broad foot
-        prof = [(.4, 0), (.4, .16), (.16, .22), (.16, .9), (.1, .9), (0, .82)]
-    else:                                     # receiver: a slim aerial
-        prof = [(.16, 0), (.04, .08), (.04, .7), (.14, .8), (.04, .9), (0, 1.0)]
-    V = np.concatenate([np.c_[c * r, np.full(n, z)] for r, z in prof])
-    i = np.arange(n)
-    j = (i + 1) % n
-    F = np.concatenate([np.r_[np.c_[a * n + i, a * n + j, (a + 1) * n + j], np.c_[a * n + i, (a + 1) * n + j, (a + 1) * n + i]]
-                        for a in range(len(prof) - 1)])
-    return V, F
 
 
 class RangeTab(QWidget):
@@ -72,6 +55,10 @@ class RangeTab(QWidget):
         self.framed = False
         self.shown = []
         self._hot = {}                                 # object -> (what it was worked out for, failures and notes, the model)
+        self.terrain_job = None
+        self.anim = True                               # sensors turn and listen, and the weather moves, outside the Simulate tab too
+        self.idle_s = 0.0
+        self._size = {}                                # item -> size its marker is drawn at
 
         self.view = View3D()
         self.glow = Glow(self)
@@ -82,7 +69,7 @@ class RangeTab(QWidget):
         self.view.asked.connect(self.ask)
         self.view.moved.connect(self.on_camera)
         self.ground_timer = QTimer(self, singleShot=True, interval=120)
-        self.ground_timer.timeout.connect(self.draw_ground)
+        self.ground_timer.timeout.connect(lambda: (self.draw_ground(), self.draw_weather(), self.view.redraw()))
 
         self.tabs = Tabs(["Site", "Objects", "Simulate"])
         self.tabs.changed.connect(self.on_tab)
@@ -127,6 +114,8 @@ class RangeTab(QWidget):
         self.timeline.hide()
         self.timer = QTimer(self, interval=33)
         self.timer.timeout.connect(self.tick)
+        self.idle = QTimer(self, interval=66)
+        self.idle.timeout.connect(self.idle_tick)
 
         left = QWidget()
         lv = QVBoxLayout(left)
@@ -142,6 +131,21 @@ class RangeTab(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(sp)
+        self.terrain_job_panel = QWidget(objectName="panel")
+        terrain_lay = QHBoxLayout(self.terrain_job_panel)
+        self.terrain_status = label("")
+        self.terrain_progress = QProgressBar()
+        self.terrain_progress.setRange(0, 1000)
+        self.terrain_progress.setFixedWidth(220)
+        self.terrain_progress.setTextVisible(False)
+        self.terrain_stop = button("Stop terrain download", self.stop_terrain_fetch)
+        terrain_lay.addWidget(self.terrain_status, 1)
+        terrain_lay.addWidget(self.terrain_progress)
+        terrain_lay.addWidget(self.terrain_stop)
+        lay.addWidget(self.terrain_job_panel)
+        self.terrain_job_panel.hide()
+        self.terrain_progress.hide()
+        self.terrain_stop.hide()
 
     @property
     def p(self):
@@ -150,7 +154,7 @@ class RangeTab(QWidget):
     # ------------------------------------------------------------ state
     def get_state(self):
         return dict(side=self.tabs.index(), sel=self.sel, t=self.t, camera=self.view.camera_state(), speed=self.speed.value(),
-                    row=self.strips.sel, signal=self.signal_b.isChecked(), glow=dict(self.glow.o))
+                    row=self.strips.sel, signal=self.signal_b.isChecked(), glow=dict(self.glow.o), anim=self.anim)
 
     def set_state(self, s):
         self.playing = False
@@ -161,6 +165,7 @@ class RangeTab(QWidget):
         self.strips.sel = s.get("row", 0)
         self.signal_b.setChecked(s.get("signal", False))
         self.glow.o = {**Glow.OPT, **s.get("glow", {})}
+        self.anim = s.get("anim", True)
         self.tabs.set(s.get("side", 1))
 
     def refresh(self):
@@ -172,6 +177,7 @@ class RangeTab(QWidget):
             self.sel = None
         self.build()
         self.draw()
+        self.keep_moving()
 
     def build(self):
         (self.build_site, self.build_objects, self.build_sim)[self.tabs.index()]()
@@ -185,6 +191,7 @@ class RangeTab(QWidget):
             self.timer.stop()
         self.build()
         self.draw()
+        self.keep_moving()
 
     def home(self):
         self.framed = True
@@ -363,6 +370,77 @@ class RangeTab(QWidget):
         self.build_site()
         self.draw()
 
+    def install_map(self, m):
+        if self.p.site.map is not None:
+            b = QMessageBox.StandardButton
+            a = QMessageBox.question(self, "Replace terrain map?",
+                                     "Save the current project with its terrain map before replacing it?",
+                                     b.Save | b.Discard | b.Cancel)
+            if a == b.Cancel or (a == b.Save and not self.win.save()):
+                return False
+        self.set_map(m)
+        return True
+
+    def start_terrain_download(self, args):
+        if self.terrain_job is not None:
+            self.terrain_status.setText("A terrain download is already running")
+            self.terrain_job_panel.show()
+            return
+        owner = self.p
+        job = self.terrain_job = Job(lambda progress, stop: fetch_map(*args, progress=progress, stop=stop))
+        self.terrain_status.setText("Downloading terrain…")
+        self.terrain_job_panel.show()
+        self.terrain_progress.setValue(0)
+        self.terrain_progress.show()
+        self.terrain_stop.show()
+        job.progressed.connect(lambda x: self.terrain_progress.setValue(int(1000 * x)))
+
+        def finish():
+            if self.terrain_job is not job:
+                return False
+            self.terrain_job = None
+            self.terrain_progress.hide()
+            self.terrain_stop.hide()
+            return True
+
+        def done(m):
+            if not finish() or job.stopped:
+                return
+            if self.win.p is not owner:
+                self.terrain_status.setText("The project changed; the downloaded map was not applied.")
+                return
+            if self.install_map(m):
+                self.terrain_job_panel.hide()
+            else:
+                self.terrain_status.setText("The existing terrain map was kept.")
+
+        def failed(error):
+            if finish():
+                self.terrain_status.setText("Terrain download stopped" if job.stopped else f"Terrain download failed: {error}")
+
+        job.finished_ok.connect(done)
+        job.failed.connect(failed)
+        job.start()
+
+    def stop_terrain_fetch(self):
+        if self.terrain_job is not None:
+            self.terrain_job.stopped = True
+            self.terrain_status.setText("Stopping terrain download…")
+
+    def stop_terrain_before_leaving(self):
+        job = self.terrain_job
+        if job is None:
+            return True
+        self.stop_terrain_fetch()
+        if not job.wait(10_000):
+            return False
+        if self.terrain_job is job:
+            self.terrain_job = None
+            self.terrain_job_panel.hide()
+            self.terrain_progress.hide()
+            self.terrain_stop.hide()
+        return True
+
     def import_map(self):
         f, _ = QFileDialog.getOpenFileName(self, "Import map", "", "Maps (" + " ".join("*" + e for e in MAP_TYPES) + ")")
         if f:
@@ -370,7 +448,7 @@ class RangeTab(QWidget):
 
     def load_map(self, f):
         try:
-            self.set_map(read_map(f))
+            self.install_map(read_map(f))
         except LookupError:
             d = QDialog(self)
             d.setWindowTitle("Size of the map")
@@ -386,7 +464,7 @@ class RangeTab(QWidget):
             lay.addRow(b)
             if d.exec():
                 try:
-                    self.set_map(read_map(f, w.value(), lo.value(), hi.value()))
+                    self.install_map(read_map(f, w.value(), lo.value(), hi.value()))
                 except (ValueError, OSError) as e:
                     self.win.message(str(e), "error")
         except Exception as e:                         # damaged files fail in many ways
@@ -397,9 +475,13 @@ class RangeTab(QWidget):
         d.setWindowTitle("Fetch terrain")
         lay = QFormLayout(d)
         lay.addRow(label("This downloads Copernicus elevation data from Amazon's open data store. Only the names of the "
-                         "one-degree map squares are sent. Heights include buildings and trees."))
-        la, lo = Number(0, "°", 1, -85, 85, 5), Number(0, "°", 1, -180, 180, 5)
-        sz = Number(20, "km", 1, 1, 300, 1)
+                         "one-degree map squares are sent. Heights include buildings and trees. The default width covers "
+                         "the full 612 km radius of the range grid; a large download may take a while."))
+        settings = self.win.settings
+        la = Number(float(settings.value("terrain/fetch_lat", 0)), "°", 1, -85, 85, 5)
+        lo = Number(float(settings.value("terrain/fetch_lon", 0)), "°", 1, -180, 180, 5)
+        sz = Number(float(settings.value("terrain/fetch_width_km", MAX_FETCH_WIDTH_M / 1000)), "km", 1, 1,
+                    MAX_FETCH_WIDTH_M / 1000, 1)
         lay.addRow("Latitude (north is positive)", la)
         lay.addRow("Longitude (east is positive)", lo)
         lay.addRow("Width", sz)
@@ -410,7 +492,10 @@ class RangeTab(QWidget):
         lay.addRow(b)
         if d.exec():
             a = la.value(), lo.value(), sz.value() * 1000
-            self.win.start(lambda prog, stop: fetch_map(*a, progress=prog), self.set_map, "Downloading terrain")
+            settings.setValue("terrain/fetch_lat", a[0])
+            settings.setValue("terrain/fetch_lon", a[1])
+            settings.setValue("terrain/fetch_width_km", a[2] / 1000)
+            self.start_terrain_download(a)
 
     # ------------------------------------------------------------ Objects
     def build_objects(self):
@@ -503,11 +588,6 @@ class RangeTab(QWidget):
             P.field("Climb", Number(it.path["climb"], "m/s", 1, -5000, 5000, 2, fn=path("climb")))
         elif k == "waypoints":
             self.waypoints(P, it)
-        bad, old = self.flight_check(it)
-        for a, b, why in bad:
-            P.add(label(f"From {a:.0f} to {b:.0f} s it cannot fly this path: {why}.", "warn"))
-        if old:
-            P.add(label("The shape or its flight settings changed since the Wind Tunnel checked what it can fly, so this path is not checked.", "warn"))
         fails, notes = self.heat_check(it)
         for f in fails:
             P.add(label(f.text() + ".", "warn"))
@@ -567,6 +647,19 @@ class RangeTab(QWidget):
             P.field("Range", Number(it.reach, "km", 1e-3, .01, 1000, 2, fn=put("reach", True)))
         else:
             P.add(label(f"{s.text()}: {R / 1000:g} km." if s.guess else s.text() + ".", "warn" if s.guess else "muted"))
+        P.field("Ready shots from", Choice([("The system's figure", False), ("Typed value", True)], it.rounds is not None,
+                                           lambda v: put("rounds", True)((s.ready or 1) if v else None)))
+        if it.rounds is not None:
+            P.field("Ready shots", Number(it.rounds, "", 1, 0, 100_000, 0, fn=lambda v: put("rounds")(int(v))))
+        guess = lambda k: " (educated guess)" if k in s.estimated else ""
+        P.add(label(". ".join([
+            f"Reacts in {s.reaction:g} s{guess('reaction')}" if s.reaction is not None else "Reaction time not known: taken as instant",
+            "Its shot arrives at once" if s.guidance == "laser" else f"Its shot flies at {s.flies:,.0f} m/s{guess('speed')}" if s.flies else "Shot speed not known: taken as instant",
+            "No ammunition count known: it never runs out" if it.rounds is None and s.ready is None else
+            f"{it.rounds if it.rounds is not None else s.ready} shots ready{'' if it.rounds is not None else guess('ready')}"
+            + (f", {s.between:g} s apart{guess('between')}" if s.between else ""),
+            f"A shot that arrives destroys the aircraft {100 * s.kill:.0f}% of the time" if s.kill is not None else "Every shot that arrives destroys the aircraft"])
+            + "." + (" Aimed by hand." if s.manual else ""), "muted"))
         o = self.ring_object()
         more = [defence.GUIDES[s.guidance]]
         if s.ceiling is not None:
@@ -598,21 +691,33 @@ class RangeTab(QWidget):
         r = self.result()
         if self.tabs.index() != 2 or not r or self.stale():
             return {}
-        i, out, rank = int(np.argmin(np.abs(np.asarray(r["t"]) - self.t))), {}, [0, 2, 3, 1]
+        i, out = int(np.argmin(np.abs(np.asarray(r["t"]) - self.t))), {}
         for a in r.get("answers", []):
             k = int(a["state"][i])
-            out[a["item"]] = max(k, out.get(a["item"], k), key=rank.__getitem__)
+            out[a["item"]] = max(k, out.get(a["item"], k), key=RANK.__getitem__)
         return out
 
-    def flight_check(self, it):
-        """(parts of the path that the Wind Tunnel figures say it cannot fly, whether those figures are out of date)."""
-        m = self.p.model(it.model) if it.kind == "object" and it.path["kind"] != "still" else None
-        env = self.p.results.get("envelopes", {}).get(str(it.model)) if m else None
-        if not env:
-            return [], False
-        if env["key"] != tunnel.envelope_key(m):
-            return [], True
-        return flight.path_problems(it, env, self.p.sim["duration"], env["hover"]), False
+    # PARKED: flight envelopes need engine thrust and trim, which are out of scope; kept for reimplementation. Called from build_objects (warnings under the path) and draw (red path parts), as below.
+    # def flight_check(self, it):
+    #     """(parts of the path that the Wind Tunnel figures say it cannot fly, whether those figures are out of date)."""
+    #     m = self.p.model(it.model) if it.kind == "object" and it.path["kind"] != "still" else None
+    #     env = self.p.results.get("envelopes", {}).get(str(it.model)) if m else None
+    #     if not env:
+    #         return [], False
+    #     if env["key"] != tunnel.envelope_key(m):
+    #         return [], True
+    #     return flight.path_problems(it, env, self.p.sim["duration"], env["hover"]), False
+    # In draw(), after the path line:
+    # for k, (a, b, why) in enumerate(self.flight_check(it)[0]):
+    #     Q = it.position(np.linspace(a, max(b, a + 1e-3), 60))
+    #     v.lines(f"path{it.id}bad{k}", Q, np.c_[np.arange(59), np.arange(1, 60)], "error", 5, 1)
+    #     v.label(f"path{it.id}why{k}", Q[30], f"Cannot fly this: {why}", "error")
+    # In build_objects(), after the path fields:
+    # bad, old = self.flight_check(it)
+    # for a, b, why in bad:
+    #     P.add(label(f"From {a:.0f} to {b:.0f} s it cannot fly this path: {why}.", "warn"))
+    # if old:
+    #     P.add(label("The shape or its flight settings changed since the Wind Tunnel checked what it can fly, so this path is not checked.", "warn"))
 
     def heat_check(self, it):
         """(layer failures along the path, what could not be checked). Kept until the path, the model or a material changes."""
@@ -628,6 +733,8 @@ class RangeTab(QWidget):
         fast = hot.path_speed(it, np.linspace(0, self.p.sim["duration"], 60)).max() > 150
         return fails, notes if fast or fails else []               # slower air warms the skin by less than about 11 degrees
 
+    HEIGHTS = [("Above sea level", "sea"), ("Above the start", "relative"), ("Above the ground", "terrain")]
+
     def waypoints(self, P, it):
         def edit(i, j):
             def f(v):
@@ -635,13 +742,38 @@ class RangeTab(QWidget):
                 self.p.item(it.id).path["points"][i][j] = v
                 self.changed()
             return f
-        for i, w in enumerate(it.path["points"]):
+
+        def leg(i, k, rebuild=True):
+            def f(v):
+                self.win.begin("Change leg", f"{it.id}l{i}{k}")
+                q = self.p.item(it.id)
+                q.path["legs"] = route.legs_of(q.path)
+                q.path["legs"][i][k] = v
+                if k == "shape" and v == "line":
+                    q.path["legs"][i].update(h1=None, h2=None)
+                self.changed(rebuild)
+            return f
+        legs = route.legs_of(it.path)
+        for i, (w, g) in enumerate(zip(it.path["points"], legs)):
             P.field(f"{i + 1}. East, north", row(Number(w[0], "m", digits=0, fn=edit(i, 0)), Number(w[1], "m", digits=0, fn=edit(i, 1))))
             P.field("Height, speed", row(Number(w[2], "m", digits=0, fn=edit(i, 2)), Number(w[3], "m/s", lo=.01, digits=1, fn=edit(i, 3))))
+            P.field("Leg to it", row(Choice([("Line", "line"), ("Spline", "spline")], g["shape"], leg(i, "shape")),
+                                     Choice(self.HEIGHTS, g["mode"], leg(i, "mode"))))
+            if g["shape"] == "spline" and (g["h1"] is not None or g["h2"] is not None):
+                P.add(button("Smooth handles", lambda i=i: (leg(i, "h1", False)(None), leg(i, "h2")(None)),
+                             "Place this leg's handles so the route runs on smoothly"))
+        if any(g["shape"] == "spline" for g in legs):
+            P.add(label("Drag the round handles on the map to bend a spline leg, or the waypoints to move them.", "muted"))
+        if it.path["points"]:
+            P.add(label("Height means what the leg's choice says: above sea level, above where the route starts, or a clearance "
+                        "held over the ground. After the last waypoint the route goes on straight along its last direction.", "muted"))
 
         def drop():
             self.win.begin("Remove waypoint")
-            self.p.item(it.id).path["points"].pop()
+            q = self.p.item(it.id)
+            q.path["points"].pop()
+            if q.path.get("legs"):
+                q.path["legs"] = q.path["legs"][:len(q.path["points"])]
             self.changed(True)
         b = button("Remove last", drop)
         b.setEnabled(bool(it.path["points"]))
@@ -756,6 +888,7 @@ class RangeTab(QWidget):
             P.add(label("These are starting values, not figures for a real system.", "muted"))
 
     def changed(self, rebuild=False):
+        self.p.refresh_routes()
         self.win.touch()
         if rebuild:
             QTimer.singleShot(0, self.build)          # the control that sent the change is still running
@@ -895,7 +1028,10 @@ class RangeTab(QWidget):
             it = self.p.item(a["item"])
             if a["object"] == x["object"] and it is not None and (it.kind == "defence" or it.id == x["receiver"]):
                 when = "no alert" if a["alert"] is None else f"alert at {a['alert']:.0f} s, " + (
-                    "never within reach" if a["reached"] is None else f"within reach at {a['reached']:.0f} s")
+                    "never within reach" if a["reached"] is None else f"within reach at {a['reached']:.0f} s") + (
+                    "" if a["reached"] is None else f", no shot: {a['why']}" if a.get("hit") is None
+                    else f", fired at {a['launch']:.1f} s, met at {a['hit']:.1f} s" + (
+                        f", {len(a['shots'])} shots" if len(a.get("shots", [])) > 1 else "") + f", {100 * a.get('chance', 1):.0f}% chance destroyed")
                 lines.append(f"{it.name}, {it.system or 'typed range'}: {when}" if it.kind == "defence" else f"Answered by {it.system or 'typed range'}: {when}")
         h = next((h for h in self.result().get("heat", []) if h["object"] == x["object"]), None)
         if h is not None and np.isfinite(h["hottest"][i]):
@@ -936,7 +1072,132 @@ class RangeTab(QWidget):
         self.glow.follow()
         self.place_items()
         self.draw_signals()
+        self.draw_weather()
         self.view.redraw()
+
+    # ------------------------------------------------------------ animation
+    def anim_time(self):
+        """Time that drives the animations: the range time in the Simulate tab, a running clock elsewhere."""
+        return self.t if self.tabs.index() == 2 else self.idle_s
+
+    def keep_moving(self):
+        """Run the idle clock while this tab shows Site or Objects, and something on the range moves."""
+        moves = any(i.kind in ("radar", "receiver", "sonar", "defence") for i in self.p.items) or self.p.site.weather.get("rain") \
+            or self.p.site.weather.get("cloud")
+        if self.anim and moves and self.tabs.index() != 2 and self.isVisible():
+            self.idle.start()
+        else:
+            self.idle.stop()
+
+    def idle_tick(self):
+        if not self.isVisible() or self.tabs.index() == 2 or not self.anim:
+            self.idle.stop()
+            return
+        self.idle_s += self.idle.interval() / 1000
+        self.place_items()
+        self.draw_effects()
+        self.draw_weather()
+        self.view.redraw()
+
+    def toggle_animation(self):
+        self.anim = not self.anim
+        self.keep_moving()
+        self.draw()
+
+    def aim_of(self, e, rows=()):
+        """(bearing, elevation) in degrees of an emitter's beam now."""
+        t, up = self.anim_time(), e.elevation
+        if e.aim == "rotate":
+            return (e.bearing + e.rpm * 6 * t) % 360, up
+        if e.aim == "fixed":
+            return e.bearing + (e.headings(self.now())[0] - e.heading if e.path["kind"] != "still" else 0), up
+        o = next((self.p.item(x["object"]) for x, _ in rows), None) or next((o for o in self.p.items if o.kind == "object"), None)
+        if o is None:
+            return e.bearing, up
+        d = o.position(self.now())[0] - e.position(self.now())[0]
+        return effects.bearing(d), float(np.degrees(np.arctan2(d[2], np.hypot(d[0], d[1]))))
+
+    def facing(self, it):
+        """Bearing a marker faces: a radar along its beam, a defence at what it has detected, or sweeping while it waits."""
+        if it.kind == "radar":
+            return self.aim_of(it)[0]
+        if it.kind != "defence":
+            return it.heading
+        t, r = self.now(), self.result()
+        if r and not self.stale():
+            for a in r.get("answers", []):
+                if a["item"] == it.id and a["reached"] is not None and t >= a["reached"] and (a.get("hit") is None or t < a["hit"] + effects.BURST):
+                    o = self.p.item(a["object"])
+                    if o is not None:
+                        aim = a["at"] if a.get("at") is not None and t >= (a.get("launch") or 0) else o.position(t)[0]
+                        return effects.bearing(np.asarray(aim) - it.position(t)[0])
+        return it.heading + (25 * np.sin(2 * np.pi * self.anim_time() / 8) if self.anim else 0)
+
+    def draw_effects(self):
+        """Listening rings, sonar pings, shots in flight and bursts."""
+        v, t, now = self.view, self.anim_time(), self.now()
+        v.remove("fx")
+        hearing = set()
+        r = self.result() if self.tabs.index() == 2 and not self.stale() else None
+        if r:
+            i = int(np.argmin(np.abs(np.asarray(r["t"]) - now)))
+            hearing = {x["receiver"] for x in r["rows"] if int(x["state"][i]) == simulate.DETECTED}
+        if self.anim or self.tabs.index() == 2:
+            for it in self.p.items:
+                if it.kind not in ("receiver", "sonar") or it.id not in self._size:
+                    continue
+                s, P = self._size[it.id], it.position(now)[0]
+                sonar = it.kind == "sonar"
+                for k, f in enumerate(effects.rings(t, effects.SONAR_PING if sonar else effects.PING)):
+                    V, S = effects.circle(P + [0, 0, .5 * s], s * (.6 + (4 if sonar else 2.4) * f))
+                    col = "outside" if sonar else "detected" if it.id in hearing else "muted"
+                    v.lines(f"fxring{it.id}_{k}", V, S, col, 2, .8 * (1 - f))
+        if not r:
+            return
+        for a in r.get("answers", []):
+            it = self.p.item(a["item"])
+            if it is None or a.get("hit") is None:
+                continue
+            k, s = f"{it.id}_{a['object']}", defence.reach_of(it)[1]
+            laser = s is not None and s.guidance == "laser"
+            for j, x in enumerate(a.get("shots") or [a]):
+                q = f"{k}_{j}"
+                if laser and x["hit"] <= now < x["hit"] + effects.BEAM:
+                    v.lines(f"fxbeam{q}", np.array([it.position(now)[0], x["at"]]), [[0, 1]], "error", 3, 1, front=True)
+                go = effects.shot(x, now, it.position(x["launch"])[0])
+                if go is not None and not laser:
+                    v.lines(f"fxtrail{q}", np.array([go[1], go[0]]), [[0, 1]], "weak", 2, .5, front=True)
+                    v.mesh(f"fxshot{q}", *effects.ball(go[0], effects.SHOT_DOT * self.px_at(go[0])), "weak", light=False)
+                f = effects.burst(x, now)
+                if f is not None:
+                    at = np.asarray(x["at"], float)
+                    v.mesh(f"fxburst{q}", *effects.ball(at, (8 + 30 * f) * self.px_at(at)), "weak" if f < .4 else "error", opacity=1 - .8 * f)
+
+    def px_at(self, P):
+        """Metres per screen point at a place."""
+        v = self.view
+        return float(np.linalg.norm(np.asarray(P) - v.eye()) * np.tan(np.radians(v.camera.GetViewAngle() / 2)) * 2 / max(v.height(), 1))
+
+    def draw_weather(self):
+        """Rain or snow, fog and cloud around where the camera looks."""
+        v = self.view
+        v.remove("wx")
+        w = {**air.CLEAR, **self.p.site.weather}
+        c = v.focus()
+        half = float(np.clip(.8 * v.distance(), 100.0, 60_000.0))
+        ground = lambda x, y: self.p.site.surface(x, y)
+        drops = effects.falling(w, c, half, ground, self.anim_time())
+        if drops:
+            kind, V, S = drops
+            if kind == "rain":
+                v.lines("wxrain", V, S, "outside", 1, .55)
+            else:
+                v.points("wxsnow", V, "text", 3)
+        for j, (V, F, op) in enumerate(effects.fog(w, c, half, ground)):
+            v.mesh(f"wxfog{j}", V, F, "hidden", opacity=op, light=False)
+        cl = effects.clouds(w, c, half, self.anim_time())
+        if cl:
+            v.mesh("wxcloud", *cl, "text", opacity=.35 + .3 * w["cloud_cover"] / 100, smooth=True)
 
     # ------------------------------------------------------------ mouse
     def ground_at(self, pt):
@@ -1029,6 +1290,27 @@ class RangeTab(QWidget):
                     self.place_new(g)
                 return True
             return kind in ("move", "release")
+        if kind == "press" and left and not mods & Qt.KeyboardModifier.ShiftModifier and (mk := self.mark_at(pt)):
+            self.drag = ("mark", *mk, False)
+            return True
+        if self.drag and self.drag[0] == "mark":
+            _, what, i, at, started = self.drag
+            it = self.p.item(self.sel)
+            if kind == "move":
+                if not started:
+                    self.win.begin("Move a waypoint" if what == "point" else "Bend a spline leg")
+                    self.drag = ("mark", what, i, at, True)
+                self.drag_mark(it, what, i, at, pt)
+                self.p.refresh_routes()
+                self.win.touch()
+                self.draw_items()
+                self.view.redraw()
+                return True
+            if kind == "release":
+                self.drag = None
+                self.build_objects()
+                self.draw()
+                return True
         if kind == "press" and left and not mods & Qt.KeyboardModifier.ShiftModifier:
             i = self.item_at(pt)
             if i is not None and i == self.sel:
@@ -1069,11 +1351,13 @@ class RangeTab(QWidget):
         if max(abs(g[0]), abs(g[1])) > e:
             self.win.message(f"That is outside the grid, which reaches {dist_text(e)} from the centre", "warn")
             return
-        kind, self.adding = self.adding, None
+        kind = self.adding
         if kind == "waypoint":
             it = self.p.item(self.sel)
             self.win.begin("Add waypoint")
             last = it.path["points"][-1] if it.path["points"] else [*it.pos, 50.0]
+            if it.path.get("legs"):                            # the new leg holds its height the way the last one did
+                it.path["legs"] = route.legs_of(it.path) + [route.leg(mode=route.legs_of(it.path)[-1]["mode"] if it.path["points"] else "sea")]
             it.path["points"].append([float(g[0]), float(g[1]), float(last[2]), float(last[3])])
         else:
             if kind == "sonar" and not self.p.site.is_water(g[0], g[1]):
@@ -1100,6 +1384,7 @@ class RangeTab(QWidget):
         self.glow.draw()
         self.draw_items()
         self.draw_signals()
+        self.draw_weather()
         self.view.redraw()
 
     def _axis(self, c, e, fine):
@@ -1184,16 +1469,14 @@ class RangeTab(QWidget):
                 rgb = (np.clip(np.array(theme.rgb(col)) * (.4 + sh * .7), 0, 1) * 255).astype(np.uint8)
                 v.mesh(f"item{it.id}", m.V, m.F, rgb=rgb, light=False)
             else:
-                V, F = _marker(it.kind)
+                V, F = markers.mesh(markers.shape_for(it.kind, defence.systems().get(it.system) if it.kind == "defence" else None))
                 v.mesh(f"item{it.id}", V, F, col if col == "accent" else {"radar": "weak", "sonar": "outside", "defence": "error"}.get(it.kind, "detected"))
-            if it.path["kind"] != "still":
+            if it.path["kind"] != "still" and it.moving():
                 t = np.linspace(0, self.p.sim["duration"], 200)
                 P = it.position(t)
                 v.lines(f"path{it.id}", P, np.c_[np.arange(199), np.arange(1, 200)], "accent", 2, .8)
-                for k, (a, b, why) in enumerate(self.flight_check(it)[0]):
-                    Q = it.position(np.linspace(a, max(b, a + 1e-3), 60))
-                    v.lines(f"path{it.id}bad{k}", Q, np.c_[np.arange(59), np.arange(1, 60)], "error", 5, 1)
-                    v.label(f"path{it.id}why{k}", Q[30], f"Cannot fly this: {why}", "error")
+                if it.id == self.sel and it.path["kind"] == "waypoints" and it.path["points"]:
+                    self.draw_handles(it)
                 fails = self.heat_check(it)[0]
                 if fails:
                     end = self.p.sim["duration"]
@@ -1208,6 +1491,65 @@ class RangeTab(QWidget):
                         v.label(f"path{it.id}hot{k}", at[0], f"{fs[0].time:.0f} s: {fs[0].layer} {hot.KINDS[fs[0].kind]}, {fs[0].celsius:.0f} °C at {fs[0].speed:.0f} m/s"
                                 + (f", and {len(fs) - 1} more" if len(fs) > 1 else ""), "error")
         self.place_items()
+
+    def route_marks(self, it):
+        """[(what, leg, place)] of the selected route: each waypoint ("point") and the handles of its spline legs ("h1", "h2")."""
+        out, legs = [], route.legs_of(it.path)
+        track = np.asarray(it.path.get("track") or [], float)
+        start = np.asarray(it.pos, float)
+        ends = [start] + [np.asarray(q[:3], float) for q in it.path["points"]]
+        a = start
+        for i, ((c1, c2), g) in enumerate(zip(route.handles(it.path, start), legs)):
+            b = ends[i + 1].copy()
+            if len(track):                                     # draw at the height the route really has there
+                b[2] = track[np.argmin(np.hypot(track[:, 0] - b[0], track[:, 1] - b[1])), 2]
+            out.append(("point", i, b))
+            if g["shape"] == "spline":
+                out += [("h1", i, np.r_[c1, a[2]]), ("h2", i, np.r_[c2, b[2]])]
+            a = b
+        return out
+
+    def draw_handles(self, it):
+        v, marks = self.view, self.route_marks(it)
+        pts = {k: [m[2] for m in marks if m[0] == k] for k in ("point", "h1", "h2")}
+        if pts["point"]:
+            v.points(f"path{it.id}points", np.array(pts["point"]), "accent", 11)
+        knobs = pts["h1"] + pts["h2"]
+        if knobs:
+            v.points(f"path{it.id}knobs", np.array(knobs), "s2", 10)
+            ends = {("point", m[1]): m[2] for m in marks if m[0] == "point"}
+            seg = []
+            for what, i, at in marks:
+                if what == "h1":
+                    seg += [ends[("point", i - 1)] if i else np.asarray(it.pos, float), at]
+                elif what == "h2":
+                    seg += [ends[("point", i)], at]
+            S = np.array(seg)
+            v.lines(f"path{it.id}arms", S, np.arange(len(S)).reshape(-1, 2), "s2", 1, .8)
+
+    def mark_at(self, pt):
+        """The waypoint or handle of the selected route under the pointer: (what, leg) or None."""
+        it = self.p.item(self.sel) if self.sel is not None else None
+        if it is None or it.path["kind"] != "waypoints" or not it.path["points"]:
+            return None
+        marks = self.route_marks(it)
+        xy, ok = self.view.project(np.array([m[2] for m in marks]))
+        d = np.where(ok, np.hypot(xy[:, 0] - pt.x(), xy[:, 1] - pt.y()), 1e9)
+        k = int(np.argmin(d))
+        return (marks[k][0], marks[k][1], marks[k][2]) if d[k] < 14 else None
+
+    def drag_mark(self, it, what, i, at, pt):
+        """Slide a waypoint or handle level, at its own height, to where the pointer is."""
+        o, d = self.view.ray(pt)
+        if abs(d[2]) < 1e-4:
+            return
+        g = o + d * (at[2] - o[2]) / d[2]
+        if what == "point":
+            it.path["points"][i][0], it.path["points"][i][1] = float(g[0]), float(g[1])
+            return
+        it.path["legs"] = route.legs_of(it.path)
+        anchor = np.asarray(it.pos if i == 0 else it.path["points"][i - 1], float)[:2] if what == "h1" else np.asarray(it.path["points"][i][:2], float)
+        it.path["legs"][i][what] = [float(g[0] - anchor[0]), float(g[1] - anchor[1])]
 
     def place_items(self):
         """Move markers to the current time and keep them large enough to see."""
@@ -1227,7 +1569,8 @@ class RangeTab(QWidget):
                     big.append(it.name)
             else:
                 s = 34 * px
-                v.place(f"item{it.id}", None, P, s)
+                self._size[it.id] = s
+                v.place(f"item{it.id}", effects.turn(self.facing(it)), P, s)
                 big.append(it.name)
             lit = self.glow.on_item(it.id)
             v.label(f"label{it.id}", P, it.name + ("" if lit is None else f" (reflection {lit:+.0f} dB)")
@@ -1262,6 +1605,7 @@ class RangeTab(QWidget):
         v = self.view
         v.remove("beam", "link", "flash", "ring")
         self.draw_rings()
+        self.draw_effects()
         if self.tabs.index() != 2:
             return
         t = self.now()
@@ -1272,18 +1616,11 @@ class RangeTab(QWidget):
             for x in r["rows"]:
                 seen.setdefault(x["emitter"], []).append((x, int(x["state"][i])))
         for e in self.p.emitters():
-            P, up = e.position(t)[0], e.elevation
+            P = e.position(t)[0]
             rows = seen.get(e.id, [])
-            if e.aim == "rotate":
-                b = (e.bearing + e.rpm * 6 * t) % 360
-            elif e.aim == "fixed":
-                b = e.bearing + (e.headings(t)[0] - e.heading if e.path["kind"] != "still" else 0)
-            else:
-                o = next((self.p.item(x["object"]) for x, _ in rows), None) or next((o for o in self.p.items if o.kind == "object"), None)
-                if o is None:
-                    continue
-                d = o.position(t)[0] - P
-                b, up = np.degrees(np.arctan2(d[0], d[1])), np.degrees(np.arctan2(d[2], np.hypot(d[0], d[1])))
+            if e.aim == "track" and not rows and not any(o.kind == "object" for o in self.p.items):
+                continue
+            b, up = self.aim_of(e, rows)
             w = max(e.beam_az, 1.5)
             L = min(e.limit, max([2 * v.distance()] + [1.3 * float(x["rt"][i]) for x, s in rows] if rows else [2 * v.distance()]))
             a = np.radians(b + np.linspace(-w / 2, w / 2, 18))

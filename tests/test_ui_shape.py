@@ -52,9 +52,16 @@ def ring(c, r=60, n=24):
     return [c + QPoint(round(r * np.cos(a)), round(r * np.sin(a))) for a in np.linspace(0, 2 * np.pi, n)]
 
 
-def press(tab, text):
-    next(b for b in tab.shape_panel.findChildren(QPushButton) if b.text() == text).click()
+def press(tab, text, panel=None):
+    next(b for b in (panel or tab.shape_panel).findChildren(QPushButton) if b.text() == text).click()
     spin(.2)
+
+
+def import_panel(tab):
+    """Front, size and symmetry live on the Import & symmetry tab only."""
+    tab.tabs.set(2)
+    spin(.1)
+    return tab.import_panel
 
 
 def settle(win, tab):                                                      # noqa: F811
@@ -113,9 +120,11 @@ def test_left_click_chooses_and_right_click_asks(ball, monkeypatch):
     QTest.mouseClick(v, R, pos=c + QPoint(40, 0))
     spin(.05)
     assert len(f) == 1 and ball.faces == f and {"Delete faces", "Group", "These faces are"} <= set(items(shown[1]))
-    items(items(shown[1])["These faces are"].menu())["Control surface"].trigger()
+    kinds = items(items(shown[1])["These faces are"].menu())
+    assert "Control surface" not in kinds                  # legacy marks stay static and are not offered for new faces
+    kinds["Intake cover"].trigger()
     spin(.1)
-    assert G.part_of(ball.m)[sorted(f)].tolist() == ["Control surface"] and ball.faces == f
+    assert G.part_of(ball.m)[sorted(f)].tolist() == ["Intake cover"] and ball.faces == f
     ball.set_mode("Node")
     QTest.mouseClick(v, L, pos=c)
     spin(.05)
@@ -197,11 +206,12 @@ def test_the_box_can_be_changed_until_enter(ball):
     d = QPoint(-30, 10)
     pull(v, L, [c, c + QPoint(-10, 0), c + d])                             # the inside moves it
     assert ball.faces == inside(a + d, b + QPoint(40, 20) + d)
+    kept = set(ball.faces)
     v.set_camera([*(v.focus() + [0, 0, v.distance()] + np.array([1e-3, 0, 0])), *v.focus()])
     spin(.3)
-    assert ball.faces == inside(a + d, b + QPoint(40, 20) + d)             # seen from above: what lies in it now
+    assert ball.faces == kept and v.box is None and "box_line" not in v.actors   # turning the view keeps the chosen faces
     ball.escape()
-    assert ball.faces == before and "box_line" not in v.actors             # back to what was chosen before it
+    assert before and not ball.faces                                       # with no box left, Esc chooses nothing
     pull(v, L, [a, c, b])
     got = set(ball.faces)
     QTest.keyClick(v, Qt.Key.Key_Return)
@@ -237,13 +247,13 @@ def test_groups_types_and_merging_in_the_panel(ball, monkeypatch):
     monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("Left", True))
     press(ball, "Rename…")
     assert ball.m.groups[0]["name"] == "Left"
-    press(ball, "Merge into one flat face")
+    press(ball, "Merge faces")
     n = face_geometry(ball.m.V, ball.m.F[sorted(ball.faces)])[1]
     assert ball.faces and np.ptp(n, axis=0).max() < 1e-9 and ball.m.mesh().is_watertight and set(np.nonzero(G.members(ball.m, 0))[0]) == ball.faces
 
 
 def test_symmetry_is_found_shown_and_kept(box):
-    press_check = next(x for x in box.shape_panel.findChildren(QCheckBox) if x.text().startswith("Symmetrical"))
+    press_check = next(x for x in import_panel(box).findChildren(QCheckBox) if x.text().startswith("Symmetrical"))
     press_check.click()
     spin(.2)
     m = box.m
@@ -257,7 +267,7 @@ def test_symmetry_is_found_shown_and_kept(box):
     box.sel.extrude(.05)
     assert np.allclose(np.ptp(box.m.V, axis=0), (.4, .4, .2)) and find_symmetry(box.m)[1] < 1e-9
     v = box.m.mesh().volume
-    press(box, "Copy left half")
+    press(box, "Copy left half", import_panel(box))
     assert np.isclose(box.m.mesh().volume, v) and "stayed the same" in box.win.msg.text()
 
 
@@ -339,9 +349,9 @@ def test_merge_similar_facets_of_the_chosen_faces(win, ball):              # noq
 
 def test_front_and_size(win, box):                                         # noqa: F811
     assert "l_front" in box.view.actors
-    press(box, "Left")
+    press(box, "Left", import_panel(box))
     assert np.allclose(np.ptp(box.m.V, axis=0), [.3, .4, .2])
-    field(box.shape_panel, "Length").setValue(13000)
+    field(box.import_panel, "Length").setValue(13000)
     spin(.2)
     assert np.allclose(np.ptp(box.m.V, axis=0), [13, 13 * 4 / 3, 13 * 2 / 3])
     win.undo()
@@ -385,21 +395,16 @@ def test_draw_freely_on_the_surface(ball):
     assert ball.op.sketch is None
 
 
-def test_marked_engine_in_the_wind_tunnel(win, box):                       # noqa: F811
+def test_marked_intake_and_exhaust_stay_openings_without_thrust(win, box):  # noqa: F811
+    """Engine operation and thrust are out of scope: marked faces are openings, and the Wind Tunnel shows no thrust panel."""
+    from rcsrange import openings
     _, n, _ = face_geometry(box.m.V, box.m.F)
     box.do("Mark", lambda x: G.mark(G.mark(x, np.nonzero(n[:, 0] > .9)[0], "Intake"), np.nonzero(n[:, 0] < -.9)[0], "Exhaust"))
+    assert sorted(f["kind"] for f in openings.marked(win.p.models[0])) == ["Exhaust", "Intake"]
     win.show_tab(2)
-    w = win.wind_tab
-    w.opt["flight"] = "powered"
-    w.change("mass")(2.0)
     spin(.2)
-    texts = " ".join(x.text() for x in w.panel.findChildren(QLabel))
-    assert "taken to have an engine" in texts
-    w.feature(("stack", 2), "ratio")(3.5)
-    w.feature(("stack", 1), "recovery", False)(.9)
-    spin(.2)
-    m = win.p.models[0]
-    assert m.stacks[2].jet["ratio"] == 3.5 and m.stacks[1].recovery == .9
+    texts = " ".join(x.text() for x in win.wind_tab.panel.findChildren(QLabel))
+    assert "engine" not in texts and "Thrust" not in texts
 
 
 def test_hover_shows_what_a_click_would_take(ball):

@@ -9,7 +9,8 @@ from rcsrange import openings as O
 from rcsrange import parts as G
 from rcsrange import simplify as S
 from rcsrange import thrust
-from rcsrange.model import (Model, _whole, both_faces, face_geometry, find_symmetry, mirror_half, morph, new_shape, refine, split_at_mirror, tidy)
+from rcsrange.model import (Model, _whole, both_faces, delete_faces, face_geometry, find_symmetry, mirror_half, morph, new_shape,
+                            refine, split_at_mirror, tidy)
 from rcsrange.project import Project
 from rcsrange.stack import Layer, Stack
 
@@ -127,13 +128,55 @@ def test_a_returned_patch_takes_the_body_beside_it():
     assert np.array_equal(x.face_stack, m.face_stack)
 
 
-def test_a_cover_lets_air_in_only_without_another_intake():
+def test_a_cover_is_an_intake_alongside_other_intakes():
     m = new_shape(1, "Box").edited()
     _, n, _ = face_geometry(m.V, m.F)
     front, back, top = (np.nonzero(n @ np.array(d) > .9)[0] for d in ([1, 0, 0], [-1, 0, 0], [0, 0, 1]))
     m = G.mark(G.mark(m, front, "Intake cover"), back, "Exhaust")
-    assert [f["kind"] for f in O.marked(m)] == ["Thrust port", "Intake"] and thrust.balance(m)["force"][0] > 0
-    assert {f["name"] for f in O.marked(G.mark(m, top, "Intake"))} == {"Intake", "Exhaust"}
+    assert [f["kind"] for f in O.marked(m)] == ["Exhaust", "Intake"]
+    m = G.mark(m, top, "Intake")
+    assert {f["name"] for f in O.marked(m)} == {"Intake", "Intake cover", "Exhaust"}
+
+
+# PARKED: tests for parked code (static aircraft scope); restore with the code they test.
+# def test_a_cover_is_an_intake_alongside_other_intakes_with_thrust():
+#     m = new_shape(1, "Box").edited()
+#     _, n, _ = face_geometry(m.V, m.F)
+#     front, back, top = (np.nonzero(n @ np.array(d) > .9)[0] for d in ([1, 0, 0], [-1, 0, 0], [0, 0, 1]))
+#     m = G.mark(G.mark(m, front, "Intake cover"), back, "Exhaust")
+#     result = thrust.balance(m)
+#     assert [f["kind"] for f in O.marked(m)] == ["Exhaust", "Intake"]
+#     assert result["rows"][0]["kind"] == "Exhaust" and result["rows"][0]["flow_used"] == pytest.approx(sum(x["flow"] for x in result["intakes"]))
+#     assert result["force"][0] > 0
+#     m = G.mark(m, top, "Intake")
+#     marked = O.marked(m)
+#     assert {f["name"] for f in marked} == {"Intake", "Intake cover", "Exhaust"}
+#     assert len(thrust.balance(m)["intakes"]) == 2
+
+
+# PARKED: tests for parked code (static aircraft scope); restore with the code they test.
+# def test_thruster_flow_leaves_the_remainder_for_residual_exhaust():
+#     m = new_shape(1, "Box").edited()
+#     _, n, _ = face_geometry(m.V, m.F)
+#     intake, exhaust = (np.nonzero(n @ np.array(d) > .9)[0] for d in ([1, 0, 0], [-1, 0, 0]))
+#     m = G.mark(G.mark(m, intake, "Intake"), exhaust, "Exhaust")
+#     port = O.new_feature("Thrust port", [0, 0, 0], [1, 0, 0], "Circle", .03, both=False)
+#     result = thrust.balance(replace(m, features=[port]))
+#     thruster = next(x for x in result["rows"] if x["kind"] == "Thrust port")
+#     outlet = next(x for x in result["rows"] if x["kind"] == "Exhaust")
+#     assert thruster["controllable"] and not outlet["controllable"]
+#     assert thruster["flow_used"] > 0 and outlet["flow_used"] > 0
+#     assert sum(x["flow_used"] for x in result["rows"]) == pytest.approx(sum(x["flow"] for x in result["intakes"]))
+#     assert result["unrouted"] == pytest.approx(0)
+
+
+def test_delete_faces_caps_the_hole_with_the_minimum_triangles():
+    m = new_shape(1, "Box").edited()
+    _, normals, _ = face_geometry(m.V, m.F)
+    faces = np.nonzero(normals[:, 0] > .9)[0]
+    assert len(faces) == 2
+    result = delete_faces(m, faces)
+    assert _whole(result.F) and len(result.F) == len(m.F)
 
 
 @pytest.mark.parametrize("solid", [True, False])
@@ -174,6 +217,41 @@ def test_faces_become_one_flat_face_and_the_mesh_stays_closed():
     assert _whole(x.F) and len(x.F) < len(m.F) and 0 < moved < .07 and np.ptp(n, axis=0).max() < 1e-9 and np.isclose(a.sum(), np.pi * (1 - .81), rtol=.05)
     assert set(on) == set(np.nonzero(G.members(x, 0))[0]) == set(np.nonzero(x.tags[:, 1] == 0)[0])
     assert abs(vol(x) / vol(m) - 1) < .002
+
+
+def test_drawn_seam_divides_adjacent_faces_into_two_flat_sections():
+    V = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], float)
+    m = Model(1, "Square", V, np.array([[0, 1, 2], [0, 2, 3]]))
+    edge = G.seam_edges(m, [0, 1], V[:, :2], [[0, 0], [1, 1]], .01)
+    assert edge.tolist() == [[0, 2]]
+    out, triangles, moved = G.divide_and_flatten(m, [0, 1], edge)
+    assert len(triangles) == 2 and moved == pytest.approx(0)
+    assert len(out.F) == 2 and np.allclose(face_geometry(out.V, out.F)[1], [0, 0, 1])
+
+
+def test_seam_blend_follows_a_round_fillet_between_the_two_sections():
+    """An L-shaped strip folded at x = z = 0. At a 90 degree turn the fillet's radius equals the blend width, its centre is at
+    (w, y, w), and nodes at least w from the fold stay where they were."""
+    prof = [(x, 0.0) for x in np.linspace(1, 0, 11)] + [(0.0, z) for z in np.linspace(.1, 1, 10)]
+    V = np.array([[x, y, z] for x, z in prof for y in (0.0, 1.0)])
+    F = np.array([f for i in range(len(prof) - 1) for f in ([2 * i, 2 * i + 2, 2 * i + 1], [2 * i + 1, 2 * i + 2, 2 * i + 3])])
+    m = Model(1, "Fold", V, F)
+    corner = 2 * 10                                    # the profile point at (0, 0)
+    seam = np.array([[corner, corner + 1]])
+    w = .3
+    out, tri, moved = G.divide_and_flatten(m, np.arange(len(F)), seam, blend=w)
+    assert len(out.F) == len(F) and len(tri) == len(F)
+    near = np.minimum(V[:, 0], V[:, 2]) < 1e-12
+    near &= np.maximum(V[:, 0], V[:, 2]) < w - 1e-9
+    r = np.linalg.norm(out.V[near][:, [0, 2]] - [w, w], axis=1)
+    assert r == pytest.approx(w)
+    assert np.allclose(out.V[~near], V[~near])
+    assert out.V[corner, [0, 2]] == pytest.approx([w * (1 - 1 / np.sqrt(2))] * 2)
+    assert moved == pytest.approx(np.sqrt(2) * w * (1 - 1 / np.sqrt(2)))
+    _, _, still = G.divide_and_flatten(m, np.arange(len(F)), seam)
+    assert still == pytest.approx(0, abs=1e-12)        # without a blend the fold stays a sharp crease
+    with pytest.raises(ValueError, match="greater than zero"):
+        G.divide_and_flatten(m, np.arange(len(F)), seam, blend=0)
 
 
 def test_merging_works_on_both_sides_and_across_the_middle():

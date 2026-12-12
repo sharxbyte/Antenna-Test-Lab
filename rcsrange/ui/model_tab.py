@@ -49,9 +49,14 @@ class ModelTab(QWidget):
         self.rigid = self.even_mesh = self.live = False
         self.quick = None
         self.stack_i, self.layer_i = 0, None
+        self._tile_sculpt_drafts = {}
+        self.tile_apply_b = self.tile_discard_b = None
         self.detail = 0
         self.fast_height = 11000.0
         self.drag = None
+        self.seam_pending = None
+        self.seam_tolerance, self.seam_smooth = 8.0, False
+        self.seam_round, self.seam_blend = False, None          # round fillet across the seam, and its width in m (None: 5% of the model)
         self._known, self._base = {}, None
         self.behind = False
         self.hot_at = None
@@ -62,9 +67,9 @@ class ModelTab(QWidget):
         self.view = View3D()
         self.view.grab_mouse = self.mouse
         self.view.clicked.connect(self.on_click)
-        self.view.lined.connect(lambda loop: self.op.sketch is not None and self.op.drawn(loop))
+        self.view.lined.connect(self.on_line)
         self.view.hovered.connect(self.on_hover)
-        self.view.left_drag = lambda: "turn" if self.m is None or self.tools.active() else "line" if self.op.sketch is not None else "box"
+        self.view.left_drag = lambda: "turn" if self.m is None or self.tools.active() else "line" if self.op.sketch is not None or self.seam_pending is not None else "box"
         self.sel = Choosing(self)
         self.pick = Choice([], fn=self.open)
         self.modes = {m: button(m, lambda m=m: self.set_mode(m), checkable=True) for m in ("Node", "Edge", "Face", "Area")}
@@ -85,9 +90,10 @@ class ModelTab(QWidget):
         bar.setObjectName("panel")
         self.pick.setMinimumWidth(180)
 
-        self.tabs = Tabs(["Shape", "Layers"])
+        self.tabs = Tabs(["Manipulate", "Layers", "Import & symmetry"])
         self.tabs.changed.connect(self.on_tab)
         self.shape_panel = Panel()
+        self.import_panel = Panel()
         self.sandwich = Sandwich()
         self.sandwich.setMinimumHeight(230)
         self.sandwich.picked.connect(self.pick_layer)
@@ -109,6 +115,7 @@ class ModelTab(QWidget):
         self.stack = QStackedWidget()
         self.stack.addWidget(self.shape_panel)
         self.stack.addWidget(layers)
+        self.stack.addWidget(self.import_panel)
         side = QWidget(objectName="panel")
         sv = QVBoxLayout(side)
         sv.setContentsMargins(0, 0, 0, 0)
@@ -186,12 +193,14 @@ class ModelTab(QWidget):
         self.draw()
 
     def build(self):
-        (self.build_shape, self.build_layers)[self.tabs.index()]()
+        (self.build_shape, self.build_layers, self.build_import)[self.tabs.index()]()
 
     def later(self):
         QTimer.singleShot(0, self.refresh)
 
     def on_tab(self, i):
+        if i != 0:
+            self.seam_pending = None
         self.stack.setCurrentIndex(i)
         if i == 1 and self.mode in ("Node", "Edge"):
             self.set_mode("Area")
@@ -200,6 +209,7 @@ class ModelTab(QWidget):
 
     def open(self, mid):
         if mid != self.mid:
+            self.seam_pending = None
             self.sel.drop()
             self.mid, self.quick, self.crease = mid, None, None
             self.nodes, self.faces, self.edges = set(), set(), set()
@@ -220,6 +230,10 @@ class ModelTab(QWidget):
             self.home()
 
     def escape(self):
+        if self.seam_pending is not None:
+            self.seam_pending = None
+            self.win.message("Seam drawing cancelled")
+            self.build_shape()
         if self.op.sketch is not None:
             self.op.finish(False)
         if self.tools.active():
@@ -249,6 +263,7 @@ class ModelTab(QWidget):
 
     # ------------------------------------------------------------ choosing nodes and faces
     def set_mode(self, k):
+        self.seam_pending = None
         self.mode = k
         for n, b in self.modes.items():
             b.setChecked(n == k)
@@ -455,6 +470,53 @@ class ModelTab(QWidget):
             new = cur - new if new and new <= cur else cur | new
         self.choose(new)
 
+    def on_line(self, line):
+        if self.seam_pending is not None:
+            self.seam_drawn(line)
+        elif self.op.sketch is not None:
+            self.op.drawn(line)
+
+    def start_seam(self):
+        if self.m is None or len(self.faces) < 2:
+            self.win.message("Select at least two adjacent faces before drawing a seam", "warn")
+            return
+        if self.m.mirror is not None:
+            self.win.message("Turn symmetry off before drawing a dividing seam", "warn")
+            return
+        blend = (self.seam_blend or .05 * self.m.size()) if self.seam_round else None
+        self.seam_pending = (np.array(sorted(self.faces), int), self.seam_tolerance, self.seam_smooth, blend)
+        self.sel.drop()
+        self.view.drop_box()
+        self.win.message("Draw a seam from one edge of the selected area to another. Esc cancels.")
+
+    def seam_drawn(self, line):
+        faces, tolerance, smooth, blend = self.seam_pending
+        self.seam_pending = None
+        line = np.asarray(line, float)
+        if smooth and len(line) > 2:
+            for _ in range(2):
+                line[1:-1] = (line[:-2] + 2 * line[1:-1] + line[2:]) / 4
+        try:
+            projected, _ = self.view.project(self.m.V)
+            seam = parts.seam_edges(self.m, faces, projected, line, tolerance)
+            before, result = self.m, []
+
+            def divide(model, *_):
+                new, triangles, moved = parts.divide_and_flatten(model, faces, seam, blend)
+                result.append((triangles, moved))
+                return new
+
+            self.edit("Divide and flatten faces", divide, faces=faces)
+            if self.m is not before and result:
+                self.faces = set(map(int, parts.found(self.m, result[0][0])))
+                self.selection_changed()
+                how = "with a rounded seam" if blend else "with a sharp crease"
+                self.win.message(f"Flattened two sections {how}; nodes moved by up to {result[0][1] * 1000:.3g} mm")
+        except (ValueError, RuntimeError, ImportError) as e:
+            self.win.message(str(e), "error")
+        finally:
+            self.build_shape()
+
     def mouse(self, kind, pt, buttons, mods):
         """Drag a selected node to bend the surface."""
         if self.m is None or self.tabs.index() != 0 or self.mode != "Node" or self.tools.active():
@@ -626,6 +688,7 @@ class ModelTab(QWidget):
         self.p.models.append(model)
         self.mid, self.nodes, self.faces, self.edges, self.stack_i, self.layer_i = model.id, set(), set(), set(), 0, None
         self.win.touch()
+        self.tabs.set(2)
         self.refresh()
 
     def import_file(self, path=None):
@@ -743,18 +806,13 @@ class ModelTab(QWidget):
             m.name = k + (f" {same + 1}" if same else "")
             self.add_model(m, "Add " + k)
 
-    # ------------------------------------------------------------ Shape
+    # ------------------------------------------------------------ Manipulate
     def build_shape(self):
         P, m = self.shape_panel, self.m
         P.reset()
-        P.head("Start from")
-        P.add(row(button("Import…", self.import_file, "CAD solids: STEP, IGES or BREP. Meshes: STL, OBJ, PLY, 3MF, glTF or OFF"), button("Basic shape…", self.new_dialog)))
         if m is None:
-            P.add(label("Import a file or make a basic shape to begin.", "muted"))
+            P.add(label("Import a model or make a basic shape in Import & symmetry.", "muted"))
             return
-        name = QLineEdit(m.name)
-        name.editingFinished.connect(lambda: name.text() and name.text() != self.m.name and self.do("Rename", lambda x: replace(x, name=name.text()), False))
-        P.field("Name", name)
         s = cad.extent(solid_of(m)) * m.cad["scale"] if m.cad else np.ptp(m.V, axis=0)
         closed = self.known("closed", lambda x: x.mesh().is_watertight)
         n = lambda k, one, many: f"{k:,} {one if k == 1 else many}"
@@ -764,8 +822,6 @@ class ModelTab(QWidget):
         if self.tools.active():                        # nothing else can change while a preview is open
             self.tools.build(P)
             return
-        shape_tools.front_and_size(self, P)
-        self.symmetry(P)
         sel = self.picked_nodes()
         lock = int(m.locked[sel].sum()) if len(sel) else 0
         if m.cad:
@@ -810,8 +866,26 @@ class ModelTab(QWidget):
                 self.sel.kind_field(P)
                 h = Number(m.size() * .1, "mm", 1000, -1e6, 1e6, 3)
                 P.field("Distance", h)
-                P.add(row(button("Extrude", lambda: self.sel.extrude(h.value() / 1000)),
+                P.add(row(button("Merge faces", self.sel.merge, "Merge the selected faces into their average plane", primary=True),
+                          button("Extrude", lambda: self.sel.extrude(h.value() / 1000)),
                           button("Delete faces", self.delete)))
+                seam_tolerance = Number(self.seam_tolerance, "px", 1, 1, 80, 0,
+                                        fn=lambda value: setattr(self, "seam_tolerance", value))
+                smooth_seam = check("Smooth path", self.seam_smooth, lambda on: setattr(self, "seam_smooth", on),
+                                    "Smooth the hand-drawn line before matching it to nearby mesh edges")
+                P.add(row(button("Draw dividing seam", self.start_seam,
+                                 "Draw from one edge of the selected area to another. The nearby shared edges divide it into two flat sections"),
+                          seam_tolerance, smooth_seam))
+
+                def round_seam(on):
+                    self.seam_round = on
+                    QTimer.singleShot(0, self.build_shape)
+                P.add(check("Round the seam", self.seam_round, round_seam,
+                            "Join the two flat sections with a round fillet instead of a sharp crease. The faces are kept, "
+                            "so the curve is only as fine as the mesh near the seam"))
+                if self.seam_round:
+                    P.field("Blend width", Number(self.seam_blend or .05 * m.size(), "mm", 1000, 1e-3, 1e9, 3,
+                                                  fn=lambda v: setattr(self, "seam_blend", v)))
         else:
             P.add(label("Click in the view, or drag an outline with the left button and press Enter. Ctrl+click adds one, and Shift+click adds its whole smooth area. "
                         "Drag with the right button to turn the view. Right-click for what can be done with the selection. Drag a selected node to bend the surface.", "muted"))
@@ -900,6 +974,22 @@ class ModelTab(QWidget):
         P.add(row(*(button(f"Copy {k} half", lambda q=q: self.mirror_to(q),
                            f"Make the other half an exact mirror image of the {k} one") for k, q in ((a, 1), (b, -1)))))
 
+    def build_import(self):
+        P, m = self.import_panel, self.m
+        P.reset()
+        P.head("Start from")
+        P.add(row(button("Import…", self.import_file, "CAD solids: STEP, IGES or BREP. Meshes: STL, OBJ, PLY, 3MF, glTF or OFF"),
+                  button("Basic shape…", self.new_dialog)))
+        if m is None:
+            P.add(label("Import a file or make a basic shape to begin.", "muted"))
+            return
+        name = QLineEdit(m.name)
+        name.editingFinished.connect(lambda: name.text() and name.text() != self.m.name and self.do("Rename", lambda x: replace(x, name=name.text()), False))
+        P.field("Name", name)
+        P.add(label(f"{m.size():.4g} m overall size. Set the front and dimensions for this model here.", "muted"))
+        shape_tools.front_and_size(self, P)
+        self.symmetry(P)
+
     def lock_nodes(self, on):
         sel = self.picked_nodes()
 
@@ -918,6 +1008,9 @@ class ModelTab(QWidget):
             self.sel.delete()
 
     def remove_model(self):
+        if self.has_pending_tile_sculpt(mid=self.mid):
+            self.win.message("Apply or discard the staged tile edits before removing this model", "warn")
+            return
         used = [i.name for i in self.p.items if i.model == self.mid]
         if used:
             self.win.message("This model is on the test range as " + ", ".join(used) + ". Remove it there first", "warn")
@@ -955,8 +1048,95 @@ class ModelTab(QWidget):
 
     def show_stack(self):
         none = self.m is None
+        stack = None if none else self.preview_stack()
         for w in (self.sandwich, self.section):
-            w.set(None if none else self.s, None if none else self.layer_i)
+            w.set(stack, None if none else self.layer_i)
+
+    def preview_stack(self, mid=None, stack_i=None):
+        mid, stack_i = (self.mid, self.stack_i) if mid is None else (mid, stack_i)
+        m = self.p.model(mid)
+        if m is None:
+            return None
+        stack = m.stacks[stack_i]
+        drafts = self._tile_sculpt_drafts.get((mid, stack_i), {})
+        if not drafts:
+            return stack
+        layers = list(stack.layers)
+        for i, sculpt in drafts.items():
+            if i < len(layers):
+                layers[i] = replace(layers[i], sculpt=sculpt)
+        return replace(stack, layers=layers)
+
+    def has_pending_tile_sculpt(self, mid=None, stack_i=None):
+        if mid is None and stack_i is None:
+            return bool(self._tile_sculpt_drafts)
+        mid = self.mid if mid is None else mid
+        if stack_i is None:
+            return any(model_id == mid for model_id, _ in self._tile_sculpt_drafts)
+        return (mid, stack_i) in self._tile_sculpt_drafts
+
+    def stage_tile_sculpt(self, sculpt):
+        if self.m is None or self.layer_i is None:
+            return
+        key = self.mid, self.stack_i
+        base = self.m.stacks[self.stack_i].layers[self.layer_i].sculpt
+        value = None if sculpt is None else np.asarray(sculpt, float).copy()
+        drafts = self._tile_sculpt_drafts.get(key, {})
+        current = drafts.get(self.layer_i, base)
+        if (current is None and value is None) or (current is not None and value is not None and np.array_equal(current, value)):
+            return
+        drafts = self._tile_sculpt_drafts.setdefault(key, {})
+        if (base is None and value is None) or (base is not None and value is not None and np.array_equal(base, value)):
+            drafts.pop(self.layer_i, None)
+        else:
+            drafts[self.layer_i] = value
+        if not drafts:
+            self._tile_sculpt_drafts.pop(key, None)
+        self.show_stack()
+        pending = bool(self._tile_sculpt_drafts.get(key))
+        if self.tile_apply_b is not None:
+            self.tile_apply_b.setEnabled(pending)
+        if self.tile_discard_b is not None:
+            self.tile_discard_b.setEnabled(pending)
+
+    def apply_tile_sculpt(self, all_stacks=False):
+        keys = list(self._tile_sculpt_drafts) if all_stacks else [(self.mid, self.stack_i)]
+        keys = [key for key in keys if key in self._tile_sculpt_drafts]
+        if not keys:
+            return True
+        updated = {}
+        for mid, stack_i in keys:
+            model = updated.get(mid, self.p.model(mid))
+            if model is None or stack_i >= len(model.stacks):
+                self.win.message("A staged tile edit no longer matches an existing model stack", "error")
+                return False
+            stacks = list(model.stacks)
+            stack = stacks[stack_i]
+            layers = list(stack.layers)
+            for i, sculpt in self._tile_sculpt_drafts[(mid, stack_i)].items():
+                if i >= len(layers):
+                    self.win.message("A staged tile edit no longer matches an existing layer", "error")
+                    return False
+                layers[i] = replace(layers[i], sculpt=sculpt)
+            stacks[stack_i] = replace(stack, layers=layers)
+            updated[mid] = replace(model, stacks=stacks)
+        self.win.begin("Apply tile edits")
+        self.p.models = [updated.get(model.id, model) for model in self.p.models]
+        for key in keys:
+            self._tile_sculpt_drafts.pop(key, None)
+        self.win.touch()
+        self.quick = None
+        self.refresh()
+        self.win.message("Applied tile edits")
+        return True
+
+    def discard_tile_sculpt(self, all_stacks=False, refresh=True):
+        keys = list(self._tile_sculpt_drafts) if all_stacks else [(self.mid, self.stack_i)]
+        for key in keys:
+            self._tile_sculpt_drafts.pop(key, None)
+        if refresh and keys:
+            self.show_stack()
+            self.later()
 
     def flip_cut(self):
         self.cut = not self.cut
@@ -1143,6 +1323,9 @@ class ModelTab(QWidget):
         self.refresh()
 
     def copy_layer(self):
+        if self.has_pending_tile_sculpt(mid=self.mid, stack_i=self.stack_i):
+            self.win.message("Apply or discard the tile sculpt preview before copying or reordering layers", "warn")
+            return
         ls = list(self.s.layers)
         ls.insert(self.layer_i + 1, replace(ls[self.layer_i]))
         self.put_stack(replace(self.s, layers=ls), "Copy layer")
@@ -1150,6 +1333,9 @@ class ModelTab(QWidget):
         self.refresh()
 
     def shift_layer(self, d):
+        if self.has_pending_tile_sculpt(mid=self.mid, stack_i=self.stack_i):
+            self.win.message("Apply or discard the tile sculpt preview before copying or reordering layers", "warn")
+            return
         ls, i = list(self.s.layers), self.layer_i
         if 0 <= i + d < len(ls):
             ls[i], ls[i + d] = ls[i + d], ls[i]
@@ -1158,6 +1344,9 @@ class ModelTab(QWidget):
             self.refresh()
 
     def drop_layer(self):
+        if self.has_pending_tile_sculpt(mid=self.mid, stack_i=self.stack_i):
+            self.win.message("Apply or discard the tile sculpt preview before removing layers", "warn")
+            return
         ls = list(self.s.layers)
         ls.pop(self.layer_i)
         self.put_stack(replace(self.s, layers=ls), "Remove layer")
@@ -1383,7 +1572,7 @@ class ModelTab(QWidget):
         self.later()
 
     def layer_tile(self, P):
-        l = self.s.layers[self.layer_i]
+        l = self.preview_stack().layers[self.layer_i]
         if l.sheet_ohm is not None:
             P.add(label("A thin sheet has no relief of its own.", "muted"))
             return
@@ -1480,11 +1669,19 @@ class ModelTab(QWidget):
         bs["raise"].setChecked(True)
         P.add(row(*bs.values()))
         P.add(c)
-        c.sculpted.connect(lambda h: self.put_layer("Sculpt tile", sculpt=h))
+        c.previewed.connect(self.stage_tile_sculpt)
+        c.sculpted.connect(self.stage_tile_sculpt)
+        pending = bool(self._tile_sculpt_drafts.get((self.mid, self.stack_i)))
+        self.tile_apply_b = button("Apply stack to model", lambda: self.apply_tile_sculpt(), primary=True)
+        self.tile_discard_b = button("Discard preview", lambda: self.discard_tile_sculpt())
+        self.tile_apply_b.setEnabled(pending)
+        self.tile_discard_b.setEnabled(pending)
+        P.add(row(self.tile_apply_b, self.tile_discard_b))
         P.field("Brush size", Number(c.radius, "% of tile", 100, 1, 60, 0, fn=lambda v: setattr(c, "radius", v)))
         P.field("Strength", Number(c.amount, "mm per dab", 1000, 1e-5, 1e4, 4, fn=lambda v: setattr(c, "amount", v)))
-        if l.sculpt is not None:
-            P.add(button("Clear sculpting", lambda: self.put_layer("Clear sculpting", True, sculpt=None)))
+        clear = button("Clear sculpting", lambda: self.stage_tile_sculpt(None))
+        clear.setEnabled(l.sculpt is not None)
+        P.add(clear)
         for w in interfaces(self.s)[1]:
             P.add(label(w, "warn"))
 
@@ -1705,7 +1902,7 @@ class ModelTab(QWidget):
     def draw_plane(self):
         """The mirror plane, a little larger than the model."""
         m, p = self.m, self.show_plane or self.m.mirror
-        if p is None or (self.tabs.index() and not self.show_plane):
+        if p is None or (self.tabs.index() == 1 and not self.show_plane):
             return
         n = np.asarray(p[:3])
         x = np.cross(n, [0, 0, 1.0]) if abs(n[2]) < .9 else np.array([1.0, 0, 0])

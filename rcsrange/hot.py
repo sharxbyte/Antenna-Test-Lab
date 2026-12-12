@@ -12,7 +12,7 @@ from functools import lru_cache
 
 import numpy as np
 
-from . import flight, openings
+from . import ducts, flight, openings
 from . import wind as W
 from .const import data_dir
 from .heat import STILL_AIR
@@ -605,7 +605,7 @@ def key(m):
 def friction_table(m, body, mats, mach, air):
     """For each stack the air touches: name, finish, the friction coefficient against skin temperature up to where the outermost
     material stops being solid, and the temperature it has here."""
-    base = openings.outside(m)
+    base = ducts.body(m)[0]                 # the surface the Wind Tunnel uses, mouths drawn on
     out = []
     for i in np.unique(base.face_stack):
         s = m.stacks[i]
@@ -621,7 +621,7 @@ def friction_table(m, body, mats, mach, air):
 
 def dress(body, m, mats, mach, air):
     """Give a wind-tunnel body the finish and the settled temperature of each stack it is covered with."""
-    base = openings.outside(m)
+    base = ducts.body(m)[0]                 # the surface the Wind Tunnel uses, mouths drawn on
     where, grains, walls = places(base), {}, {}
     for i, (_, mean, _) in where.items():
         grains[i] = grain(m.stacks[i])

@@ -421,6 +421,7 @@ def height_image(h, color=None):
 class TileCanvas(QWidget):
     """Top view of the tile, with its neighbours dimmed. Drag to sculpt."""
     started = Signal()
+    previewed = Signal(object)
     sculpted = Signal(object)
 
     def __init__(self):
@@ -464,6 +465,7 @@ class TileCanvas(QWidget):
         u, v = (e.position().x() - b.left()) / b.width() % 1, (b.bottom() - e.position().y()) / b.height() % 1
         self.h = brush(self.h + self.relief, u, v, self.radius, self.amount, self.mode) - self.relief
         self.update()
+        self.previewed.emit(self.h.copy())
 
     def mousePressEvent(self, e):
         self.started.emit()

@@ -237,10 +237,165 @@ def merge(m: Model, faces):
     return out, *got[0]
 
 
-def _merge(m, faces, plane):
+def seam_edges(m: Model, faces, projected, line, tolerance, visible=None):
+    """Shared mesh edges within a screen-space tolerance of a drawn seam."""
+    faces = faces_of(m, faces)
+    projected, line = np.asarray(projected, float), np.asarray(line, float)
+    if projected.shape != (len(m.V), 2) or line.ndim != 2 or line.shape[1] != 2 or len(line) < 2:
+        raise ValueError("Draw a seam across the selected faces")
+    if tolerance <= 0:
+        raise ValueError("The seam tolerance must be greater than zero")
+    if len(line) > 257:
+        line = line[np.linspace(0, len(line) - 1, 257).round().astype(int)]
+    pair, edge, _, _ = _adjacency(m)
+    selected = np.zeros(len(m.F), bool)
+    selected[faces] = True
+    on = selected[pair].all(1)
+    pair, edge = pair[on], edge[on]
+    if visible is not None:
+        on = np.asarray(visible, bool)
+        if on.shape != (len(edge),):
+            raise ValueError("Visibility must be given for every selected edge")
+        pair, edge = pair[on], edge[on]
+    if not len(edge):
+        raise ValueError("The selected faces have no shared edges to divide")
+
+    A, B = projected[edge[:, 0]], projected[edge[:, 1]]
+    C, D = line[:-1], line[1:]
+    close = np.zeros(len(edge), bool)
+    for start in range(0, len(edge), 2048):
+        a, b = A[start:start + 2048, None], B[start:start + 2048, None]
+        r, s = b - a, D[None] - C[None]
+        den = r[..., 0] * s[..., 1] - r[..., 1] * s[..., 0]
+        ca = C[None] - a
+        t = np.divide(ca[..., 0] * s[..., 1] - ca[..., 1] * s[..., 0], den,
+                      out=np.full_like(den, -1.0), where=np.abs(den) > 1e-12)
+        u = np.divide(ca[..., 0] * r[..., 1] - ca[..., 1] * r[..., 0], den,
+                      out=np.full_like(den, -1.0), where=np.abs(den) > 1e-12)
+        crossing = (t >= 0) & (t <= 1) & (u >= 0) & (u <= 1)
+        d2 = np.minimum.reduce([
+            _point_segment_distance2(a, C[None], D[None]),
+            _point_segment_distance2(b, C[None], D[None]),
+            _point_segment_distance2(C[None], a, b),
+            _point_segment_distance2(D[None], a, b),
+        ])
+        d2[crossing] = 0
+        close[start:start + len(a)] = (d2 <= tolerance ** 2).any(1)
+    return edge[close]
+
+
+def divide_and_flatten(m: Model, faces, seam, blend=None):
+    """Cut the selected face graph along seam edges and flatten its two resulting sections.
+
+    blend: None for a sharp crease, each section filled again with the fewest triangles. Or a width in metres: the triangles
+    are kept, and nodes nearer the seam than that follow a round fillet tangent to both planes (see _blended)."""
+    if m.mirror is not None:
+        raise ValueError("Turn symmetry off before drawing a dividing seam")
+    faces = faces_of(m, faces)
+    sections = _seam_sections(m, faces, seam)
+    x = m.edited() if m.cad else m
+    out, tri, moved = _merge(x, faces, None, sections) if blend is None else _blended(x, faces, sections, float(blend))
+    if m.mesh().is_watertight and not out.mesh().is_watertight:
+        raise ValueError("The seam could not be closed again. Choose another seam")
+    return out, tri, moved
+
+
+def _blended(m, faces, sections, width):
+    """(model, triangles of the two sections, largest node move): both sections flattened onto their area-weighted planes,
+    with a circular fillet across the seam instead of a crease.
+
+    The planes meet on a line L, with a turn of theta between their normals. A fillet of radius r = width / tan(theta / 2) touches
+    each plane at distance width from L. A node of section k at distance s < width from L, measured in its plane, moves onto
+    the arc between its tangent point (s = width) and the middle of the arc (s = 0), at the same position along L. Nodes on the
+    seam itself go to the middle, so both sides meet. The faces are not changed, so the curve is only as fine as the mesh there."""
+    if not width > 0:
+        raise ValueError("The blend width must be greater than zero")
+    t, n, a = face_geometry(m.V, m.F)
+    size = m.size()
+    P, N, of = np.zeros((2, 3)), np.zeros((2, 3)), []
+    for k in (0, 1):
+        on = faces[sections == k]
+        w = (n[on] * a[on, None]).sum(0)
+        if np.linalg.norm(w) < .2 * a[on].sum():
+            raise ValueError("One side of the seam points too many ways to become flat. Choose fewer faces")
+        N[k], P[k] = w / np.linalg.norm(w), np.average(t[on].mean(1), axis=0, weights=np.maximum(a[on], 1e-300))
+        of.append(np.unique(m.F[on]))
+    V = m.V.copy()
+    for _ in range(200):                               # a node on the seam ends where the two planes meet
+        far = 0.0
+        for k in (0, 1):
+            h = (V[of[k]] - P[k]) @ N[k]
+            far = max(far, np.abs(h).max())
+            V[of[k]] -= h[:, None] * N[k]
+        if far < 1e-12 * size:
+            break
+    D = np.cross(N[0], N[1])
+    if np.linalg.norm(D) > 1e-6:                       # planes that are nearly one plane need no fillet
+        D /= np.linalg.norm(D)
+        O = np.linalg.lstsq(np.stack([N[0], N[1], D]), np.array([N[0] @ P[0], N[1] @ P[1], D @ P[0]]), rcond=None)[0]
+        theta = float(np.arccos(np.clip(N[0] @ N[1], -1, 1)))
+        r = width / np.tan(theta / 2)
+        u = [np.cross(D, N[k]) for k in (0, 1)]
+        u = [x if ((V[of[k]] - O) @ x).mean() >= 0 else -x for k, x in enumerate(u)]     # pointing into its own section
+        T = [O + width * u[k] for k in (0, 1)]
+        # the centre is r from both planes, on the same side of each: inside for an outward crease, outside for an inward one
+        C = min((T[0] - s * r * N[0] for s in (1, -1)), key=lambda c: np.linalg.norm(c - (T[1] + (c - T[0]) @ N[0] * N[1])))
+        R = [(T[k] - C) / r for k in (0, 1)]
+        mid = (R[0] + R[1]) / np.linalg.norm(R[0] + R[1])
+        done = np.zeros(len(V), bool)
+        for k in (0, 1):
+            i = of[k][~done[of[k]]]
+            d = V[i] - O
+            s, along = d @ u[k], d @ D
+            near = s < width
+            i, s, along = i[near], s[near], along[near]
+            f = np.clip((width - s) / width, 0, 1)
+            om = float(np.arccos(np.clip(R[k] @ mid, -1, 1)))
+            if om < 1e-12:
+                continue
+            arc = (np.sin((1 - f) * om)[:, None] * R[k] + np.sin(f * om)[:, None] * mid) / np.sin(om)
+            V[i] = C + along[:, None] * D + r * arc
+            done[i] = True
+    _, n1, a1 = face_geometry(V, m.F)
+    if ((a > 1e-12 * size ** 2) & (((n * n1).sum(1) < 0) | (a1 < 1e-9 * a))).any():
+        raise ValueError("That blend would turn faces over. Choose a smaller blend width")
+    if m.locked.any() and (np.linalg.norm(V - m.V, axis=1)[m.locked] > 1e-9 * size).any():
+        raise ValueError("That would move a locked node. Unlock it first")
+    return (_compact(m, V, m.F, np.arange(len(m.F)), m.locked), V[m.F[faces]],
+            float(np.linalg.norm(V - m.V, axis=1).max()))
+
+
+def _point_segment_distance2(point, a, b):
+    v = b - a
+    t = np.clip(np.sum((point - a) * v, axis=-1) / np.maximum(np.sum(v * v, axis=-1), 1e-18), 0, 1)
+    d = point - (a + t[..., None] * v)
+    return np.sum(d * d, axis=-1)
+
+
+def _seam_sections(m, faces, seam):
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    pair, edge, _, _ = _adjacency(m)
+    selected = np.zeros(len(m.F), bool)
+    selected[faces] = True
+    on = selected[pair].all(1)
+    cut = {tuple(sorted(map(int, e))) for e in np.asarray(seam, int).reshape(-1, 2)}
+    keep = on & np.array([tuple(e) not in cut for e in edge])
+    index = np.full(len(m.F), -1)
+    index[faces] = np.arange(len(faces))
+    linked = index[pair[keep]]
+    graph = coo_matrix((np.ones(len(linked) * 2), (np.r_[linked[:, 0], linked[:, 1]], np.r_[linked[:, 1], linked[:, 0]])),
+                       (len(faces), len(faces)))
+    count, sections = connected_components(graph, directed=False)
+    if count != 2:
+        raise ValueError(f"The seam must divide the selected faces into two sections; it made {count}")
+    return sections
+
+
+def _merge(m, faces, plane, sections=None):
     t, n, a = face_geometry(m.V, m.F)
     lab = np.full(len(m.F), -1)
-    lab[faces] = patches_of(m, faces)
+    lab[faces] = patches_of(m, faces) if sections is None else sections
     count, size = lab.max() + 1, m.size()
     whole = float(np.bincount(lab[faces], a[faces]).max())
     first, P, N = lab.copy(), np.zeros((count, 3)), np.zeros((count, 3))

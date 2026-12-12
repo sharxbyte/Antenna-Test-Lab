@@ -7,16 +7,15 @@ from .const import C0
 from .physics import SEAWATER_DENSITY, band_emission
 from .project import need_waterproof
 from .rcs import Body, direction, scatter, unit
-from . import surfaces
 from .simulate import Cancelled
 from .stack import flat_response, gather, sound_response
 
 RAYS = 20_000
 
 
-def _setup(p, model_id, sonar, turned=True):
-    """turned: with the control surfaces at their angles. Figures for each face need the model as it is drawn."""
-    m = p.flown(model_id) if turned else p.model(model_id)
+def _setup(p, model_id, sonar):
+    """Prepare the unchanged model; legacy control-surface angles are ignored."""
+    m = p.flown(model_id)
     if m is None:
         raise ValueError("Choose a model first")
     if sonar:
@@ -84,11 +83,9 @@ def cosine_map(p, model_id, f, tx, n=41, sonar=False, pol="V", behind=False, pro
 
 def parts(p, model_id, f, tx, rx=None, sonar=False, pol="V", progress=None, stop=None):
     """What each face and each sharp edge adds to the echo in one direction, as a share of the whole field."""
-    m, body, water = _setup(p, model_id, sonar, False)
+    m, body, water = _setup(p, model_id, sonar)
     r = _call(p, body, f, direction(*tx), None if rx is None else direction(*rx), pol, water, _ticker(progress, stop, 1)(0), rays=40_000)
     e = r.edge_share
-    if surfaces.turned(m):
-        r.warnings.append("The control surfaces are drawn straight here. The other graphs have them turned")
     return dict(model=m.name, freq=f, tx=list(tx), sigma=float(r.sigma[0]), faces=r.face_share,
                 edges=np.zeros(0) if e is None else e, ends=np.stack([body.edges["a"], body.edges["b"]], 1), sonar=sonar, warnings=r.warnings)
 

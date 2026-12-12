@@ -182,6 +182,7 @@ def test_basic_shape_and_faces(win, monkeypatch):
     m.to_mesh()
     assert asked and not m.m.cad
     m.put(replace(m.m, mirror=None))
+    m.tabs.set(0)                                                    # a new shape opens on Import & symmetry
     m.set_mode("Face")
     m.faces = {0}
     m.refresh()
@@ -213,3 +214,11 @@ def test_empty_project(app, win):
         for j in range(3 if i == 0 else 2 if i == 1 else 0):
             win.pages[i].tabs.set(j)
             spin(.05)
+
+
+def test_donate_opens_paypal(win, monkeypatch):
+    from PySide6.QtGui import QDesktopServices
+    opened = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda u: opened.append(u.toString()))
+    win.donate_b.click()
+    assert opened == ["https://paypal.me/sharxbyte"]

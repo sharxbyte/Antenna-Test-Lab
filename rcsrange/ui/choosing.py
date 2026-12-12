@@ -13,8 +13,9 @@ from ..stack import PARTS
 from .widgets import Choice, button, label, row
 
 SHAPES = ("Rectangle", "Oval", "Lasso")
-HELP = ("Window: starts as 5 mm of window glass, set in the Layers tab. Intake: echoes like an engine face. Intake and exhaust also count as an engine in the "
-        "wind tunnel, so no motor has to be modelled. A control surface and an intake cover have the body's layers until you give them others")
+EDITABLE_PARTS = tuple(p for p in PARTS if p != "Control surface")
+HELP = ("Window: starts as 5 mm of window glass, set in the Layers tab. Intakes and exhausts are physical openings for radar; they do not calculate thrust. "
+        "The current airflow methods do not model flow through them. Existing control-surface marks remain static.")
 
 
 class Choosing:
@@ -31,7 +32,13 @@ class Choosing:
         v.asked.connect(self.ask)
         self.timer = QTimer(singleShot=True, interval=120)
         self.timer.timeout.connect(lambda: v.box is not None and self.boxed(v.outline(), True))
-        v.moved.connect(lambda: v.box is not None and self.timer.start())          # another view: other things lie in the box
+        v.moved.connect(self.camera_moved)
+
+    def camera_moved(self):
+        """Keep the last selection on the model instead of projecting its screen outline again."""
+        if self.tab.view.box is not None:
+            self.timer.stop()
+            self.drop()
 
     # ------------------------------------------------------------ the box
     def start(self, mods):
@@ -194,7 +201,7 @@ class Choosing:
             f = self.faces()
             now = set(G.part_of(m)[f])
             k = M.addMenu("These faces are")
-            for p in PARTS:
+            for p in EDITABLE_PARTS:
                 put(k, p, lambda p=p: self.mark(p), now == {p})
             if len(m.stacks) > 1 or not shape:
                 k = M.addMenu("Put on layers")
@@ -251,7 +258,7 @@ class Choosing:
     def kind_field(self, P):
         m, f = self.tab.m, self.faces()
         now = set(G.part_of(m)[f])
-        P.field("These faces are", Choice([(k, k) for k in PARTS] + ([("Several kinds", None)] if len(now) > 1 else []), now.pop() if len(now) == 1 else None,
+        P.field("These faces are", Choice([(k, k) for k in EDITABLE_PARTS] + ([("Several kinds", None)] if len(now) > 1 else []), now.pop() if len(now) == 1 else None,
                                           lambda v: v and QTimer.singleShot(0, lambda: self.mark(v)))).setToolTip(HELP)
 
     def build(self, P):
@@ -305,8 +312,7 @@ class Choosing:
                 P.add(row(button("Rename…", lambda: self.rename("group", g, m.groups[g]["name"])),
                           button("Ungroup", lambda: self.ungroup(g), "What is in it moves up one level")))
         if len(f):
-            P.add(row(button("Group", self.group, "Whole groups that are chosen go inside the new one"),
-                      button("Merge into one flat face", self.merge, "The average plane of the chosen faces. The faces round them follow, so the surface stays closed")))
+            P.add(button("Group", self.group, "Whole groups that are chosen go inside the new one"))
 
 
 class Rows(QTreeWidget):

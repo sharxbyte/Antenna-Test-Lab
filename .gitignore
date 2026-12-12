@@ -27,3 +27,6 @@ htmlcov/
 .idea/
 Thumbs.db
 desktop.ini
+
+# Third-party papers (copyrighted; kept locally only)
+sources/

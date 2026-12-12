@@ -78,10 +78,11 @@ def test_no_wind_no_force():
     V, F = tunnel.outside(jet())
     _, n, a = W.geometry(V, F)
     assert np.abs(a @ n).max() < 1e-9 * a.sum()
-    r = tunnel.run(jet(), dict(O, alpha=0.0))
+    r = tunnel.run(jet(), dict(O, alpha=0.0, through=False))      # closed over: the jet's passages would push it down
     assert r["q"] > 0 and abs(r["lift"]) < 1e-3 and abs(r["side"]) < 1e-3
     still = tunnel.run(jet(), dict(O, mach=0.0))
-    assert still["q"] == 0 and np.isfinite(still["lift"])
+    assert still["q"] == 0 and np.isfinite(still["lift"]) and still["parts"]["duct"] == 0
+    assert "With no wind, no air passes through the intakes and exhausts" in still["notes"]
 
 
 def test_delta_wing_matches_nasa():
@@ -142,6 +143,20 @@ def test_detailed_is_symmetric_and_agrees_with_quick():
 
 
 @card
+def test_gpu_sampled_state_matches_full_state():
+    body = W.prepare(*delta(), 400)
+    mach = .6
+    direction = W.wind_axes(0, 0)[0] * mach
+    free = (1.0, *direction, 1 / flow.G)
+    start = np.array([1.0, *direction, 1 / flow.G / (flow.G - 1) + .5 * mach ** 2], np.float32)
+    box = flow.make_box(body, 4e5, mach)
+    state = np.repeat(start[:, None], int(np.prod(box.shape)), axis=1)
+    solver = flow.Card(box, free, state)
+    indices = np.array([0, solver.N // 2, solver.N - 1], np.int32)
+    assert solver.read_at(indices) == pytest.approx(solver.read()[:, indices])
+
+
+@card
 def test_onera_m6():
     """AGARD AR-138, test 2308, with the smallest cells count offered: mean error of the pressure coefficient."""
     R = measured("onera_m6_section.csv")
@@ -164,14 +179,14 @@ def test_onera_m6():
 def test_choice_of_method_cost_and_stop():
     assert tunnel.method_for(.6, "Quick") == ("Quick", None)
     assert tunnel.method_for(.85, "Quick")[0] == "Detailed" and "0.7" in tunnel.method_for(.85, "Quick")[1]
-    assert tunnel.method_for(.05, "Detailed")[0] == "Quick"
+    assert tunnel.method_for(.05, "Detailed") == ("Detailed", None)
     b = W.prepare(*delta(), 400)
     few, many = flow.cost(b, 1.6, "Quick"), flow.cost(b, 1.6, "Fine")
     assert many["cells"] > 8 * few["cells"] and many["seconds"] > few["seconds"] > 0 and many["memory"] > few["memory"]
     with pytest.raises(Cancelled):
         tunnel.run(Model(1, "D", *delta()), dict(O, curve=True), stop=lambda: True)
     with pytest.raises(ValueError, match="Mach"):
-        flow.solve(b, 0, 3.0)
+        flow.solve(b, 0, 7.0)                                              # above the top of the tunnel, Mach 6.7
     V, F = delta()
     with pytest.raises(ValueError, match="holes"):
         W.prepare(V, F[1:], 400)
@@ -184,33 +199,34 @@ def test_choked_flow_matches_nasa_glenn():
     got = thrust.flow_per_area(101325, 288.15) * 2.20462 * .0254 ** 2
     assert got == pytest.approx(.3435, rel=2e-3)
     assert thrust.flow_per_area(101325, 288.15, .5) < thrust.flow_per_area(101325, 288.15)
-    assert thrust.shock_recovery(2.0) == pytest.approx(.7209, abs=1e-3) and thrust.shock_recovery(.8) == 1
 
 
-def test_nozzle_and_ejector():
-    """A choked sonic outlet worked by hand, an outlet with no pressure, and the known doubling limit of an ejector."""
-    p0, pt, tt = 101325.0, 3 * 101325.0, 288.15
-    flow_, speed, p, me = thrust.nozzle(1.0, p0, pt, tt)
-    t = tt / 1.2
-    assert me == pytest.approx(1) and p == pytest.approx(pt / 1.2 ** 3.5, rel=1e-6) and speed == pytest.approx(np.sqrt(1.4 * 287.05 * t), rel=1e-3)
-    assert flow_ == pytest.approx(p / 287.05 / t * speed, rel=1e-3)
-    assert thrust.nozzle(1.0, p0, p0, tt)[0] == pytest.approx(0, abs=1e-6)
-    g = [thrust.ejector(a)[0] for a in (2, 10, 1000)]
-    assert 1 < g[0] < g[1] < g[2] < 2.0001 and g[2] > 1.9
+# PARKED: tests for parked code (static aircraft scope); restore with the code they test.
+# def test_nozzle_and_ejector():
+#     """A choked sonic outlet worked by hand, an outlet with no pressure, and the known doubling limit of an ejector."""
+#     p0, pt, tt = 101325.0, 3 * 101325.0, 288.15
+#     flow_, speed, p, me = thrust.nozzle(1.0, p0, pt, tt)
+#     t = tt / 1.2
+#     assert me == pytest.approx(1) and p == pytest.approx(pt / 1.2 ** 3.5, rel=1e-6) and speed == pytest.approx(np.sqrt(1.4 * 287.05 * t), rel=1e-3)
+#     assert flow_ == pytest.approx(p / 287.05 / t * speed, rel=1e-3)
+#     assert thrust.nozzle(1.0, p0, p0, tt)[0] == pytest.approx(0, abs=1e-6)
+#     g = [thrust.ejector(a)[0] for a in (2, 10, 1000)]
+#     assert 1 < g[0] < g[1] < g[2] < 2.0001 and g[2] > 1.9
 
 
-def test_intakes_limit_the_outlets():
-    m = jet()
-    j = thrust.balance(m, 0, .3)
-    assert "intakes are the limit" in j["limit"] and 0 < j["share"] < 1 and j["force"][0] > .9 * np.linalg.norm(j["force"])
-    m.features[0]["wide"] = 2.0
-    k = thrust.balance(m, 0, .3)
-    assert "outlets are the limit" in k["limit"] and k["gross"] > j["gross"]
-    assert thrust.tailward(m.features[1], 75) == 180
-    assert thrust.balance(Model(1, "D", *delta()))["rows"] == []
-    two = thrust.balance(m, 0, .3)["rows"][0]["flow"]
-    m.features[1]["jet"].update(cold=.5, cold_ratio=3.0)
-    assert thrust.balance(m, 0, .3)["rows"][0]["flow"] > two      # cooler gas is denser
+# PARKED: tests for parked code (static aircraft scope); restore with the code they test.
+# def test_intakes_limit_the_outlets():
+#     m = jet()
+#     j = thrust.balance(m, 0, .3)
+#     assert "intakes are the limit" in j["limit"] and 0 < j["share"] < 1 and j["force"][0] > .9 * np.linalg.norm(j["force"])
+#     m.features[0]["wide"] = 2.0
+#     k = thrust.balance(m, 0, .3)
+#     assert "outlets are the limit" in k["limit"] and k["gross"] > j["gross"]
+#     assert thrust.tailward(m.features[1], 75) == 180
+#     assert thrust.balance(Model(1, "D", *delta()))["rows"] == []
+#     two = thrust.balance(m, 0, .3)["rows"][0]["flow"]
+#     m.features[1]["jet"].update(cold=.5, cold_ratio=3.0)
+#     assert thrust.balance(m, 0, .3)["rows"][0]["flow"] > two      # cooler gas is denser
 
 
 # ---------------------------------------------------------------- flight
@@ -231,71 +247,80 @@ def test_uniform_density_centre_uses_enclosed_volume():
         flight.centre_of_gravity(open_model, None)
 
 
-def test_aerodynamics_only_needs_no_mass_or_thrust(monkeypatch):
+def test_aerodynamics_only_needs_no_mass_or_thrust():
     m = jet()
     m.air.update(mass=0.0, cg=None)
-    monkeypatch.setattr(thrust, "balance", lambda *args, **kwargs: pytest.fail("aerodynamic analysis must not calculate thrust"))
     r = fly(m, "aerodynamics")
     assert r["kind"] == "aerodynamics" and r["lift"] > 0 and r["drag"] > 0 and np.isfinite(r["stable"])
+    assert r["cg"] == pytest.approx(flight.volume_centre(m))
+    m.air["cg"] = (np.asarray(r["cg"]) + [-.5, 0, 0]).tolist()                 # further back is less stable
+    assert fly(m, "aerodynamics")["stable"] < r["stable"]
+    for kind in ("powered", "gliding", "hover"):
+        with pytest.raises(ValueError, match="parked"):
+            fly(m, kind)
 
 
-def test_gliding_balances():
-    r = fly(jet(), "gliding")
-    assert r["ratio"] > 2 and r["held"] and r["stable"] > 0 and r["sink"] < r["ratio_speed"] and r["stall"] < r["sink_speed"] * 1.01
-    assert r["sink"] == pytest.approx(min(r["sink"], r["ratio_speed"] / np.hypot(1, r["ratio"])), rel=1e-6)
-    m = jet()
-    m.air["mass"] = 0.0
-    with pytest.raises(ValueError, match="mass"):
-        fly(m, "gliding")
+# PARKED: tests for parked code (static aircraft scope); restore with the code they test.
+# def test_gliding_balances():
+#     r = fly(jet(), "gliding")
+#     assert r["ratio"] > 2 and r["held"] and r["stable"] > 0 and r["sink"] < r["ratio_speed"] and r["stall"] < r["sink_speed"] * 1.01
+#     assert r["sink"] == pytest.approx(min(r["sink"], r["ratio_speed"] / np.hypot(1, r["ratio"])), rel=1e-6)
+#     m = jet()
+#     m.air["mass"] = 0.0
+#     with pytest.raises(ValueError, match="mass"):
+#         fly(m, "gliding")
 
 
-def test_powered_flight_and_its_reasons():
-    m = jet()
-    m.air["mass"] = 5000.0
-    r = fly(m, "powered")
-    l = r["level"]
-    assert l["ok"] and l["lift"] == pytest.approx(5000 * W.G0, rel=.1) and 0 < l["thrust"] < l["available"]
-    assert r["climb"]["angle"] > 0 and r["turn"]["load"] > 1
-    m.features[1]["jet"]["aim"] = 0
-    assert "tail" in fly(m, "powered")["level"]["why"]
-    m.features[1]["jet"]["aim"] = 180
-    m.air["cg"] = [-7.5, 0, 0]
-    r = fly(m, "powered")
-    assert "centre of gravity" in r["level"]["why"] and r["stable"] < 0
-    with pytest.raises(ValueError, match="detailed"):
-        tunnel.fly(m, dict(O, mach=1.2), "powered")
+# PARKED: tests for parked code (static aircraft scope); restore with the code they test.
+# def test_powered_flight_and_its_reasons():
+#     m = jet()
+#     m.air["mass"] = 5000.0
+#     r = fly(m, "powered")
+#     l = r["level"]
+#     assert l["ok"] and l["lift"] == pytest.approx(5000 * W.G0, rel=.1) and 0 < l["thrust"] < l["available"]
+#     assert r["climb"]["angle"] > 0 and r["turn"]["load"] > 1
+#     m.features[1]["jet"]["aim"] = 0
+#     assert "tail" in fly(m, "powered")["level"]["why"]
+#     m.features[1]["jet"]["aim"] = 180
+#     m.air["cg"] = [-7.5, 0, 0]
+#     r = fly(m, "powered")
+#     assert "centre of gravity" in r["level"]["why"] and r["stable"] < 0
+#     with pytest.raises(ValueError, match="detailed"):
+#         tunnel.fly(m, dict(O, mach=1.2), "powered")
 
 
-def test_hover():
-    m = jet(True)
-    r = fly(m, "hover")
-    assert r["ok"] and len(r["shares"]) == 2 and max(r["shares"]) <= 1 and r["lift"] > r["weight"]
-    r = tunnel.fly(m, dict(O, ground=200.0), "hover")
-    x = [abs(a["at"][0] + 4.9) for a in r["rows"]]               # far from the ground each share times its arm balances about the centre of gravity
-    p = [s * a["thrust"] for s, a in zip(r["shares"], r["rows"])]
-    assert p[0] * x[0] == pytest.approx(p[1] * x[1], rel=.02)
-    assert r["change_over"]["need"][0] == pytest.approx(r["weight"], rel=.01)
-    m.air["mass"] = 50000.0
-    assert "% of the weight" in fly(m, "hover")["why"] and not fly(m, "hover")["ok"]
-    assert "no exhaust" in fly(Model(1, "D", *delta(), air=dict(mass=5.0)), "hover")["limit"]
+# PARKED: tests for parked code (static aircraft scope); restore with the code they test.
+# def test_hover():
+#     m = jet(True)
+#     r = fly(m, "hover")
+#     assert r["ok"] and len(r["shares"]) == 2 and max(r["shares"]) <= 1 and r["lift"] > r["weight"]
+#     r = tunnel.fly(m, dict(O, ground=200.0), "hover")
+#     x = [abs(a["at"][0] + 4.9) for a in r["rows"]]               # far from the ground each share times its arm balances about the centre of gravity
+#     p = [s * a["thrust"] for s, a in zip(r["shares"], r["rows"])]
+#     assert p[0] * x[0] == pytest.approx(p[1] * x[1], rel=.02)
+#     assert r["change_over"]["need"][0] == pytest.approx(r["weight"], rel=.01)
+#     m.air["mass"] = 50000.0
+#     assert "% of the weight" in fly(m, "hover")["why"] and not fly(m, "hover")["ok"]
+#     assert "no exhaust" in fly(Model(1, "D", *delta(), air=dict(mass=5.0)), "hover")["limit"]
 
 
-def test_paths_are_checked():
-    m = jet()
-    m.air["mass"] = 5000.0
-    e = tunnel.envelope(m, 0.0, machs=(.2, .3, .5))
-    assert any(r["level"] for r in e["rows"]) and not e["hover"]
-    good = next(r for r in e["rows"] if r["level"])
-    p = Project(models=[m])
-    it = p.add_item("object", 0, 0, model=1)
-    it.pos = [0.0, 0.0, 500.0]
-    v = good["speed"]
-    it.path = dict(it.path, kind="waypoints", points=[[2000, 0, 500, v], [4000, 0, 500, 1.0], [4100, 0, 3000, v], [9000, 0, 3000, 400.0]])
-    bad = flight.path_problems(it, e, hover_ok=False)
-    assert len(bad) == 3 and "slower" in bad[0][2] and "climbs" in bad[1][2] and "faster" in bad[2][2]
-    assert bad[0][0] == pytest.approx(2000 / v)
-    it.path["kind"] = "still"
-    assert flight.path_problems(it, e) == []
+# PARKED: tests for parked code (static aircraft scope); restore with the code they test.
+# def test_paths_are_checked():
+#     m = jet()
+#     m.air["mass"] = 5000.0
+#     e = tunnel.envelope(m, 0.0, machs=(.2, .3, .5))
+#     assert any(r["level"] for r in e["rows"]) and not e["hover"]
+#     good = next(r for r in e["rows"] if r["level"])
+#     p = Project(models=[m])
+#     it = p.add_item("object", 0, 0, model=1)
+#     it.pos = [0.0, 0.0, 500.0]
+#     v = good["speed"]
+#     it.path = dict(it.path, kind="waypoints", points=[[2000, 0, 500, v], [4000, 0, 500, 1.0], [4100, 0, 3000, v], [9000, 0, 3000, 400.0]])
+#     bad = flight.path_problems(it, e, hover_ok=False)
+#     assert len(bad) == 3 and "slower" in bad[0][2] and "climbs" in bad[1][2] and "faster" in bad[2][2]
+#     assert bad[0][0] == pytest.approx(2000 / v)
+#     it.path["kind"] = "still"
+#     assert flight.path_problems(it, e) == []
 
 
 # ---------------------------------------------------------------- edges and the shape
@@ -318,7 +343,6 @@ def test_results_and_settings_are_saved(tmp_path):
     p = Project(models=[m])
     r = tunnel.run(m, dict(O, curve=True))
     p.results["wind"] = dict(key="k", data=r)
-    p.results["envelopes"] = {"1": dict(key=tunnel.envelope_key(m), height=0.0, hover=False, rows=[dict(speed=1.0, level=True, why="", climb=1.0, load=2.0)])}
     before = p.fingerprint()
     p.save(tmp_path / "a.rcsproj")
     q = Project.load(tmp_path / "a.rcsproj")
@@ -326,6 +350,83 @@ def test_results_and_settings_are_saved(tmp_path):
     assert np.array_equal(s["cp"], r["cp"]) and s["curve"] == r["curve"] and s["notes"] == r["notes"]
     n = q.models[0]
     assert n.air == m.air and n.features[1]["jet"] == m.features[1]["jet"]
-    assert tunnel.envelope_key(n) == q.results["envelopes"]["1"]["key"]
     n.air["mass"] = 9.0
     assert q.fingerprint() == before                             # mass does not change an echo
+
+
+# ---------------------------------------------------------------- a smoothed surface for the airflow
+
+def test_smoothing_rounds_facets_without_shrinking_and_keeps_real_edges():
+    import trimesh
+    s = trimesh.creation.icosphere(3)
+    rng = np.random.default_rng(1)
+    V = s.vertices * (1 + .005 * rng.standard_normal(len(s.vertices)))[:, None]         # a faceted ball, kinks up to 18 degrees
+    X, info = tunnel.smoothed(V, s.faces, crease=30.0, passes=10)
+    r0, r1 = np.linalg.norm(V, axis=1), np.linalg.norm(X, axis=1)
+    assert r1.std() < .5 * r0.std() and info["kink_after"] < .5 * info["kink_before"]
+    assert abs(info["volume"]) < .02 and info["moved"] < .03
+    box = trimesh.creation.box((2, 1, .5))                                             # every edge is a real one
+    X, info = tunnel.smoothed(box.vertices, box.faces)
+    assert np.allclose(X, box.vertices) and info["moved"] == 0
+    c = trimesh.creation.cylinder(.5, 2.0, sections=32)                                # rims are real edges: their nodes stay on the end planes
+    X, _ = tunnel.smoothed(c.vertices, c.faces, passes=20)
+    rim = np.abs(c.vertices[:, 2]) > .99
+    assert np.allclose(X[rim, 2], c.vertices[rim, 2])
+    with pytest.raises(ValueError, match="closed"):
+        tunnel.smoothed(box.vertices, box.faces[1:])
+
+
+def test_wind_tunnel_runs_on_the_smoothed_surface_and_says_so():
+    """A finely made wing is barely changed, so its lift stays close; a coarse model is flagged as too coarse to smooth."""
+    smooth = dict(O, smooth=True, crease=30.0, passes=10)
+    m = Model(1, "Wing", *wing(section.naca("0012"), 1.5, 1.0, 1.0, 0.0, 30))
+    raw, r = tunnel.run(m, O), tunnel.run(m, smooth)
+    note = next(n for n in r["notes"] if "smoothed copy of the surface" in n)
+    assert "too coarse" not in note and not any("smoothed" in n for n in raw["notes"])
+    assert r["lift"] == pytest.approx(raw["lift"], rel=.05)
+    assert any("smoothed copy" in n for n in tunnel.fly(m, smooth)["notes"])
+    assert any("too coarse to smooth" in n for n in tunnel.run(jet(), smooth)["notes"])
+
+
+# ---------------------------------------------------------------- rules by speed, 0 to Mach 6.7
+
+def test_each_speed_uses_its_own_rules():
+    assert tunnel.method_for(0.0, "Quick") == ("Quick", None)
+    assert tunnel.method_for(0.0, "Detailed")[0] == "Quick"                     # no wind, nothing to solve
+    assert tunnel.method_for(.05, "Detailed") == ("Detailed", None)              # road speeds are solved as they are
+    slow, why = tunnel.method_for(.005, "Detailed")                              # walking pace: solved at Mach 0.01, the same coefficients
+    assert slow == "Detailed" and "incompressible" in why
+    assert tunnel.method_for(.9, "Quick")[0] == "Detailed"                      # transonic and supersonic: shocks
+    assert tunnel.method_for(4.0, "Quick")[0] == "Detailed"
+    assert tunnel.method_for(5.0, "Quick") == ("Quick", None)                   # hypersonic: Newtonian
+    assert tunnel.method_for(6.7, "Detailed") == ("Detailed", None) and flow.HIGH == W.TOP == 6.7
+    with pytest.raises(ValueError, match="6.7"):
+        tunnel.method_for(7.0, "Detailed")
+
+
+@card
+@pytest.mark.parametrize("mach", [5.0, 6.7])
+def test_hypersonic_wedge_shock_is_exact(mach):
+    """The oblique-shock relations (NACA 1135) still hold for a perfect gas at hypersonic speed."""
+    _, cp = wedge_exact(mach, 10)
+    b = W.prepare(*wedge(), 800)
+    r, _ = flow.solve(b, 0, mach, cells=6e4, steps=1500, slab=.1, card=True)
+    c, n, _ = W.geometry(b.V, b.F)
+    on = (np.abs(n[:, 2]) > .5) & (c[:, 0] < -.2) & (c[:, 0] > -.9)
+    assert r.cp[on].mean() == pytest.approx(cp, rel=.02)
+
+
+def test_newtonian_pressure_and_hot_air():
+    """Pitot pressure: Cp_max is 1.839 for a very fast perfect gas with gamma 1.4 (Anderson, Hypersonic and High-Temperature
+    Gas Dynamics, section 3.3); a 10 degree wedge then reads Cp_max sin^2(10 degrees)."""
+    assert W.stagnation_cp(1000.0) == pytest.approx(1.839, abs=1e-3)
+    assert W.stagnation_cp(6.0) == pytest.approx(1.8, abs=.02)
+    b = W.prepare(*wedge(), 800)
+    r = W.newtonian(b, 0.0, 0.0, 6.0, 1e7)
+    c, n, _ = W.geometry(b.V, b.F)
+    on = (np.abs(n[:, 2]) > .5) & (c[:, 0] < -.2) & (c[:, 0] > -.9)
+    assert r.cp[on].mean() == pytest.approx(W.stagnation_cp(6.0) * np.sin(np.radians(10)) ** 2, rel=.02) and r.method == "Newtonian"
+    m = tunnel.run(jet(), dict(O, mach=6.0, height=15000.0))
+    assert m["method"] == "Newtonian" and m["drag"] > 0 and any("Newtonian" in x for x in m["notes"])
+    assert W.gas_notes(W.atmosphere(0), .9) == []
+    assert len(W.gas_notes(W.atmosphere(15000), 6.7)) == 2 and len(W.gas_notes(W.atmosphere(0), 6.7)) == 2

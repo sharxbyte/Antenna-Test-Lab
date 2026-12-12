@@ -1,7 +1,7 @@
 """The Wind Tunnel tab, and the parts of a path it marks on the Test Range."""
 import numpy as np
 import pytest
-from PySide6.QtWidgets import QFileDialog, QLabel
+from PySide6.QtWidgets import QCheckBox, QFileDialog, QLabel, QPushButton
 
 from rcsrange import gpu, section
 from rcsrange.project import Project
@@ -74,59 +74,32 @@ def test_detailed_run_can_be_stopped_and_shows_shocks(wind, win):  # noqa: F811
     wait(win)
     r, fresh = wind.result("wind", wind.wind_key())
     assert fresh and r["method"] == "Detailed" and len(r["shocks"]) and "w_shock" in wind.view.actors
+
+
+def test_wind_tab_hides_thrust_and_control_surface_panels(wind):
+    panel = words(wind.panel)
+    assert "Flight" not in panel and "Thrust" not in panel and "Pressure ratio" not in panel
+    assert "Control surfaces" not in panel and "Calculate flight" not in panel
+    assert not any(k.startswith(("w_jet", "w_hinge", "w_turned")) for k in wind.view.actors)
+
+
+def test_stability_uses_the_volume_centre_until_one_is_typed(wind, win):  # noqa: F811
+    wind.change("cg")(None)                            # the test jet comes with a typed centre
+    spin(.1)
+    panel = words(wind.panel)
+    assert "Stability" in panel and "Default assumes uniform density by volume" in panel
+    assert any(b.text() == "Calculate stability" for b in wind.panel.findChildren(QPushButton))
+    assert "w_cg" in wind.view.actors
+    wind.change("cg", make=lambda v: {"cg": v})([.1, 0, 0])
+    spin(.1)
+    assert "User-adjusted centre of gravity" in words(wind.panel)
+    next(b for b in wind.panel.findChildren(QPushButton) if b.text() == "Use the volume centre").click()
+    spin(.1)
+    assert wind.m.air["cg"] is None and "Default assumes" in words(wind.panel)
     wind.run_flight()
     wait(win)
-    assert "first calculate the airflow" in win.msg.text()       # one angle is not enough for flight
-
-
-def test_each_kind_of_flight_has_its_own_settings(wind, win):  # noqa: F811
-    assert "Pressure ratio" in words(wind.panel) and "Height above the ground" not in words(wind.panel)
-    wind.put("flight")("gliding")
-    spin(.1)
-    w = words(wind.panel)
-    assert "Pressure ratio" not in w and "Pressure kept" not in w and "Share of the chord" in w
-    wind.run_flight()
-    wait(win)
-    assert "Best glide" in words(wind.out) and "stable" in words(wind.out)
-    wind.put("flight")("hover")
-    spin(.1)
-    w = words(wind.panel)
-    assert "Height above the ground" in w and "Pressure ratio" in w and "Share of the chord" not in w
-    win.p.models[0] = jet(True)
-    wind.build()
-    wind.run_flight()
-    wait(win)
-    assert "It can hover" in words(wind.out) and "From hover to flight" in words(wind.out)
-
-
-def test_aerodynamics_only_shows_volume_centre_without_thrust(wind, win):  # noqa: F811
-    model = win.p.models[0]
-    model.air.update(mass=0.0, cg=None)
-    wind.build()
-    assert "uniform density by volume" in words(wind.panel)
-    wind.put("flight")("aerodynamics")
-    spin(.1)
-    assert "Mass" not in words(wind.panel) and "Pressure ratio" not in words(wind.panel)
-    wind.run_flight()
-    wait(win)
-    assert "Lift coefficient" in words(wind.out) and "Thrust needed" not in words(wind.out)
-    assert "centre of gravity" in words(wind.out)
-
-
-def test_flight_settings_can_be_undone(wind, win):  # noqa: F811
-    wind.change("mass")(4000.0)
-    spin(.1)
-    assert win.p.models[0].air["mass"] == 4000
-    wind.feature(1, "ratio")(2.0)
-    spin(.1)
-    assert win.p.models[0].features[1]["jet"]["ratio"] == 2
-    win.undo()
-    assert win.p.models[0].features[1]["jet"]["ratio"] == 3 and win.p.models[0].air["mass"] == 4000
-    win.undo()
-    assert win.p.models[0].air["mass"] == 2500
-    wind.feature(1, "ejector")(8.0)
-    spin(.1)
-    assert "Mixing duct area" in words(wind.panel)
+    r, fresh = wind.result("wind_flight", wind.fly_key())
+    assert fresh and r["kind"] == "aerodynamics" and "static stability" not in words(wind.out)
 
 
 def test_edges_have_their_own_key(wind):
@@ -136,6 +109,26 @@ def test_edges_have_their_own_key(wind):
     wind.put("freq", False)(3e9)
     spin(.1)
     assert "3 GHz" in wind.key_text.text()
+
+
+def test_view_menu_plays_translucent_cached_airflow(wind, win, monkeypatch):  # noqa: F811
+    from PySide6.QtWidgets import QMenu
+
+    wind.prepare_animation(dict(points=np.array([[0, 0, 0], [1, 0, 0], [2, 0, 0]]), count=np.array([3])))
+    wind._lift_path = np.array([0, 0, 0]), np.array([0, 0, 1])
+    monkeypatch.setattr(wind, "build", lambda: pytest.fail("animation reran the simulation"))
+    drawn = {}
+    monkeypatch.setattr(wind.view, "lines", lambda name, points, segs, color, width, opacity, front=False:
+                        drawn.update(name=name, points=points, segs=segs, opacity=opacity))
+    monkeypatch.setattr(wind.view, "redraw", lambda: None)
+    menu = QMenu()
+    win.fill_view(menu)
+    next(a for a in menu.actions() if a.text() == "Animate wind tunnel").trigger()
+    assert wind.opt["animate"] and wind.animation_timer.isActive()
+    wind.animation_frame()
+    assert drawn["name"] == "w_air_pulses" and drawn["opacity"] == .55
+    assert drawn["points"].shape == (6, 3) and drawn["segs"].shape == (3, 2)
+    wind.set_animation(False)
 
 
 def test_wing_sections(wind, win, tmp_path, monkeypatch):  # noqa: F811
@@ -160,27 +153,17 @@ def test_wing_sections(wind, win, tmp_path, monkeypatch):  # noqa: F811
     assert fresh and np.interp(0, r["polar"]["alpha"], r["polar"]["cl"]) > .15
 
 
-def test_range_marks_paths_it_cannot_fly(wind, win):  # noqa: F811
-    wind.change("mass")(5000.0)
-    spin(.1)
-    wind.run_flight()
-    wait(win)
-    wind.run_envelope()
-    wait(win)
+def test_range_does_not_mark_paths_as_unflyable_from_wind_tunnel(wind, win):  # noqa: F811
     it = win.p.add_item("object", 0, 0, model=1)
     it.pos[2], it.path = 500.0, dict(it.path, kind="waypoints", points=[[2000, 0, 500, 5.0]])
+    win.p.results["envelopes"] = {"1": dict(key="legacy", hover=False)}
     win.show_tab(0)
     r = win.range_tab
     r.sel = it.id
     r.tabs.set(1)
     r.refresh()
     spin(.1)
-    assert f"path{it.id}bad0" in r.view.actors and f"path{it.id}why0" in r.view.actors
-    assert "cannot fly this path" in words(r)
-    win.p.models[0].air["mass"] = 6000.0
-    r.refresh()
-    spin(.1)
-    assert f"path{it.id}bad0" not in r.view.actors and "not checked" in words(r)
+    assert "cannot fly this path" not in words(r) and "not checked" not in words(r)
 
 
 def test_empty_project(win):  # noqa: F811
@@ -188,3 +171,34 @@ def test_empty_project(win):  # noqa: F811
     win.show_tab(2)
     spin(.1)
     assert "Make or import a shape" in words(win.wind_tab) and not win.wind_tab.go.isEnabled()
+
+
+def test_smoothing_is_a_wind_tunnel_setting_with_its_own_results(wind):
+    key = wind.wind_key()
+    assert "Keep edges sharper than" not in words(wind.panel)
+    next(c for c in wind.panel.findChildren(QCheckBox) if c.text() == "Smooth facets for the airflow").click()
+    spin(.1)
+    assert wind.opt["smooth"] and "Keep edges sharper than" in words(wind.panel) and wind.wind_key() != key
+    smoothed = wind.wind_key()
+    wind.put("crease")(45.0)
+    spin(.1)
+    assert wind.wind_key() != smoothed
+    state = wind.get_state()
+    wind.set_state({})
+    assert not wind.opt["smooth"]
+    wind.set_state(state)
+    assert wind.opt["smooth"] and wind.opt["crease"] == 45.0
+
+
+def test_air_through_passages_is_a_setting_with_its_own_results(wind):
+    key = wind.wind_key()
+    box = next(c for c in wind.panel.findChildren(QCheckBox) if c.text() == "Air passes through intakes and exhausts")
+    assert box.isChecked() and wind.opt["through"]
+    box.click()
+    spin(.1)
+    assert not wind.opt["through"] and wind.wind_key() != key
+    state = wind.get_state()
+    wind.set_state({})
+    assert wind.opt["through"]
+    wind.set_state(state)
+    assert not wind.opt["through"]

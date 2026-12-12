@@ -88,8 +88,8 @@ def test_rings_show_their_state_after_a_run(win):                    # noqa: F81
     wait(win)
     t.set_time(30.0)
     s = t.ring_states()
-    assert defence.STATES[s[r.id]] == "Detected" and d.id in s
-    assert t.view.actors[f"label{r.id}"].GetInput().endswith(": Detected")
+    assert defence.STATES[s[r.id]] == "Hit" and d.id in s                # detected, and the shot has arrived by 30 s
+    assert t.view.actors[f"label{r.id}"].GetInput().endswith(": Hit")
     assert "Answered by" in t.readout.text() and "Dashed ring" in words(t.sim_panel)
     win.p.site.weather["fog"] = 50.0
     assert t.ring_states() == {}                                     # out of date
@@ -145,3 +145,47 @@ def test_roughness_in_everyday_words(win):                           # noqa: F81
     t.put_stack(replace(t.s, rough=None, layers=[replace(t.s.layers[0], pattern="ribs", depth=1e-3)]), "x")
     t.build()
     assert "With its pattern" in words(P)
+
+
+def test_shots_bursts_turning_markers_and_weather_are_drawn(win):     # noqa: F811
+    o, r, d = scene(win)
+    t = win.range_tab
+    o = win.p.item(o.id)
+    o.pos, o.path = [-40_000.0, 1000.0, 3000.0], dict(kind="constant", speed=1500.0, course=90.0, climb=0.0, points=[])
+    win.p.item(r.id).sens["ref"] = 1e-6
+    win.p.item(r.id).aim = "track"
+    win.p.sim["samples"] = 601
+    t.tabs.set(2)
+    t.run()
+    wait(win)
+    a = next(a for a in t.result()["answers"] if a["item"] == r.id)
+    assert a["hit"] is not None and a["reached"] <= a["launch"] < a["hit"]
+    t.set_time((a["launch"] + a["hit"]) / 2)
+    assert any(k.startswith("fxshot") for k in t.view.actors) and not any(k.startswith("fxburst") for k in t.view.actors)
+    t.set_time(a["hit"] + .2)
+    assert any(k.startswith("fxburst") for k in t.view.actors) and defence.STATES[t.ring_states()[r.id]] == "Hit"
+    assert "met at" in t.readout.text()
+    win.p.site.weather.update(rain=5.0, fog=300.0, cloud="Fair-weather heaps (cumulus)", cloud_base=1000.0, cloud_top=2000.0)
+    t.draw()
+    assert {"wxrain", "wxfog0", "wxcloud"} <= set(t.view.actors)
+    t.tabs.set(1)                                                    # outside Simulate the idle clock turns the radar
+    win.p.item(r.id).aim = "rotate"
+    assert t.idle.isActive()
+    before = t.facing(win.p.item(r.id))
+    t.idle_tick()
+    assert t.facing(win.p.item(r.id)) != before
+    t.toggle_animation()
+    assert not t.idle.isActive() and not t.anim
+
+
+def test_ready_shots_can_be_typed_and_the_weapon_explains_its_timing(win):   # noqa: F811
+    o, r, d = scene(win)
+    t = win.range_tab
+    t.select(d.id)
+    spin(.1)
+    P = t.obj_panel
+    text = words(P)
+    assert "Reacts in" in text and "shots ready" in text and "Aimed by hand" in text          # a new defence is a Mistral 3
+    choose(field(P, "Ready shots from", Choice), True)
+    spin(.1)
+    assert win.p.item(d.id).rounds == defence.systems()[d.system].ready

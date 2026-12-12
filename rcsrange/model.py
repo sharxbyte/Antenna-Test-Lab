@@ -880,16 +880,50 @@ def _compact(m, V, F, src, locked):
 def delete_faces(m: Model, faces):
     if m.mirror is not None:
         faces = both_faces(m, faces)
-    if m.cad and len(whole_parts(m, faces)) == len(np.unique(np.asarray(faces, int))):
-        p = solid_parts(m, faces)
-        if len(p) == len(np.unique(m.part)):
-            raise ValueError("A model needs at least one face")
-        return _resolid(replace(m, locked=m.locked & np.isin(np.arange(len(m.V)), m.F[~np.isin(m.part, p)])), cad.without(solid_of(m), p))
+    if m.cad:
+        m = m.edited()
     ok = np.ones(len(m.F), bool)
-    ok[np.asarray(faces, int)] = False
+    removed = np.unique(np.asarray(faces, int))
+    ok[removed] = False
     if not ok.any():
         raise ValueError("A model needs at least one face")
-    return _compact(m, m.V, m.F[ok], np.nonzero(ok)[0], m.locked)
+    if not len(removed):
+        return m
+    pair, _, _, rimf = _adjacency(m)
+    selected = np.zeros(len(m.F), bool)
+    selected[removed] = True
+    linked = pair[selected[pair].all(1)]
+    graph = sp.coo_matrix((np.ones(2 * len(linked)), (np.r_[linked[:, 0], linked[:, 1]], np.r_[linked[:, 1], linked[:, 0]])),
+                          (len(m.F), len(m.F)))
+    labels = sp.csgraph.connected_components(graph, directed=False)[1]
+    from scipy.spatial import cKDTree
+    from .parts import _filled
+
+    caps, sources = [], []
+    for component in np.unique(labels[removed]):
+        faces_in_patch = removed[labels[removed] == component]
+        borders = np.isin(pair, faces_in_patch).sum(1) == 1
+        if not borders.any() or np.isin(faces_in_patch, rimf).any():
+            continue                                   # a whole closed part, or a patch on an open sheet's rim: no hole to close
+        patch = m.F[faces_in_patch]
+        tri = m.V[patch]
+        normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+        normal = normals.sum(0)
+        length = np.linalg.norm(normal)
+        if length < 1e-9 * np.linalg.norm(normals, axis=1).sum():
+            raise ValueError("The deleted area cannot be capped with its existing boundary")
+        try:
+            cap = _filled(m.V, patch, normal / length)
+        except ValueError as e:
+            raise ValueError("The deleted area cannot be capped with its existing boundary") from e
+        if cap is patch:
+            raise ValueError("The deleted area cannot be capped with its existing boundary")
+        nearest = cKDTree(tri.mean(1)).query(m.V[cap].mean(1))[1]
+        caps.append(cap)
+        sources.append(faces_in_patch[nearest])
+    F = np.vstack([m.F[ok], *caps]) if caps else m.F[ok]
+    src = np.concatenate([np.nonzero(ok)[0], *sources]) if sources else np.nonzero(ok)[0]
+    return _compact(m, m.V, F, src, m.locked)
 
 
 def extrude(m: Model, faces, distance):

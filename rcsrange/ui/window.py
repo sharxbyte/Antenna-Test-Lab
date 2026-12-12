@@ -1,11 +1,11 @@
-"""The main window: top bar, three tabs, bottom bar, undo, saving and background work."""
+"""The main window: top bar, work tabs, bottom bar, undo, saving and background work."""
 from __future__ import annotations
 
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt, QTimer
-from PySide6.QtGui import QAction, QIcon, QKeySequence, QShortcut
+from PySide6.QtCore import QSettings, Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QComboBox, QFileDialog, QHBoxLayout, QLineEdit, QMainWindow, QMenu,
                                QMessageBox, QProgressBar, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
@@ -16,9 +16,12 @@ from ..project import Project, demo, water_problems
 from . import theme
 from .model_tab import ModelTab
 from .range_tab import RangeTab
+from .radar_tab import RadarTestTab
 from .report_tab import ReportTab
 from .wind_tab import WindTab
 from .widgets import Job, Tabs, button, label
+
+DONATE = "https://paypal.me/sharxbyte"
 
 FILTER = "Test range projects (*.rcsproj)"
 
@@ -41,9 +44,12 @@ class Window(QMainWindow):
         h.setSpacing(6)
         h.addWidget(self.menu("File", self.fill_file))
         h.addWidget(self.menu("Edit", self.fill_edit))
+        h.addWidget(self.menu("View", self.fill_view))
         h.addWidget(self.menu("Calculation", self.fill_calc))
+        self.donate_b = button("♥ Donate", self.donate, "Support this program through PayPal (opens " + DONATE + " in your browser)")
+        h.addWidget(self.donate_b)
         h.addStretch(1)
-        self.tabs = Tabs(["Test Range", "Model", "Wind Tunnel", "Report"])
+        self.tabs = Tabs(["Test Range", "Model", "Wind Tunnel", "Report", "Radar Test"])
         self.tabs.changed.connect(self.show_tab)
         h.addWidget(self.tabs)
         h.addStretch(1)
@@ -68,7 +74,8 @@ class Window(QMainWindow):
         self.stop_b.hide()
 
         self.range_tab, self.model_tab, self.wind_tab, self.report_tab = RangeTab(self), ModelTab(self), WindTab(self), ReportTab(self)
-        self.pages = [self.range_tab, self.model_tab, self.wind_tab, self.report_tab]
+        self.radar_tab = RadarTestTab(self)
+        self.pages = [self.range_tab, self.model_tab, self.wind_tab, self.report_tab, self.radar_tab]
         self.stack = QStackedWidget()
         for w in self.pages:
             self.stack.addWidget(w)
@@ -84,7 +91,8 @@ class Window(QMainWindow):
 
         for k, f in {"Ctrl+N": self.new, "Ctrl+O": self.open, "Ctrl+S": self.save, "Ctrl+Shift+S": self.save_as, "Ctrl+Z": self.undo,
                      "Ctrl+Y": self.redo, "Ctrl+Shift+Z": self.redo, "Ctrl+1": lambda: self.show_tab(0), "Ctrl+2": lambda: self.show_tab(1),
-                     "Ctrl+3": lambda: self.show_tab(2), "Ctrl+4": lambda: self.show_tab(3), "Esc": lambda: self.page().escape()}.items():
+                     "Ctrl+3": lambda: self.show_tab(2), "Ctrl+4": lambda: self.show_tab(3), "Ctrl+5": lambda: self.show_tab(4),
+                     "Esc": lambda: self.page().escape()}.items():
             QShortcut(QKeySequence(k), self, f)
         # single keys must not fire while a value is being typed
         for k, f in {"F": lambda: self.page().frame(), "Home": lambda: self.home(), "Delete": lambda: self.page().delete(),
@@ -108,6 +116,10 @@ class Window(QMainWindow):
         self.page().refresh()
 
     # ------------------------------------------------------------ menus
+    @staticmethod
+    def donate():
+        QDesktopServices.openUrl(QUrl(DONATE))
+
     def menu(self, name, fill):
         b = QToolButton()
         b.setText(name)
@@ -149,6 +161,14 @@ class Window(QMainWindow):
     def fill_edit(self, m):
         self.act(m, "Undo" + (": " + self.undo_[-1][0] if self.undo_ else ""), self.undo, "Ctrl+Z", bool(self.undo_))
         self.act(m, "Redo" + (": " + self.redo_[-1][0] if self.redo_ else ""), self.redo, "Ctrl+Y", bool(self.redo_))
+
+    def fill_view(self, m):
+        on = self.tabs.index() == 2
+        self.act(m, "Airflow lines", lambda: self.wind_tab.set_view_option("lines"), on=on, checked=self.wind_tab.opt["lines"])
+        self.act(m, "Force and lift indicators", lambda: self.wind_tab.set_view_option("arrows"), on=on, checked=self.wind_tab.opt["arrows"])
+        self.act(m, "Animate wind tunnel", self.wind_tab.toggle_animation, on=on, checked=self.wind_tab.opt["animate"])
+        self.act(m, "Animate sensors, defences and weather", self.range_tab.toggle_animation, on=self.tabs.index() == 0,
+                 checked=self.range_tab.anim)
 
     def fill_calc(self, m):
         def flip(k):
@@ -267,7 +287,8 @@ class Window(QMainWindow):
 
     def collect_view(self):
         self.p.view = dict(tab=self.tabs.index(), range=self.range_tab.get_state(), model=self.model_tab.get_state(),
-                           wind=self.wind_tab.get_state(), report=self.report_tab.get_state(), tabs=len(self.pages))
+                           wind=self.wind_tab.get_state(), report=self.report_tab.get_state(), radar=self.radar_tab.get_state(),
+                           tabs=len(self.pages))
 
     def restore_view(self):
         v = self.p.view
@@ -275,6 +296,7 @@ class Window(QMainWindow):
         self.model_tab.set_state(v.get("model", {}))
         self.report_tab.set_state(v.get("report", dict(model=None, seen=None)))
         self.wind_tab.set_state(v.get("wind", {}))
+        self.radar_tab.set_state(v.get("radar", {}))
         tab = v.get("tab", 0)
         self.show_tab(tab + 1 if tab == 2 and "tabs" not in v else tab)       # saved before the Wind Tunnel tab existed
         self.update_title()
@@ -292,11 +314,19 @@ class Window(QMainWindow):
         if self.job:
             self.stop()
             self.job.wait(10_000)
-        if not self.dirty:
-            return True
-        b = QMessageBox.StandardButton
-        a = QMessageBox.question(self, "Unsaved changes", "Save the changes to this project?", b.Save | b.Discard | b.Cancel)
-        return a == b.Discard or (a == b.Save and self.save())
+        pending = self.model_tab.has_pending_tile_sculpt()
+        leave = True
+        if self.dirty or pending:
+            b = QMessageBox.StandardButton
+            a = QMessageBox.question(self, "Unsaved changes", "Save the changes to this project?", b.Save | b.Discard | b.Cancel)
+            if a == b.Discard:
+                self.model_tab.discard_tile_sculpt(all_stacks=True, refresh=False)
+            else:
+                leave = a == b.Save and self.save()
+        if leave and not self.range_tab.stop_terrain_before_leaving():
+            self.message("Wait for the terrain download to stop before leaving", "warn")
+            return False
+        return leave
 
     def new(self):
         if self.may_leave():
@@ -330,6 +360,8 @@ class Window(QMainWindow):
         return self.write(Path(f)) if f else False
 
     def write(self, path):
+        if not self.model_tab.apply_tile_sculpt(all_stacks=True):
+            return False
         self.collect_view()
         try:
             self.p.save(path)
@@ -413,7 +445,7 @@ class Window(QMainWindow):
         if self.may_leave():
             self.drop_copy()
             self.model_tab.tools.wait()
-            for w in (self.range_tab.view, self.model_tab.view, self.model_tab.sandwich, self.wind_tab.view, self.report_tab.view):
+            for w in (self.range_tab.view, self.model_tab.view, self.model_tab.sandwich, self.wind_tab.view, self.report_tab.view, self.radar_tab.view):
                 w.Finalize()
             e.accept()
         else:

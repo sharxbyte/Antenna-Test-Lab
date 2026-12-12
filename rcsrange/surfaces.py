@@ -200,90 +200,96 @@ def marked(m: Model):
     return [(i, {**SETTINGS, **k}, panels(m, i)) for i, k in enumerate(m.marks) if k["part"] == PART]
 
 
-def angle_of(k, panel):
-    """Degrees for one piece, trailing edge down."""
-    return -k["angle"] if k["opposite"] and panel.side < 0 else k["angle"]
+# PARKED: moving control surfaces is out of scope (static aircraft); old marks are kept as data. Kept for reimplementation.
+# def angle_of(k, panel):
+#     """Degrees for one piece, trailing edge down."""
+#     return -k["angle"] if k["opposite"] and panel.side < 0 else k["angle"]
 
 
-def turned(m: Model):
-    """Whether any marked surface is at an angle."""
-    return any(k["part"] == PART and k.get("angle") for k in m.marks)
+# PARKED: moving control surfaces is out of scope (static aircraft); old marks are kept as data. Kept for reimplementation.
+# def turned(m: Model):
+#     """Whether any marked surface is at an angle."""
+#     return any(k["part"] == PART and k.get("angle") for k in m.marks)
 
 
-def problems(m: Model):
-    """What is wrong with the marked surfaces, in words."""
-    out = []
-    for _, k, ps in marked(m):
-        if not ps:
-            out.append(f"No hinge was found for “{k['name']}”. Mark faces at a trailing edge")
-        elif not all(p.edge for p in ps):
-            out.append(f"“{k['name']}” does not reach a trailing edge, so the part behind it stays where it is")
-    return out
+# PARKED: moving control surfaces is out of scope (static aircraft); old marks are kept as data. Kept for reimplementation.
+# def problems(m: Model):
+#     """What is wrong with the marked surfaces, in words."""
+#     out = []
+#     for _, k, ps in marked(m):
+#         if not ps:
+#             out.append(f"No hinge was found for “{k['name']}”. Mark faces at a trailing edge")
+#         elif not all(p.edge for p in ps):
+#             out.append(f"“{k['name']}” does not reach a trailing edge, so the part behind it stays where it is")
+#     return out
 
 
-def moved(m: Model):
-    """A copy with every marked surface at its angle: cut out along its hinge and its two ends, turned and joined again.
+# PARKED: moving control surfaces is out of scope (static aircraft); old marks are kept as data. Kept for reimplementation.
+# def moved(m: Model):
+#     """A copy with every marked surface at its angle: cut out along its hinge and its two ends, turned and joined again.
 
-    The turned piece meets the wing at its ends with a step, and leaves a wedge open at the hinge on one side. New faces take
-    the layers of the faces beside them."""
-    from manifold3d import Manifold, Mesh64
+#     The turned piece meets the wing at its ends with a step, and leaves a wedge open at the hinge on one side. New faces take
+#     the layers of the faces beside them."""
+#     from manifold3d import Manifold, Mesh64
 
-    if m.features and turned(m):                       # openings are cut again afterwards
-        from .openings import body_of, build, painted
-        return build(moved(body_of(m)), painted(m))
-    use = [(p, angle_of(k, p)) for _, k, ps in marked(m) if k["angle"] for p in ps]
-    if not use:
-        return m
-    if not m.mesh().is_watertight:
-        raise ValueError("Control surfaces can only be turned on a closed shape. Use Repair in the Model tab, or set their angles to 0")
-    solid = lambda V, F: Manifold(Mesh64(np.asarray(V, np.float64), np.asarray(F, np.uint64)))
-    whole = solid(m.V, m.F)
-    rest, flaps = whole, []
-    for p, deg in use:
-        s, back = np.array(p.ends), 1.6 * p.chord
-        q = np.array([[x, p.lean * x - b, z] for x in s for b in (0, back) for z in (p.low, p.high)]) @ p.axes + p.at
-        box = Manifold.hull_points(q)
-        piece = whole ^ box
-        if piece.is_empty():
-            continue
-        rest = rest - box
-        R = p.turn(deg)
-        flaps.append(piece.transform(np.c_[R, p.at - R @ p.at]))
-    out = rest
-    for x in flaps:
-        out = out + x
-    got = out.to_mesh64()
-    V, F = np.asarray(got.vert_properties)[:, :3], np.asarray(got.tri_verts, np.int64)
-    c, n, _ = face_geometry(V, F)
-    c = c.mean(1)
-    back_c, back_n = c.copy(), n.copy()
-    for p, deg in use:                                 # where each face was before the turn
-        R = p.turn(deg)
-        x = (c - p.at) @ R + p.at
-        on = p.holds(x + 1e-9 * m.size() * (p.at - x))
-        back_c[on], back_n[on] = x[on], n[on] @ R
-    src = _source(m, back_c, back_n)
-    return m.edited(V=V, F=F, mirror=m.mirror if _even(use, m) else None, **m.of(src))
-
-
-def _even(use, m):
-    """Whether left and right still match."""
-    down = {p.side: 0.0 for p, _ in use}
-    for p, d in use:
-        down[p.side] += d
-    return m.mirror is not None and len(down) == 2 and abs(down[1] - down[-1]) < 1e-9
+#     if m.features and turned(m):                       # openings are cut again afterwards
+#         from .openings import body_of, build, painted
+#         return build(moved(body_of(m)), painted(m))
+#     use = [(p, angle_of(k, p)) for _, k, ps in marked(m) if k["angle"] for p in ps]
+#     if not use:
+#         return m
+#     if not m.mesh().is_watertight:
+#         raise ValueError("Control surfaces can only be turned on a closed shape. Use Repair in the Model tab, or set their angles to 0")
+#     solid = lambda V, F: Manifold(Mesh64(np.asarray(V, np.float64), np.asarray(F, np.uint64)))
+#     whole = solid(m.V, m.F)
+#     rest, flaps = whole, []
+#     for p, deg in use:
+#         s, back = np.array(p.ends), 1.6 * p.chord
+#         q = np.array([[x, p.lean * x - b, z] for x in s for b in (0, back) for z in (p.low, p.high)]) @ p.axes + p.at
+#         box = Manifold.hull_points(q)
+#         piece = whole ^ box
+#         if piece.is_empty():
+#             continue
+#         rest = rest - box
+#         R = p.turn(deg)
+#         flaps.append(piece.transform(np.c_[R, p.at - R @ p.at]))
+#     out = rest
+#     for x in flaps:
+#         out = out + x
+#     got = out.to_mesh64()
+#     V, F = np.asarray(got.vert_properties)[:, :3], np.asarray(got.tri_verts, np.int64)
+#     c, n, _ = face_geometry(V, F)
+#     c = c.mean(1)
+#     back_c, back_n = c.copy(), n.copy()
+#     for p, deg in use:                                 # where each face was before the turn
+#         R = p.turn(deg)
+#         x = (c - p.at) @ R + p.at
+#         on = p.holds(x + 1e-9 * m.size() * (p.at - x))
+#         back_c[on], back_n[on] = x[on], n[on] @ R
+#     src = _source(m, back_c, back_n)
+#     return m.edited(V=V, F=F, mirror=m.mirror if _even(use, m) else None, **m.of(src))
 
 
-def _source(m, c, n):
-    """The face of a model nearest to each point, among those that look the same way."""
-    from scipy.spatial import cKDTree
-    import trimesh
-    t, n0, _ = face_geometry(m.V, m.F)
-    size = m.size()
-    cloud = np.concatenate([t.mean(1), *(t.mean(1) * .2 + t[:, i] * .8 for i in range(3))])
-    k = min(12, len(cloud))
-    near = cKDTree(np.c_[cloud / size, np.tile(n0, (4, 1)) * .3]).query(np.c_[c / size, n * .3], k=k)[1].reshape(len(c), k) % len(t)
-    P = np.repeat(c, k, 0)
-    d = np.linalg.norm(trimesh.triangles.closest_point(t[near.ravel()], P) - P, axis=1).reshape(near.shape) / size
-    d = d + .3 * (1 - np.einsum("ijk,ik->ij", n0[near], n))
-    return near[np.arange(len(near)), d.argmin(1)]
+# PARKED: moving control surfaces is out of scope (static aircraft); old marks are kept as data. Kept for reimplementation.
+# def _even(use, m):
+#     """Whether left and right still match."""
+#     down = {p.side: 0.0 for p, _ in use}
+#     for p, d in use:
+#         down[p.side] += d
+#     return m.mirror is not None and len(down) == 2 and abs(down[1] - down[-1]) < 1e-9
+
+
+# PARKED: moving control surfaces is out of scope (static aircraft); old marks are kept as data. Kept for reimplementation.
+# def _source(m, c, n):
+#     """The face of a model nearest to each point, among those that look the same way."""
+#     from scipy.spatial import cKDTree
+#     import trimesh
+#     t, n0, _ = face_geometry(m.V, m.F)
+#     size = m.size()
+#     cloud = np.concatenate([t.mean(1), *(t.mean(1) * .2 + t[:, i] * .8 for i in range(3))])
+#     k = min(12, len(cloud))
+#     near = cKDTree(np.c_[cloud / size, np.tile(n0, (4, 1)) * .3]).query(np.c_[c / size, n * .3], k=k)[1].reshape(len(c), k) % len(t)
+#     P = np.repeat(c, k, 0)
+#     d = np.linalg.norm(trimesh.triangles.closest_point(t[near.ravel()], P) - P, axis=1).reshape(near.shape) / size
+#     d = d + .3 * (1 - np.einsum("ijk,ik->ij", n0[near], n))
+#     return near[np.arange(len(near)), d.argmin(1)]

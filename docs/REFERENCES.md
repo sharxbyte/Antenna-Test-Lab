@@ -203,4 +203,6 @@ Found by search in December 2026. Titles checked in NASA's registry. Only the pa
 - Approach speeds of the B-21, J-20 and Su-57, and an official one for the F-117.
 - Silicon carbide powder in epoxy at 10 GHz.
 - One table with compression speed, shear speed and density together, to fill the sound data. Evident (Olympus) lists compression speeds only: https://ims.evidentscientific.com/en/learn/ndt-tutorials/thickness-gauge/appendices-velocities. It blocks scripted downloads.
+- Ground clutter by terrain: Billingsley and Larrabee 1991 not found open. Lead: Billingsley 2002, MIT LL TR-958, https://apps.dtic.mil/sti/pdfs/ADA410042.pdf (not yet opened). TR-786 (1993) found only as a citation.
+- Seabed backscatter by sediment: Chotiros 2006 paywalled. Lead: APL-UW TR 9407 (1994), section 4, https://apps.dtic.mil/sti/pdfs/ADB199453.pdf (not yet opened).
 - NEXRAD details: NOAA's PDF failed to download. Reported 650-750 kW peak, 8.54 m dish; not confirmed.

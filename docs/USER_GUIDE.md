@@ -49,11 +49,12 @@ Hold the pointer over a control to see what it does.
 **Objects** holds everything on the range.
 
 - Add an object, radar, sonar, receiver or defence, then click on the grid to place it.
-- An object can stay still, move at a steady speed or follow waypoints. It can also spin.
+- An object can continue at a set heading and speed, or follow **Waypoints**: press **+ Waypoint** and click on the grid. It can also spin.
+- Each waypoint has its own **Leg to it**: a **Line** or a **Spline**, and what its height means: **Above sea level**, **Above the start**, or **Above the ground**, a clearance held over hills and sea. Choose the object to see its waypoints and the round handles of its spline legs on the map; drag them to move a waypoint or bend a leg. **Smooth handles** puts a leg's handles back where the route runs on smoothly. After the last waypoint the object goes on along the route's last direction. The model stays as it is: it turns to follow the route but does not bank or pitch.
+- **Mission** gives an object the height and speed of a documented flight, such as reconnaissance, bombing or a cruise missile. The most advanced aircraft comes first, and others are under **Flown like**. Guessed figures are named. The aircraft is taken to send nothing and to keep its bomb bays closed.
 - A radar or sonar starts from a published type. The line under **Type** says what its range figure means. Some figures are the furthest distance on the display, not a distance at which anything was detected.
 - A receiver has its own noise level and polarization, so it can sit apart from the radar it listens to.
-- **Mission** gives an object the height and speed of a documented flight, such as reconnaissance, bombing or a cruise missile. The most advanced aircraft comes first, and others are under **Flown like**. Guessed figures are named. The aircraft is taken to send nothing and to keep its bomb bays closed.
-- A **defence** is a missile system, turret or laser. Any radar on the range alerts it. Choose its class and system, or type a range. Where only a guess of the range exists, 150% is added to it.
+- A **defence** is a missile system, turret, flak gun or laser. Its marker shows which: a missile launcher, a gun turret, or a long-barrelled flak gun. Any radar on the range alerts it. Choose its class and system, or type a range. Where only a guess of the range exists, 150% is added to it.
 - A radar or receiver also has a weapon that answers it, under **Answered by**.
 - **Sensitivity** is either the published range, or typed power, gain and noise.
 
@@ -65,16 +66,20 @@ Hold the pointer over a control to see what it does.
 |---|---|---|
 | Blue | Clear | The aircraft has not come within detection range |
 | Yellow | In range | It is within detection range, but was not detected within reach of the weapon |
-| Red | Detected | It was detected within reach of the weapon. This stays |
+| Red | Detected | It was detected within reach of the weapon, and a shot can still meet it |
+| Red | Hit | The shot has met it |
 | Green | Passed | It has left, and was never detected within reach |
+| Green | Escaped | It was detected within reach, but left before any shot could meet it |
 
-A defence answers at once. No time is allowed for aiming or for the missile's flight, so a real aircraft would have longer.
+A weapon fires only after the aircraft is detected while within its reach. The shot leaves after the system's published reaction time and flies straight to where the aircraft will be, at the missile's top speed or the shell's muzzle velocity. Both are the fastest case, so a real aircraft would have longer. Where a speed or reaction time is not published it is taken as instant, and **Assumptions and warnings** names the system. Shoulder-launched and hand-aimed weapons are marked as aimed by hand; their times run from hearing the alarm, through picking up and readying the weapon, to finding the aircraft and firing.
+
+Each weapon has its ready shots (missiles, or one-second gun bursts), shared by every aircraft, and a time between shots. A shot that arrives destroys the aircraft unless a kill figure is published (only the Pantsir-S1's, 90%), in which case it keeps firing until the aircraft is 99% sure to be destroyed or the shots run out. Type your own number under **Ready shots**. Figures that are educated guesses are shown as such, and named in **Assumptions and warnings**.
+
+**Animations.** During playback, radars turn with their beams, defences turn to what they have detected, shots fly from the launcher to the meeting point, and a burst shows where the aircraft was hit. Lasers show their beam. Receivers send out rings, green while they hear the aircraft, and sonars ping. Rain (snow below 0 °C), fog and cloud are drawn where the camera looks, from the Site weather. Outside Simulate the sensors keep turning and the weather keeps moving; **View > Animate sensors, defences and weather** turns that off.
 
 **Heat map** in Simulate colours the ground, the sea, the seabed or a level slice by the reflected signal a receiver would get there. It follows the timeline, or shows the strongest level over the whole path. The emitter's own light on the ground is left out.
 
 Fast flight warms an object. The path turns red where a layer melts, softens, bends for good, cracks, peels or loses its glue, and a mark there gives the time of flight, temperature and speed. The echo follows the warm, grown model. To leave all this out, turn off **Heat and growth in fast flight** in the Calculation menu.
-
-Parts of a path that a model cannot fly are also drawn in red with the reason, once the Wind Tunnel tab has worked out what it can do.
 
 Radar does not reach below the sea surface, and sonar does not reach above it.
 
@@ -102,7 +107,8 @@ Radar does not reach below the sea surface, and sonar does not reach above it.
 - **Group** gives the chosen faces a name in the list, so that you can choose them again with one click. It does not say what they are and does not change the echo.
 - Choose several groups with Ctrl+click and press **Group** to put them inside a new one. Groups can be nested as deep as you like.
 - **Ungroup** moves what is inside up one level.
-- **Merge into one flat face** replaces the chosen faces with their average plane. The faces around them follow, so a closed mesh stays closed. A selection that bends too far is refused.
+- **Merge faces** replaces the chosen faces with their average plane. The faces around them follow, so a closed mesh stays closed. A selection that bends too far is refused.
+- **Draw dividing seam** splits the chosen faces into two sections along the shared edges nearest a line you draw, within the tolerance in pixels, and flattens each section onto its own plane. **Smooth path** evens out the drawn line first. **Round the seam** joins the two sections with a round fillet of the **Blend width** instead of a sharp crease; the faces are kept, so the curve is only as fine as the mesh near the seam. Turn symmetry off first.
 
 **Fewer faces**
 
@@ -126,12 +132,11 @@ Choose faces or a whole group, then set **These faces are**, in the panel or wit
 
 - You can give a group one type and then change a group inside it, or single faces. The rest keeps its type.
 - **Make it body** takes a type away. The faces get the layers of the body around them.
-- A **control surface** and an **intake cover** have the body's layers, and follow when those change, until you give them layers of their own.
-- Air comes in through an intake cover when the model has no other intake.
+- An **intake cover** has the body's layers, and follows when those change, until you give it layers of its own.
 
 - A window starts as 5 mm of window glass. Change it in the Layers tab.
 - An intake echoes like an engine face, 15 dB less than flat metal. That figure is an assumption, and you can change it in the Layers tab.
-- A model with an intake and an exhaust is taken to have an engine, so there is no need to model a motor. Thrust matters in the Wind Tunnel tab only. On the Test Range an object always follows its path.
+- Control-surface marks from older projects remain static and do not move the model.
 
 **Changing the shape**
 
@@ -149,9 +154,9 @@ Choose faces or a whole group, then set **These faces are**, in the panel or wit
 Use these to cut an opening that the model does not have. If it is already part of the shape, mark its faces instead.
 
 - Choose a place on the surface, then an outline: rectangle, circle, polygon or free curve. Type its size.
-- A **window** gets its own layers. A **thrust port** can be set into the body and tilted. An **intake** can be open or covered by a grid.
+- A **window** gets its own layers. A thrust-port opening and an **intake** remain physical model geometry; no engine or thrust is calculated. An intake can be open or covered by a grid.
 - With symmetry on, an opening is made on both sides and is one entry in the list.
-- An open intake reflects strongly. The depth of its duct and the echo of the engine face are assumptions until you type your own.
+- An open intake reflects strongly. The depth of its duct and the echo of the engine face are assumptions until you type your own. In the Wind Tunnel, air can pass through intakes and exhausts.
 
 **Layers**
 
@@ -189,28 +194,29 @@ Under water, only materials rated waterproof are offered for the outer layer. So
 
 Choose **Whole model** or **Wing section** at the top, set the air on the left, and press **Calculate**.
 
-- **Quick** takes seconds and works up to Mach 0.7. **Detailed** shows shock waves and works from Mach 0.1 to 2.3. Its expected time and memory are shown before it starts, and **Stop** ends it.
+- Any closed shape can go in: an aircraft, a car, a box. The speed runs from still air to Mach 6.7, and the rules change with it. **Quick** takes seconds: up to Mach 0.7 it uses panels, and from Mach 5 modified Newtonian theory, which suits blunt shapes. Between those only **Detailed** is offered, which shows shock waves. Detailed works at any speed with wind, down to road and walking speeds. Its expected time and memory are shown before it starts, and **Stop** ends it.
+- Above about Mach 3 the air at the nose gets hot enough to change its behaviour; the results say when, and how much that matters.
+- **Air passes through intakes and exhausts**: on, air flows in and out of the model's passages at its speed, as with the engines running, so you can see how that changes the air over it. Off, they are closed over. No thrust is calculated, and a model without intakes needs nothing.
 - Colours on the model show pressure: blue is suction, orange is pressure. Dots mark shock waves.
 - **Friction of the surface** lists the friction of each stack, and how it falls as the skin warms, up to the temperature where the material stops being usable.
 - **Radar echo of sharp edges** draws the edges thicker and green where they reflect more, so shape changes can be judged for both.
 - **Keep for comparison** lists designs side by side by lift, drag and edge echo.
+- **Surface: Smooth facets for the airflow** rounds off the flat facets of a mesh made for printing, for the airflow only; the model and its radar echo stay as they are. Edges sharper than **Keep edges sharper than** (30° unless changed), and pointed tips, stay sharp. The results say how far the surface moved and how much smoother it got, and warn when the mesh is too coarse to smooth safely. Nodes are moved, not added, so refine a very coarse mesh in the Model tab first.
+- **Stability** shows the centre of gravity: by default the centre of the model's volume at uniform density, or the one you type. **Use the volume centre** goes back to the default. **Calculate stability** gives lift, drag and pitching moment at the chosen angle, and whether the model is stable about that centre. Mass and thrust are not used.
 
-**Flight** needs the mass. The centre of gravity is taken at a quarter of the mean chord until you type one.
-
-| Kind | What it tells you |
-|---|---|
-| Powered flight | Angle, control setting and thrust for level flight, the steepest climb and the tightest turn |
-| Gliding | Best glide, least sink and stall speed |
-| Hover and vertical take-off | Whether the ports lift the weight and balance it, the effect of the ground, and the change to flight on the wings |
-
-- Mark an intake and an exhaust in the Model tab, or cut them. Their pressure, temperature and jet direction are set here. A message says whether the intakes or the outlets limit the flow.
-- Control surfaces are faces you marked in the Model tab, at a trailing edge. Their front edge is the hinge. Type the angle to test here: the airflow and the radar echo then use the turned surface, while the model itself stays as it is. Those marked **Used to hold the nose** are moved to balance the model.
-- Above Mach 0.7, first run the detailed method with **Curves against angle of attack** on.
-- **Mark paths it cannot fly on the Test Range** checks level flight, climb and speed up to Mach 0.7.
+Models stay static in the wind tunnel. The results are airflow, lift, drag, pressure and shock waves; engine and thrust calculations are not used.
 
 **Wing section** takes a cut through the model, a NACA number or a file of points. It also shows how the radius of the leading edge changes both lift and echo.
 
 Left out: engine power, fuel, and air inside the ducts.
+
+## Radar Test tab
+
+Choose a model and what to test: the whole model with its layers, its bare geometry, or one material tile standing face on to the radar at 0°.
+
+- **Preview this angle** runs after each change. **Scan turntable** turns the model all the way round and plots its echo, the part from sharp edges, and the diffuse part.
+- **Map the chamber** shows, on the level through the model, how strong the radar's wave and the model's echo are across the room at this angle, in five colours over the top 40 dB. Grey points lie in the model's shadow, where only the echo is counted. The wave and the echo are added as powers, so the fringes where they meet are not drawn, and the walls absorb everything.
+- **Colour the model by: Power absorbed by the layers** colours each lit face by the share of the wave its layers take in, after a preview. The note below gives the shares reflected, absorbed and passed into the model. Bounces between faces, and what passes into the model, are not followed.
 
 ## Report tab
 

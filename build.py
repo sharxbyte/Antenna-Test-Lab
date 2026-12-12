@@ -1,4 +1,7 @@
-"""Compiles the program with Nuitka into dist/RCSTestRange, then runs its self-check.
+"""Compiles the program with Nuitka into dist/RCSTestRange, runs its self-check, then makes the Windows installer.
+
+The installer needs Inno Setup 6 (ISCC.exe); without it the step is skipped with a message. `build.py installer` makes only
+the installer, from an existing dist/RCSTestRange.
 
 Needs requirements-dev.txt and a C compiler (Visual Studio Build Tools).
 """
@@ -8,11 +11,13 @@ import sys
 from importlib.metadata import distributions
 from pathlib import Path
 
+import os
+
 import quiet
 
 ROOT = Path(__file__).parent
 OUT = ROOT / "dist" / "RCSTestRange"
-VERSION = "0.1.2"
+VERSION = "0.1.3"
 LICENSE_DISTRIBUTIONS = {
     "embreex", "imagecodecs", "lxml", "manifold3d", "networkx", "numpy",
     "platformdirs", "pyopencl", "pytools", "pyside6essentials", "scipy",
@@ -56,6 +61,32 @@ def copy_third_party_licenses():
         raise RuntimeError("Missing third-party license texts for: " + ", ".join(missing))
 
 
+def iscc():
+    """Path of Inno Setup's compiler, or None."""
+    found = shutil.which("ISCC")
+    if found:
+        return Path(found)
+    for base in (os.environ.get("LOCALAPPDATA", ""), os.environ.get("ProgramFiles(x86)", ""), os.environ.get("ProgramFiles", "")):
+        p = Path(base) / ("Programs" if base == os.environ.get("LOCALAPPDATA") else "") / "Inno Setup 6" / "ISCC.exe"
+        if base and p.is_file():
+            return p
+    return None
+
+
+def installer():
+    """dist/RCSTestRange-<version>-setup.exe from dist/RCSTestRange, or None when Inno Setup is not installed."""
+    if not (OUT / "RCSTestRange.exe").is_file():
+        sys.exit("Build the program first: dist/RCSTestRange/RCSTestRange.exe is missing")
+    exe = iscc()
+    if exe is None:
+        print("Inno Setup 6 is not installed, so no installer was made")
+        return None
+    subprocess.run([str(exe), "/Q", f"/DAppVersion={VERSION}", "installer.iss"], cwd=ROOT, check=True)
+    out = ROOT / "dist" / f"RCSTestRange-{VERSION}-setup.exe"
+    print("Installer", out)
+    return out
+
+
 def main():
     cmd = [sys.executable, "-m", "nuitka", "--standalone", "--assume-yes-for-downloads", "--enable-plugin=pyside6",
            "--msvc=latest", "--windows-console-mode=attach", "--output-dir=build", "--output-filename=RCSTestRange.exe", "--windows-icon-from-ico=data/icon.ico",
@@ -78,7 +109,8 @@ def main():
     if quiet.run([OUT / "RCSTestRange.exe", "check"], cwd=OUT.parent):       # hidden, so no window appears
         sys.exit("The self-check failed")
     print("Built", OUT)
+    installer()
 
 
 if __name__ == "__main__":
-    main()
+    installer() if sys.argv[1:] == ["installer"] else main()

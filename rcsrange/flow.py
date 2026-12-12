@@ -1,4 +1,4 @@
-"""Detailed airflow over a whole model, Mach 0.1 to 2.3, with shock waves and leading-edge vortices.
+"""Detailed airflow over a whole model, Mach 0.01 to 6.7, with shock waves and leading-edge vortices.
 
 Compressible finite volumes on a stretched box of cells: HLLC fluxes (Toro 1994), second order with van Albada's limiter,
 three-stage local time steps, and Thornber's change to the fluxes for slow air. The surface lies between cells. Each link
@@ -18,7 +18,7 @@ import numpy as np
 
 from . import wind as W
 
-LOW, HIGH = .1, 2.3
+LOW, HIGH = .01, W.TOP              # below Mach 0.01 dynamic pressure nears the rounding of 32-bit numbers
 CELLS = {"Quick": 2.5e6, "Normal": 1.2e7, "Fine": 4e7}
 STEPS = {"Quick": 2500, "Normal": 3000, "Fine": 4000}
 SLOW = 25                                 # times fewer cells without a graphics card
@@ -26,11 +26,12 @@ G = 1.4
 STAGES = (.1918, .4929, 1.0)
 CFL = .8
 BYTES = 72                                # per cell, with working copies
+KEEP = 16                                 # checks of 50 steps averaged when the air does not settle
 
 SOURCE = r"""
 #define G 1.4f
 typedef struct { float r, u, v, w, p; } Q;
-typedef struct { float n[4]; int i[8]; float w[8]; } Ghost;
+typedef struct { float n[4]; int i[8]; float w[8]; float t[4]; } Ghost;   /* n[3]: speed of the air out through the wall; t: its speed along it */
 typedef struct { int nx, ny, nz, lo, hi; float r, u, v, w, p; } Box;
 
 Q raw(__global const float *U, int N, int i) {
@@ -54,7 +55,11 @@ Q mirror(__global const float *U, int N, __global const Ghost *g) {
         Q a = raw(U, N, g->i[k]); float w = g->w[k];
         q.r += w * a.r; q.u += w * a.u; q.v += w * a.v; q.w += w * a.w; q.p += w * a.p;
     }
-    float s = 2 * (q.u * g->n[0] + q.v * g->n[1] + q.w * g->n[2]);
+    float un = q.u * g->n[0] + q.v * g->n[1] + q.w * g->n[2];
+    if (g->n[3] > 0) {               /* air blown out along its nozzle: the wall's speed along it is the jet's */
+        q.u += 2 * (g->t[0] - (q.u - un * g->n[0])); q.v += 2 * (g->t[1] - (q.v - un * g->n[1])); q.w += 2 * (g->t[2] - (q.w - un * g->n[2]));
+    }
+    float s = 2 * (un - g->n[3]);
     q.u -= s * g->n[0]; q.v -= s * g->n[1]; q.w -= s * g->n[2];
     return q;
 }
@@ -94,6 +99,10 @@ void hllc(Q a, Q b, int d, float *f) {
         V[1 + d] = c * ss;
         for (int k = 0; k < 5; k++) f[k] += s * (V[k] - U[k]);
     }
+}
+__kernel void gather(__global const float *U, __global const int *idx, __global float *out, int N, int count) {
+    int i = get_global_id(0), k = get_global_id(1);
+    if (i < count && k < 5) out[k * count + i] = U[k * N + idx[i]];
 }
 __kernel void stage(__global const float *U0, __global const float *U, __global float *O, __global const int *link,
                     __global const int *six, __global const Ghost *gh, __global const float *inv, __constant Box *b, float alpha) {
@@ -237,7 +246,7 @@ def _walls(V, F, n, c, axis):
     both = (np.abs(at[o] - at2[r]) < 1e-5 * np.ptp(V, axis=0).max()) & (n[f[o], axis] * n[f2[r], axis] > 0)
     mean = m[o[both]] + n[f2[r[both]]]
     m[o[both]] = mean / np.linalg.norm(mean, axis=1)[:, None]
-    return i, j, at, m
+    return i, j, at, m, f
 
 
 @dataclass
@@ -251,6 +260,8 @@ class Box:
     w: np.ndarray
     half: bool
     slab: bool
+    vn: np.ndarray = None              # images: speed of the air out through the wall there, over the speed of sound
+    vt: np.ndarray = None              # images: (3) speed of blown-out air along the wall, likewise
 
     @property
     def shape(self):
@@ -305,29 +316,29 @@ def make_box(body, cells, mach, half=False, slab=None):
     vote, found = np.zeros(N, np.int8), []
     for axis in range(3):
         u, v = [k for k in range(3) if k != axis]
-        i, j, at, m = _walls(V, F, n, c, axis)
+        i, j, at, m, f = _walls(V, F, n, c, axis)
         k = np.searchsorted(c[axis], at)                          # first middle beyond the crossing
         turn = np.zeros((dims[axis] + 1, dims[u] * dims[v]), np.int16)
         np.add.at(turn, (k, i + j * dims[u]), np.where(m[:, axis] < 0, 1, -1).astype(np.int16))
         inside = (np.cumsum(turn, 0)[:-1] > 0).reshape(dims[axis], dims[v], dims[u])
         vote += np.moveaxis(inside, (0, 1, 2), (2 - axis, 2 - v, 2 - u)).reshape(-1).astype(np.int8)
         ok = (k > 0) & (k < dims[axis])
-        found.append((axis, (i * stride[u] + j * stride[v])[ok] + (k[ok] - 1) * stride[axis], at[ok], m[ok]))
+        found.append((axis, (i * stride[u] + j * stride[v])[ok] + (k[ok] - 1) * stride[axis], at[ok], m[ok], f[ok]))
     solid = vote >= 2
     rows = []
-    for axis, left, at, m in found:
+    for axis, left, at, m, f in found:
         # a line that only skims a surface, with air on both sides, is not blocked by it
         real = np.abs(m[:, axis]) > np.where(solid[left] | solid[left + stride[axis]], 1e-6, .1)
         for way, me in ((1, left), (0, left + stride[axis])):     # way 1: the surface is on the far side of the cell
             keep = ~solid[me] & ((m[:, axis] < 0) == (way == 1)) & real
             p = box.middle(me[keep])
             p[:, axis] = at[keep]
-            rows.append((me[keep], np.full(keep.sum(), 2 * axis + way), p, m[keep]))
-    g, d, p, m = (np.concatenate(x) for x in zip(*rows))
+            rows.append((me[keep], np.full(keep.sum(), 2 * axis + way), p, m[keep], f[keep]))
+    g, d, p, m, fc = (np.concatenate(x) for x in zip(*rows))
     order = np.lexsort((np.abs(p - box.middle(g)).sum(1), d, g))  # the nearest crossing on each side counts
-    g, d, p, m = g[order], d[order], p[order], m[order]
+    g, d, p, m, fc = g[order], d[order], p[order], m[order], fc[order]
     first = np.r_[True, (np.diff(g) != 0) | (np.diff(d) != 0)][:len(g)]
-    g, d, p, m = g[first], d[first], p[first], m[first]
+    g, d, p, m, fc = g[first], d[first], p[first], m[first], fc[first]
     # an air cell next to an inner cell without a crossing between them (a grazed edge): a wall square to the link
     s3, more = solid.reshape(nz, ny, nx), []
     for axis in range(3):
@@ -340,9 +351,9 @@ def make_box(body, cells, mach, half=False, slab=None):
         if new.any():
             e = np.zeros((new.sum(), 3))
             e[:, axis] = np.where(solid[left[new]], 1, -1)
-            more.append((me[new], side[new], (box.middle(left[new]) + box.middle(left[new] + stride[axis])) / 2, e))
+            more.append((me[new], side[new], (box.middle(left[new]) + box.middle(left[new] + stride[axis])) / 2, e, np.full(new.sum(), -1)))
     if more:
-        g, d, p, m = (np.concatenate([a, *b]) for a, b in zip((g, d, p, m), zip(*more)))
+        g, d, p, m, fc = (np.concatenate([a, *b]) for a, b in zip((g, d, p, m, fc), zip(*more)))
     if not len(g):
         raise ValueError("The cells are too big to see this model. Choose more cells")
     beyond = box.middle(g)
@@ -354,6 +365,10 @@ def make_box(body, cells, mach, half=False, slab=None):
     image = beyond - 2 * np.minimum(h, 0)[:, None] * m
     box.idx, box.w, _ = _weights(c, solid, image, p, m, body.centre[1], half, g.astype(np.int32))
     box.n = m.astype(np.float32)
+    blow = np.zeros(len(F)) if getattr(body, "blow", None) is None else np.asarray(body.blow, float)
+    box.vn = np.where(fc >= 0, blow[np.maximum(fc, 0)] * mach, 0).astype(np.float32)
+    jet = np.zeros((len(F), 3)) if getattr(body, "jet", None) is None else np.asarray(body.jet, float)
+    box.vt = (np.where((fc >= 0)[:, None], jet[np.maximum(fc, 0)], 0) * mach).astype(np.float32)
     box.link = np.full(N, -1, np.int32)
     box.link[solid] = -2
     u, inv = np.unique(g, return_inverse=True)
@@ -377,6 +392,7 @@ class Card:
     def __init__(self, box, free, U):
         import pyopencl as cl
         self.cl, (ctx, prog) = cl, _program()
+        self.ctx = ctx
         self.queue, self.shape, self.N = cl.CommandQueue(ctx), box.shape, int(np.prod(box.shape))
         mf = cl.mem_flags
 
@@ -384,13 +400,17 @@ class Card:
             return cl.Buffer(ctx, mf.READ_ONLY | mf.COPY_HOST_PTR, hostbuf=a)
         self.U = [cl.Buffer(ctx, mf.READ_WRITE, 20 * self.N) for _ in range(3)]
         cl.enqueue_copy(self.queue, self.U[0], np.ascontiguousarray(U, np.float32))
-        gh = np.zeros(len(box.n), np.dtype([("n", "4f4"), ("i", "8i4"), ("w", "8f4")]))
+        gh = np.zeros(len(box.n), np.dtype([("n", "4f4"), ("i", "8i4"), ("w", "8f4"), ("t", "4f4")]))
         gh["n"][:, :3], gh["i"], gh["w"] = box.n, box.idx, box.w
+        gh["n"][:, 3] = 0 if box.vn is None else box.vn
+        if box.vt is not None:
+            gh["t"][:, :3] = box.vt
         head = np.zeros(1, np.dtype([("d", "5i4"), ("f", "5f4")]))
         head["d"], head["f"] = (*box.shape, box.half or box.slab, box.slab), free
         inv = np.concatenate([1 / np.diff(e) for e in box.edges]).astype(np.float32)
         self.args = [ro(box.link), ro(box.six), ro(gh), ro(inv), ro(head)]
         self.kernel = cl.Kernel(prog, "stage")
+        self.gather = cl.Kernel(prog, "gather")
 
     def run(self, steps):
         a, b, c = self.U
@@ -408,6 +428,22 @@ class Card:
         out = np.empty((5, self.N), np.float32)
         self.cl.enqueue_copy(self.queue, out, self.U[0])
         return out
+
+    def read_at(self, indices):
+        indices = np.ascontiguousarray(indices, dtype=np.int32)
+        count = len(indices)
+        if not count:
+            return np.empty((5, 0), np.float32)
+        if getattr(self, "_sample_indices", None) is not indices:
+            mf = self.cl.mem_flags
+            self._sample_indices = indices
+            self._sample_index_buffer = self.cl.Buffer(self.ctx, mf.READ_ONLY | mf.COPY_HOST_PTR, hostbuf=indices)
+            self._sample_output_buffer = self.cl.Buffer(self.ctx, mf.WRITE_ONLY, 5 * count * np.dtype(np.float32).itemsize)
+            self._sample_values = np.empty((5, count), np.float32)
+        self.gather(self.queue, (count, 5), None, self.U[0], self._sample_index_buffer,
+                    self._sample_output_buffer, np.int32(self.N), np.int32(count))
+        self.cl.enqueue_copy(self.queue, self._sample_values, self._sample_output_buffer)
+        return self._sample_values
 
 
 def primitive(U):
@@ -428,7 +464,11 @@ class Processor:
         nx, ny, nz = b.shape
         q = primitive(U)
         gh = np.einsum("cik,ik->ci", q[:, b.idx], b.w)
-        gh[1:4] -= 2 * (gh[1:4] * b.n.T).sum(0) * b.n.T
+        un = (gh[1:4] * b.n.T).sum(0)
+        if b.vn is not None and b.vt is not None:                 # blown out along its nozzle: the jet's speed along the wall
+            out = b.vn > 0
+            gh[1:4] += np.where(out, 2 * (b.vt.T - (gh[1:4] - un * b.n.T)), 0)
+        gh[1:4] -= 2 * (un - (0 if b.vn is None else b.vn)) * b.n.T
         rows = np.flatnonzero(b.link >= 0)
         R, c, rate = np.zeros_like(q), np.sqrt(G * q[4] / q[0]), 0
 
@@ -578,11 +618,15 @@ def solve(body, alpha, mach, beta=0.0, detail="Normal", re=1e7, progress=None, s
     total = cells or CELLS[detail]
     levels = [x for x in (total / 64, total / 8) if x > 4e4] + [total]
     most = [steps] * len(levels) if steps else _most(detail, mach, len(levels))
+    if not steps and body.blow is not None and np.any(body.blow):
+        most[-1] *= 2                                            # air blown through the passages takes longer to settle; runs stop once settled
     work, old, history = np.array(levels) * most, None, []
     c, n, a = W.geometry(body.V, body.F)
     if half:
         a = np.where(c[:, 1] >= y0, 2 * a, 0)
     on = np.flatnonzero(a > 0)
+    shut = np.zeros(len(c), bool) if body.lid is None else np.asarray(body.lid, bool)
+    counted = np.where(shut, 0, a)                               # the force on a lid comes from the duct
     for k, want in enumerate(levels):
         try:
             box = make_box(body, want, mach, half, slab)
@@ -596,20 +640,37 @@ def solve(body, alpha, mach, beta=0.0, detail="Normal", re=1e7, progress=None, s
         size = np.stack([np.interp(c[on, i], box.c[i], np.diff(box.edges[i])) for i in range(3)], 1)
         reach = (np.abs(n[on]) * size).sum(1)
         probe = [_weights(box.c, box.link == -2, c[on] + s * reach[:, None] * n[on], c[on], n[on], y0, half) for s in (.6, 1.6)]
+        if card and N > 1e6:
+            indices = np.concatenate([idx.ravel() for idx, _, _ in probe]).astype(np.int32, copy=False)
+            sample_probe, start = [], 0
+            for idx, w, valid in probe:
+                count = idx.size
+                sample_probe.append((np.arange(start, start + count).reshape(idx.shape), w, valid))
+                start += count
+        else:
+            indices, sample_probe = None, probe
         each, history = 50, []
+        recent = []                                              # the surface at the last checks, for the mean of unsteady air
         for i in range(0, most[k], each):
             if stop and stop():
                 raise W.Stopped
             t = time.perf_counter()
             tool.run(each)
             t = time.perf_counter() - t
-            U = tool.read()
+            full = not card or N <= 1e6 or i == 0 or (i // each) % 20 == 0 or i + each >= most[k]
+            if full:
+                U = tool.read()
+                state, sample = U, probe
+            else:
+                state, sample = tool.read_at(indices), sample_probe
             if not card or N > 1e6:
                 _speed[0 if card else 1] = .7 * _speed[0 if card else 1] + .3 * N * each * 3 / t
-            if not np.isfinite(U).all():
+            if not np.isfinite(state).all():
                 raise ValueError("The airflow did not settle. Try more cells, or a smaller angle")
-            cp, flow = _surface(U, probe, on, len(c), mach)
-            P = -(cp * a / body.area) @ n
+            cp, flow = _surface(state, sample, on, len(c), mach)
+            if k == len(levels) - 1:
+                recent = (recent + [(cp, flow)])[-KEEP:]
+            P = -(cp * counted / body.area) @ n
             history.append(ax @ P)
             if progress:
                 progress(min((work[:k].sum() + want * (i + each)) / work.sum(), 1),
@@ -617,18 +678,38 @@ def solve(body, alpha, mach, beta=0.0, detail="Normal", re=1e7, progress=None, s
             last = np.array(history[-8:])[:, [0, 2]]
             if len(history) > (20 if k == len(levels) - 1 else 10) and np.ptp(last, axis=0).max() < (4e-4 if k == len(levels) - 1 else 1e-3) * max(1, abs(history[-1][2])):
                 break
+        if card and N > 1e6 and not full:
+            U = tool.read()
+            if not np.isfinite(U).all():
+                raise ValueError("The airflow did not settle. Try more cells, or a smaller angle")
         old = (box, U)
     note = list(x for x in body.note if "trailing" not in x)
     if np.ptp(last, axis=0).max() > .01 * max(abs(history[-1][2]), .1):
-        note.append("The airflow was still changing when the run ended. Part of it may be unsteady")
+        # unsteady air, such as the wake shed by a blunt body or a jet across the stream: report the mean over the last checks
+        # only the later half of the last level counts, and only if it swings about a level rather than still drifting there
+        recent = recent[-max(1, min(len(recent), len(history) // 2)):]
+        h = np.array(history[-len(recent):])[:, [0, 2]]
+        m = len(h) // 2
+        drift = np.abs(h[m:].mean(0) - h[:m].mean(0)) if m else np.full(2, np.inf)
+        if (drift <= .5 * np.ptp(h, axis=0) + 1e-12).all():
+            cp, flow = (np.mean([r[i] for r in recent], axis=0) for i in (0, 1))
+            swing = np.ptp(h, axis=0) / 2
+            note.append(f"The air never settled: it keeps moving, as in the wake shed by a blunt body or a jet across the stream. The forces are "
+                        f"the mean over the last {len(recent) * each} steps; over them lift swung by ±{swing[1]:.3f} and drag by ±{swing[0]:.3f}")
+        else:
+            note.append("The air was still changing when the steps ran out: the forces are from the last step. Try Fine, or fewer cells")
     fr, _, _ = W.extra_drag(body, alpha, beta, mach, re, cp)
     fr *= (a / np.maximum(W.geometry(body.V, body.F)[2], 1e-300))[:, None]
-    f = fr - (cp * a / body.area)[:, None] * n
+    f = fr - (cp * counted / body.area)[:, None] * n             # the force on a lid comes from the duct
     F, M = f.sum(0), np.cross(c - body.centre, f).sum(0) / body.chord
-    parts = dict(lift=0.0, friction=float(fr.sum(0) @ ax[0]), blunt=0.0, shock=0.0, pressure=float(ax[0] @ P))
+    parts = dict(lift=0.0, friction=float(fr.sum(0) @ ax[0]), blunt=0.0, shock=0.0, pressure=float(ax[0] @ f.sum(0) - fr.sum(0) @ ax[0]))
     if half:
         F, M = F * [1, 0, 1], M * [0, 1, 0]
         cp, flow = _both_sides(c, n, a, y0, cp, flow)
+    if body.duct:
+        F, M = F + body.duct[0], M + body.duct[1]
+        parts["duct"] = float(body.duct[0] @ ax[0])
+        cp = np.where(shut, body.lid_cp, cp)
     r = W.finish(body, alpha, beta, mach, cp, flow, F, M, parts, 0.0, "Detailed", note)
     r.history = np.array(history)
     return r, Field(box, primitive(U).astype(np.float32), mach, half, y0)

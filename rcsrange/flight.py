@@ -116,17 +116,18 @@ def table(body, mach, controls=(), height=0.0, progress=None, stop=None, alphas=
                  body.area, body.chord, body.centre, "Quick", [*dict.fromkeys(n for r in base for n in r.note), how])
 
 
-@dataclass
-class Trim:
-    ok: bool
-    why: str
-    alpha: float = 0.0
-    control: float = 0.0
-    thrust: float = 0.0                # needed, N
-    available: float = 0.0
-    lift: float = 0.0
-    drag: float = 0.0
-    load: float = 1.0
+# PARKED: trim, powered, gliding and hover flight, and path checks need mass, control surfaces and engine thrust, which are out of scope (static aircraft); kept for reimplementation.
+# @dataclass
+# class Trim:
+#     ok: bool
+#     why: str
+#     alpha: float = 0.0
+#     control: float = 0.0
+#     thrust: float = 0.0                # needed, N
+#     available: float = 0.0
+#     lift: float = 0.0
+#     drag: float = 0.0
+#     load: float = 1.0
 
 
 def newtons(x):
@@ -134,79 +135,81 @@ def newtons(x):
     return f"{x / 1e3:,.1f} kN" if abs(x) >= 1e4 else f"{x:,.1f} N" if abs(x) >= 10 else f"{x:.3g} N"
 
 
-def _forces(t, a, d, q):
-    L, D, M = t.at(a, d)
-    return L * q * t.area, D * q * t.area, M * q * t.area * t.chord
+# PARKED: trim, powered, gliding and hover flight, and path checks need mass, control surfaces and engine thrust, which are out of scope (static aircraft); kept for reimplementation.
+# def _forces(t, a, d, q):
+#     L, D, M = t.at(a, d)
+#     return L * q * t.area, D * q * t.area, M * q * t.area * t.chord
 
 
-def trim(t: Table, mass, cg, air, jets=None, climb=0.0, load=1.0):
-    """Angle, control setting and thrust for steady flight at the table's speed. climb in degrees; load is lift over weight in a turn."""
-    v = t.mach * air.a
-    q = .5 * air.rho * v * v
-    cg = np.asarray(t.centre if cg is None else cg, float)
-    w = mass * G0
-    d0 = np.array([1.0, 0, 0])                                   # push along the nose until the ports say otherwise
-    arm, have = np.zeros(3), np.inf
-    if jets and jets["rows"]:
-        f = jets["force"]
-        size = np.linalg.norm(f)
-        have = size
-        if size > 0:
-            d0 = f / size
-            arm = sum(np.cross(r["at"] - cg, r["thrust"] * r["dir"]) for r in jets["rows"]) / size
-            if d0[0] < .05:
-                return Trim(False, "The thrust ports do not push the model forward. Turn the jets toward the tail", available=have)
-            if abs(d0[1]) > .02:
-                return Trim(False, "The thrust ports push the model to one side. Turn the jets, or make the ports a pair", available=have)
-    ram = jets["ram"] if jets else 0.0
-    lead = np.cross(t.centre - cg, np.eye(3))                    # moments of unit forces at the aerodynamic reference
+# PARKED: trim, powered, gliding and hover flight, and path checks need mass, control surfaces and engine thrust, which are out of scope (static aircraft); kept for reimplementation.
+# def trim(t: Table, mass, cg, air, jets=None, climb=0.0, load=1.0):
+#     """Angle, control setting and thrust for steady flight at the table's speed. climb in degrees; load is lift over weight in a turn."""
+#     v = t.mach * air.a
+#     q = .5 * air.rho * v * v
+#     cg = np.asarray(t.centre if cg is None else cg, float)
+#     w = mass * G0
+#     d0 = np.array([1.0, 0, 0])                                   # push along the nose until the ports say otherwise
+#     arm, have = np.zeros(3), np.inf
+#     if jets and jets["rows"]:
+#         f = jets["force"]
+#         size = np.linalg.norm(f)
+#         have = size
+#         if size > 0:
+#             d0 = f / size
+#             arm = sum(np.cross(r["at"] - cg, r["thrust"] * r["dir"]) for r in jets["rows"]) / size
+#             if d0[0] < .05:
+#                 return Trim(False, "The thrust ports do not push the model forward. Turn the jets toward the tail", available=have)
+#             if abs(d0[1]) > .02:
+#                 return Trim(False, "The thrust ports push the model to one side. Turn the jets, or make the ports a pair", available=have)
+#     ram = jets["ram"] if jets else 0.0
+#     lead = np.cross(t.centre - cg, np.eye(3))                    # moments of unit forces at the aerodynamic reference
 
-    def solve(a):
-        """(push along the thrust line, control, force left over across the path) at one angle."""
-        ax = W.wind_axes(a)
-        dlt, T = 0.0, 0.0
-        for _ in range(12):
-            L, D, M = _forces(t, a, dlt, q)
-            along = -(d0 @ ax[0])
-            T = (D + w * np.sin(np.radians(climb))) / max(along, .05)
-            if jets:
-                T += ram * min(T / max(have, 1e-9), 1) / max(along, .05)
-            F = L * ax[2] + D * ax[0]
-            m = M - (F @ lead)[1] - T * arm[1]                    # nose up about the centre of gravity
-            slope = np.interp(a, t.alpha, t.dpitch) * q * t.area * t.chord
-            if slope == 0:
-                break
-            new = float(np.clip(dlt - m / slope, -t.limit, t.limit))
-            if abs(new - dlt) < 1e-4:
-                dlt = new
-                break
-            dlt = new
-        L, D, M = _forces(t, a, dlt, q)
-        F = L * ax[2] + D * ax[0]
-        m = M - (F @ lead)[1] - T * arm[1]
-        return T, dlt, L + T * (d0 @ ax[2]) - load * w * np.cos(np.radians(climb)), m, L, D
-    grid = np.linspace(max(t.alpha[0], -4), t.top, 60)
-    left = np.array([solve(a)[2] for a in grid])
-    k = np.flatnonzero((left[:-1] < 0) & (left[1:] >= 0))
-    if not len(k):
-        if left[0] >= 0:
-            return Trim(False, "There is more lift than weight even at a nose-down angle of 4 degrees")
-        L = max(solve(a)[4] for a in grid)
-        return Trim(False, f"Too slow: the most lift here carries {100 * L / (load * w):.0f}% of the weight", grid[-1], 0, 0, have, L)
-    a0, a1 = grid[k[0]], grid[k[0] + 1]
-    for _ in range(40):
-        a = (a0 + a1) / 2
-        a0, a1 = (a, a1) if solve(a)[2] < 0 else (a0, a)
-    T, d, _, m, L, D = solve(a)
-    out = Trim(True, "", float(a), float(d), float(T), float(have), float(L), float(D), load)
-    if abs(m) > 2e-3 * w * t.chord:
-        out.ok = False
-        way = "up" if m > 0 else "down"
-        out.why = f"The nose turns {way}: " + (f"the controls are at their limit of {t.limit:.0f}°" if t.limit else "there is no control to hold it") \
-                  + ". Move the centre of gravity " + ("forward" if m > 0 else "back")
-    elif T > have * 1.0005:
-        out.ok, out.why = False, f"It needs {newtons(T)} of thrust and has {newtons(have)}"
-    return out
+#     def solve(a):
+#         """(push along the thrust line, control, force left over across the path) at one angle."""
+#         ax = W.wind_axes(a)
+#         dlt, T = 0.0, 0.0
+#         for _ in range(12):
+#             L, D, M = _forces(t, a, dlt, q)
+#             along = -(d0 @ ax[0])
+#             T = (D + w * np.sin(np.radians(climb))) / max(along, .05)
+#             if jets:
+#                 T += ram * min(T / max(have, 1e-9), 1) / max(along, .05)
+#             F = L * ax[2] + D * ax[0]
+#             m = M - (F @ lead)[1] - T * arm[1]                    # nose up about the centre of gravity
+#             slope = np.interp(a, t.alpha, t.dpitch) * q * t.area * t.chord
+#             if slope == 0:
+#                 break
+#             new = float(np.clip(dlt - m / slope, -t.limit, t.limit))
+#             if abs(new - dlt) < 1e-4:
+#                 dlt = new
+#                 break
+#             dlt = new
+#         L, D, M = _forces(t, a, dlt, q)
+#         F = L * ax[2] + D * ax[0]
+#         m = M - (F @ lead)[1] - T * arm[1]
+#         return T, dlt, L + T * (d0 @ ax[2]) - load * w * np.cos(np.radians(climb)), m, L, D
+#     grid = np.linspace(max(t.alpha[0], -4), t.top, 60)
+#     left = np.array([solve(a)[2] for a in grid])
+#     k = np.flatnonzero((left[:-1] < 0) & (left[1:] >= 0))
+#     if not len(k):
+#         if left[0] >= 0:
+#             return Trim(False, "There is more lift than weight even at a nose-down angle of 4 degrees")
+#         L = max(solve(a)[4] for a in grid)
+#         return Trim(False, f"Too slow: the most lift here carries {100 * L / (load * w):.0f}% of the weight", grid[-1], 0, 0, have, L)
+#     a0, a1 = grid[k[0]], grid[k[0] + 1]
+#     for _ in range(40):
+#         a = (a0 + a1) / 2
+#         a0, a1 = (a, a1) if solve(a)[2] < 0 else (a0, a)
+#     T, d, _, m, L, D = solve(a)
+#     out = Trim(True, "", float(a), float(d), float(T), float(have), float(L), float(D), load)
+#     if abs(m) > 2e-3 * w * t.chord:
+#         out.ok = False
+#         way = "up" if m > 0 else "down"
+#         out.why = f"The nose turns {way}: " + (f"the controls are at their limit of {t.limit:.0f}°" if t.limit else "there is no control to hold it") \
+#                   + ". Move the centre of gravity " + ("forward" if m > 0 else "back")
+#     elif T > have * 1.0005:
+#         out.ok, out.why = False, f"It needs {newtons(T)} of thrust and has {newtons(have)}"
+#     return out
 
 
 def margin(t: Table, cg=None):
@@ -217,167 +220,180 @@ def margin(t: Table, cg=None):
     return float(-a + (cg[0] - t.centre[0]) / t.chord)
 
 
-def powered(t: Table, mass, cg, air, jets):
-    """Level flight, the steepest climb and the tightest level turn at the table's speed."""
-    level = trim(t, mass, cg, air, jets)
-    out = dict(level=level, climb=None, turn=None)
-    if not level.ok:
-        return out
+# PARKED: trim, powered, gliding and hover flight, and path checks need mass, control surfaces and engine thrust, which are out of scope (static aircraft); kept for reimplementation.
+# def powered(t: Table, mass, cg, air, jets):
+#     """Level flight, the steepest climb and the tightest level turn at the table's speed."""
+#     level = trim(t, mass, cg, air, jets)
+#     out = dict(level=level, climb=None, turn=None)
+#     if not level.ok:
+#         return out
 
-    def most(make, lo, hi):
-        if make(hi).ok:
-            return hi
-        for _ in range(24):
-            x = (lo + hi) / 2
-            lo, hi = (x, hi) if make(x).ok else (lo, x)
-        return lo
-    v = t.mach * air.a
-    if jets and jets["rows"]:
-        c = most(lambda x: trim(t, mass, cg, air, jets, climb=x), 0.0, 85.0)
-        out["climb"] = dict(angle=c, rate=v * np.sin(np.radians(c)))
-    n = most(lambda x: trim(t, mass, cg, air, jets, load=x), 1.0, 12.0)
-    out["turn"] = dict(load=n, rate=float(np.degrees(G0 * np.sqrt(max(n * n - 1, 0)) / v)), radius=float(v * v / (G0 * np.sqrt(n * n - 1))) if n > 1.001 else np.inf)
-    return out
-
-
-def gliding(t: Table, mass, cg, air):
-    """Best glide, least sink and stall speed without thrust. The table's speed only sets the corrections for thin air."""
-    cg = np.asarray(t.centre if cg is None else cg, float)
-    a = np.linspace(0, t.top, 80)
-    L, D, hold = [], [], []
-    for x in a:
-        d = 0.0
-        for _ in range(8):
-            l, c, m = t.at(x, d)
-            F = l * W.wind_axes(x)[2] + c * W.wind_axes(x)[0]
-            m = m - np.cross(t.centre - cg, F)[1] / t.chord
-            s = np.interp(x, t.alpha, t.dpitch)
-            if not s:
-                break
-            d = float(np.clip(d - m / s, -t.limit, t.limit))
-        l, c, _ = t.at(x, d)
-        L.append(l)
-        D.append(c)
-        hold.append(abs(m) < 5e-3)
-    L, D, hold = np.array(L), np.array(D), np.array(hold)
-    w = mass * G0
-    ok = L > .02
-    out = dict(alpha=a, lift=L, drag=D, held=bool(hold[ok].any()) if ok.any() else False)
-    if not ok.any():
-        return {**out, "ratio": 0.0}
-    r = np.where(ok, L / np.maximum(D, 1e-9), 0)
-    v = np.sqrt(2 * w / (air.rho * t.area * np.sqrt(np.maximum(L, 1e-3) ** 2 + D ** 2)))
-    sink = np.where(ok, v * D / np.sqrt(L ** 2 + D ** 2), np.inf)
-    k, s = int(r.argmax()), int(sink.argmin())
-    out.update(ratio=float(r[k]), ratio_speed=float(v[k]), ratio_alpha=float(a[k]), sink=float(sink[s]), sink_speed=float(v[s]),
-               stall=float(np.sqrt(2 * w / (air.rho * t.area * L.max()))), top=float(L.max()))
-    return out
+#     def most(make, lo, hi):
+#         if make(hi).ok:
+#             return hi
+#         for _ in range(24):
+#             x = (lo + hi) / 2
+#             lo, hi = (x, hi) if make(x).ok else (lo, x)
+#         return lo
+#     v = t.mach * air.a
+#     if jets and jets["rows"]:
+#         c = most(lambda x: trim(t, mass, cg, air, jets, climb=x), 0.0, 85.0)
+#         out["climb"] = dict(angle=c, rate=v * np.sin(np.radians(c)))
+#     n = most(lambda x: trim(t, mass, cg, air, jets, load=x), 1.0, 12.0)
+#     out["turn"] = dict(load=n, rate=float(np.degrees(G0 * np.sqrt(max(n * n - 1, 0)) / v)), radius=float(v * v / (G0 * np.sqrt(n * n - 1))) if n > 1.001 else np.inf)
+#     return out
 
 
-def hover(m, mass, cg, centre, jets, height):
-    """Whether the ports lift the weight and hold it level at a height of the model's lowest point above the ground."""
-    w = mass * G0
-    cg = np.asarray(centre if cg is None else cg, float)
-    rows = jets["rows"]
-    up = sum(r["thrust"] * r["dir"][2] for r in rows)
-    side = np.linalg.norm(sum((r["thrust"] * r["dir"][:2] for r in rows), np.zeros(2)))
-    low = min((r["at"][2] for r in rows if r["dir"][2] > .7), default=0.0) - m.V[:, 2].min()
-    change, how = thrust.ground_loss(m, rows, height + max(low, 0))
-    M = sum((np.cross(r["at"] - cg, r["thrust"] * r["dir"]) for r in rows), np.zeros(3))
-    out = dict(lift=up * (1 + change), free=up, weight=w, change=change, how=how, moment=M, side=side, share=None)
-    # the share of full thrust each port would need to carry the weight without turning the body
-    if rows and up > 0:
-        from scipy.optimize import lsq_linear
-        s = max(np.ptp(m.V, axis=0).max(), 1e-6)
-        A = np.array([[r["thrust"] * r["dir"][2] * (1 + change), *(np.cross(r["at"] - cg, r["thrust"] * r["dir"]) / s)] for r in rows]).T / w
-        x = lsq_linear(A, np.array([1.0, 0, 0, 0]), (0, 1)).x
-        left = A @ x - [1, 0, 0, 0]
-        out["share"], out["left"] = x, left
-    out["ok"] = bool(out["share"] is not None and np.abs(out["left"]).max() < .01)
-    if not rows or up <= 0:
-        out["why"] = "No port pushes the model up. Turn a port downward"
-    elif out["lift"] < w:
-        out["why"] = f"The thrust lifts {100 * out['lift'] / w:.0f}% of the weight"
-    elif not out["ok"]:
-        out["why"] = "The ports cannot lift the weight and hold it level at once, whatever their shares. Move the centre of gravity or a port"
-    else:
-        out["why"] = f"It can hover, using {100 * float(np.dot(x, [r['thrust'] for r in rows]) / sum(r['thrust'] for r in rows)):.0f}% of the thrust"
-    return out
+# PARKED: trim, powered, gliding and hover flight, and path checks need mass, control surfaces and engine thrust, which are out of scope (static aircraft); kept for reimplementation.
+# def gliding(t: Table, mass, cg, air):
+#     """Best glide, least sink and stall speed without thrust. The table's speed only sets the corrections for thin air."""
+#     cg = np.asarray(t.centre if cg is None else cg, float)
+#     a = np.linspace(0, t.top, 80)
+#     L, D, hold = [], [], []
+#     for x in a:
+#         d = 0.0
+#         for _ in range(8):
+#             l, c, m = t.at(x, d)
+#             F = l * W.wind_axes(x)[2] + c * W.wind_axes(x)[0]
+#             m = m - np.cross(t.centre - cg, F)[1] / t.chord
+#             s = np.interp(x, t.alpha, t.dpitch)
+#             if not s:
+#                 break
+#             d = float(np.clip(d - m / s, -t.limit, t.limit))
+#         l, c, _ = t.at(x, d)
+#         L.append(l)
+#         D.append(c)
+#         hold.append(abs(m) < 5e-3)
+#     L, D, hold = np.array(L), np.array(D), np.array(hold)
+#     w = mass * G0
+#     ok = L > .02
+#     out = dict(alpha=a, lift=L, drag=D, held=bool(hold[ok].any()) if ok.any() else False)
+#     if not ok.any():
+#         return {**out, "ratio": 0.0}
+#     r = np.where(ok, L / np.maximum(D, 1e-9), 0)
+#     v = np.sqrt(2 * w / (air.rho * t.area * np.sqrt(np.maximum(L, 1e-3) ** 2 + D ** 2)))
+#     sink = np.where(ok, v * D / np.sqrt(L ** 2 + D ** 2), np.inf)
+#     k, s = int(r.argmax()), int(sink.argmin())
+#     out.update(ratio=float(r[k]), ratio_speed=float(v[k]), ratio_alpha=float(a[k]), sink=float(sink[s]), sink_speed=float(v[s]),
+#                stall=float(np.sqrt(2 * w / (air.rho * t.area * L.max()))), top=float(L.max()))
+#     return out
 
 
-def transition(t: Table, mass, air, jets, speeds=None):
-    """Thrust needed from hover up to flight on the wings, with the ports free to turn. Forces only, not moments."""
-    w, have = mass * G0, jets["gross"]
-    stall = np.sqrt(2 * w / (air.rho * t.area * max(t.at(t.top)[0], 1e-3)))
-    v = np.linspace(0, 1.3 * stall, 27) if speeds is None else np.asarray(speeds, float)
-    need, angle, alpha = [], [], []
-    for x in v:
-        q = .5 * air.rho * x * x * t.area
-        best = None
-        for a in np.linspace(0, t.top, 26):
-            L, D, _ = t.at(a)
-            up, fwd = w - L * q, D * q + jets["ram"] * (x / max(jets["mach"] * air.a, 1e-9) if jets["mach"] else 0)
-            if up < 0:                                           # more lift than weight is not steady flight
-                continue
-            T = np.hypot(up, fwd)
-            if best is None or T < best[0]:
-                best = (T, np.degrees(np.arctan2(up, fwd)) - a, a)
-        best = best or (np.nan, np.nan, np.nan)
-        need.append(best[0])
-        angle.append(best[1])
-        alpha.append(best[2])
-    need = np.array(need)
-    ok = bool(np.nanmax(need) <= have)
-    return dict(speed=v, need=need, angle=np.array(angle), alpha=np.array(alpha), have=have, ok=ok, stall=float(stall))
+# PARKED: trim, powered, gliding and hover flight, and path checks need mass, control surfaces and engine thrust, which are out of scope (static aircraft); kept for reimplementation.
+# def hover(m, mass, cg, centre, jets, height):
+#     """Whether the ports lift the weight and hold it level at a height of the model's lowest point above the ground."""
+#     w = mass * G0
+#     cg = np.asarray(centre if cg is None else cg, float)
+#     rows = jets["rows"]
+#     up = sum(r["thrust"] * r["dir"][2] for r in rows)
+#     side = np.linalg.norm(sum((r["thrust"] * r["dir"][:2] for r in rows), np.zeros(2)))
+#     low = min((r["at"][2] for r in rows if r["dir"][2] > .7), default=0.0) - m.V[:, 2].min()
+#     change, how = thrust.ground_loss(m, rows, height + max(low, 0))
+#     M = sum((np.cross(r["at"] - cg, r["thrust"] * r["dir"]) for r in rows), np.zeros(3))
+#     out = dict(lift=up * (1 + change), free=up, weight=w, change=change, how=how, moment=M, side=side, share=None)
+#     # the share of full thrust each port would need to carry the weight without turning the body
+#     if rows and up > 0:
+#         from scipy.optimize import lsq_linear
+#         s = max(np.ptp(m.V, axis=0).max(), 1e-6)
+#         A = np.array([[r["thrust"] * r["dir"][2] * (1 + change), *(np.cross(r["at"] - cg, r["thrust"] * r["dir"]) / s)] for r in rows]).T / w
+#         movable = np.array([r.get("controllable", True) for r in rows])
+#         fixed = ~movable
+#         target = np.array([1.0, 0, 0, 0]) - A[:, fixed].sum(1)
+#         x = np.ones(len(rows))
+#         if movable.any():
+#             x[movable] = lsq_linear(A[:, movable], target, (0, 1)).x
+#             left = A[:, movable] @ x[movable] - target
+#         else:
+#             left = -target
+#         out["share"], out["left"] = x, left
+#     out["ok"] = bool(out["share"] is not None and np.abs(out["left"]).max() < .01)
+#     if not rows or up <= 0:
+#         out["why"] = "No port pushes the model up. Turn a port downward"
+#     elif out["lift"] < w:
+#         out["why"] = f"The thrust lifts {100 * out['lift'] / w:.0f}% of the weight"
+#     elif not out["ok"]:
+#         out["why"] = "The ports cannot lift the weight and hold it level at once, whatever their shares. Move the centre of gravity or a port"
+#     else:
+#         out["why"] = f"It can hover, using {100 * float(np.dot(x, [r['thrust'] for r in rows]) / sum(r['thrust'] for r in rows)):.0f}% of the thrust"
+#     return out
+
+
+# PARKED: trim, powered, gliding and hover flight, and path checks need mass, control surfaces and engine thrust, which are out of scope (static aircraft); kept for reimplementation.
+# def transition(t: Table, mass, air, jets, speeds=None):
+#     """Thrust needed from hover up to flight on the wings, with the ports free to turn. Forces only, not moments."""
+#     w, have = mass * G0, jets["gross"]
+#     stall = np.sqrt(2 * w / (air.rho * t.area * max(t.at(t.top)[0], 1e-3)))
+#     v = np.linspace(0, 1.3 * stall, 27) if speeds is None else np.asarray(speeds, float)
+#     need, angle, alpha = [], [], []
+#     for x in v:
+#         q = .5 * air.rho * x * x * t.area
+#         best = None
+#         for a in np.linspace(0, t.top, 26):
+#             L, D, _ = t.at(a)
+#             up, fwd = w - L * q, D * q + jets["ram"] * (x / max(jets["mach"] * air.a, 1e-9) if jets["mach"] else 0)
+#             if up < 0:                                           # more lift than weight is not steady flight
+#                 continue
+#             T = np.hypot(up, fwd)
+#             if best is None or T < best[0]:
+#                 best = (T, np.degrees(np.arctan2(up, fwd)) - a, a)
+#         best = best or (np.nan, np.nan, np.nan)
+#         need.append(best[0])
+#         angle.append(best[1])
+#         alpha.append(best[2])
+#     need = np.array(need)
+#     ok = bool(np.nanmax(need) <= have)
+#     return dict(speed=v, need=need, angle=np.array(angle), alpha=np.array(alpha), have=have, ok=ok, stall=float(stall))
 
 
 # ---------------------------------------------------------------- paths on the test range
 
-def envelope(tables, mass, cg, jets_at, height, warmer=0.0):
-    """What the model can do at each calculated speed, kept with the project for the test range."""
-    air = W.atmosphere(height, warmer)
-    rows = []
-    for t in tables:
-        p = powered(t, mass, cg, air, jets_at(t.mach))
-        rows.append(dict(speed=t.mach * air.a, level=p["level"].ok, why=p["level"].why, climb=p["climb"]["angle"] if p["climb"] else 0.0,
-                         load=p["turn"]["load"] if p["turn"] else 0.0))
-    return dict(height=float(height), rows=rows)
+# PARKED: trim, powered, gliding and hover flight, and path checks need mass, control surfaces and engine thrust, which are out of scope (static aircraft); kept for reimplementation.
+# def envelope(tables, mass, cg, jets_at, height, warmer=0.0):
+#     """What the model can do at each calculated speed, kept with the project for the test range."""
+#     air = W.atmosphere(height, warmer)
+#     rows = []
+#     for t in tables:
+#         p = powered(t, mass, cg, air, jets_at(t.mach))
+#         rows.append(dict(speed=t.mach * air.a, level=p["level"].ok, why=p["level"].why, climb=p["climb"]["angle"] if p["climb"] else 0.0,
+#                          load=p["turn"]["load"] if p["turn"] else 0.0))
+#     return dict(height=float(height), rows=rows)
 
 
-def path_problems(item, env, duration=None, hover_ok=False):
-    """Parts of an object's path it cannot fly: a list of (start, end, reason) in seconds."""
-    if not env or not env["rows"] or item.path["kind"] == "still":
-        return []
-    rows = sorted(env["rows"], key=lambda r: r["speed"])
-    V = np.array([r["speed"] for r in rows])
-    if item.path["kind"] == "waypoints":
-        P = np.vstack([item.pos, [p[:3] for p in item.path["points"]]]).astype(float)
-        s = np.array([p[3] for p in item.path["points"]], float)
-        d = np.linalg.norm(np.diff(P, axis=0), axis=1)
-        T = np.r_[0, np.cumsum(d / np.maximum(s, 1e-6))]
-        up = np.degrees(np.arcsin(np.clip(np.diff(P[:, 2]) / np.maximum(d, 1e-9), -1, 1)))
-        legs = list(zip(T[:-1], T[1:], s, up))
-    else:
-        p = item.path
-        v = float(np.hypot(p["speed"], p["climb"]))
-        legs = [(0.0, float(duration or 0.0), v, float(np.degrees(np.arctan2(p["climb"], max(p["speed"], 1e-9)))))]
-    out = []
-    for a, b, v, climb in legs:
-        if v < .5:
-            why = None if hover_ok else "it cannot hover"
-        elif v > V[-1] * 1.02:
-            why = f"faster than the {V[-1]:.0f} m/s it was tested at"
-        else:
-            k = int(np.clip(np.searchsorted(V, v), 0, len(V) - 1))
-            near = rows[k] if k == 0 or abs(V[k] - v) < abs(V[k - 1] - v) else rows[k - 1]
-            if v < V[0] * .98 and not hover_ok:
-                why = f"slower than the {V[0]:.0f} m/s it was tested at"
-            elif not near["level"]:
-                why = near["why"][0].lower() + near["why"][1:]
-            elif climb > near["climb"] + .05:
-                why = f"it climbs at {climb:.0f}° and can do {near['climb']:.0f}° at this speed"
-            else:
-                why = None
-        if why:
-            out.append((float(a), float(b), why))
-    return out
+# PARKED: trim, powered, gliding and hover flight, and path checks need mass, control surfaces and engine thrust, which are out of scope (static aircraft); kept for reimplementation.
+# def path_problems(item, env, duration=None, hover_ok=False):
+#     """Parts of an object's path it cannot fly: a list of (start, end, reason) in seconds."""
+#     if not env or not env["rows"] or item.path["kind"] == "still":
+#         return []
+#     rows = sorted(env["rows"], key=lambda r: r["speed"])
+#     V = np.array([r["speed"] for r in rows])
+#     if item.path["kind"] == "waypoints":
+#         P = np.vstack([item.pos, [p[:3] for p in item.path["points"]]]).astype(float)
+#         s = np.array([p[3] for p in item.path["points"]], float)
+#         d = np.linalg.norm(np.diff(P, axis=0), axis=1)
+#         T = np.r_[0, np.cumsum(d / np.maximum(s, 1e-6))]
+#         up = np.degrees(np.arcsin(np.clip(np.diff(P[:, 2]) / np.maximum(d, 1e-9), -1, 1)))
+#         legs = list(zip(T[:-1], T[1:], s, up))
+#     else:
+#         p = item.path
+#         v = float(np.hypot(p["speed"], p["climb"]))
+#         legs = [(0.0, float(duration or 0.0), v, float(np.degrees(np.arctan2(p["climb"], max(p["speed"], 1e-9)))))]
+#     out = []
+#     for a, b, v, climb in legs:
+#         if v < .5:
+#             why = None if hover_ok else "it cannot hover"
+#         elif v > V[-1] * 1.02:
+#             why = f"faster than the {V[-1]:.0f} m/s it was tested at"
+#         else:
+#             k = int(np.clip(np.searchsorted(V, v), 0, len(V) - 1))
+#             near = rows[k] if k == 0 or abs(V[k] - v) < abs(V[k - 1] - v) else rows[k - 1]
+#             if v < V[0] * .98 and not hover_ok:
+#                 why = f"slower than the {V[0]:.0f} m/s it was tested at"
+#             elif not near["level"]:
+#                 why = near["why"][0].lower() + near["why"][1:]
+#             elif climb > near["climb"] + .05:
+#                 why = f"it climbs at {climb:.0f}° and can do {near['climb']:.0f}° at this speed"
+#             else:
+#                 why = None
+#         if why:
+#             out.append((float(a), float(b), why))
+#     return out

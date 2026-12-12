@@ -580,11 +580,10 @@ def turned(m: Model, R):
 def marked(m: Model):
     """The marked intakes and exhausts as openings: one for every patch of faces that hang together.
 
-    Covers count as intakes only where the model has no other intake, because air comes in through them then."""
+    Intake covers count as intakes alongside any other intake."""
     out, free = [], m.tags[:, 1] < 0
     rows = [(s.part, s.name, (m.face_stack == i) & free, ("stack", i), s) for i, s in enumerate(m.stacks) if s.part in ("Intake", "Exhaust")]
-    if not any(f["kind"] == "Intake" for f in m.features) and not any(on.any() for p, _, on, _, _ in rows if p == "Intake"):
-        rows += [("Intake", k["name"], m.tags[:, 1] == i, ("mark", i), k) for i, k in enumerate(m.marks) if k["part"] == "Intake cover"]
+    rows += [("Intake", k["name"], m.tags[:, 1] == i, ("mark", i), k) for i, k in enumerate(m.marks) if k["part"] == "Intake cover"]
     for part, name, on, at, s in rows:
         get = s.get if isinstance(s, dict) else lambda k, s=s: getattr(s, k)
         F = m.F[on]
@@ -599,7 +598,8 @@ def marked(m: Model):
             if size <= 0:
                 continue
             n = w.sum(0) / size
-            out.append({**new_feature("Intake" if part == "Intake" else "Thrust port", np.average(t.mean(1), axis=0, weights=a), n, "Circle", 2 * np.sqrt(size / np.pi)),
+            kind = part if part in ("Intake", "Exhaust") else "Thrust port"
+            out.append({**new_feature(kind, np.average(t.mean(1), axis=0, weights=a), n, "Circle", 2 * np.sqrt(size / np.pi)),
                         "name": name + (f", part {k + 1}" if len(ids) > 1 else ""), "both": False, "area": size, "at_list": at, "of": name,
                         **({"jet": get("jet")} if get("jet") else {}), **({"recovery": get("recovery")} if get("recovery") is not None else {})})
     return out

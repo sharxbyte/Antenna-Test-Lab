@@ -1,14 +1,15 @@
-"""Wind Tunnel tab: airflow over a wing section or the whole model, thrust, and whether it flies."""
+"""Wind Tunnel tab: airflow over a wing section or the whole model, and radar echoes from sharp edges."""
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import asdict, replace
 
 import numpy as np
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QFileDialog, QHeaderView, QLineEdit, QSplitter, QVBoxLayout, QWidget
 
-from .. import flight, flow, gpu, hot, openings, section, surfaces, thrust, tunnel
+from .. import ducts, flight, flow, gpu, hot, openings, section, surfaces, thrust, tunnel
 from .. import wind as W
 from ..rcs import dbsm
 from . import theme
@@ -17,21 +18,32 @@ from .report_tab import Table
 from .view3d import View3D
 from .widgets import Choice, Number, Panel, button, check, label, row
 
-FLIGHTS = {"aerodynamics": "Aerodynamics only", "powered": "Powered flight", "gliding": "Gliding", "hover": "Hover and vertical take-off"}
+# PARKED: powered, gliding and hover flight need engine thrust and control surfaces, which are out of scope (static aircraft).
+# FLIGHTS = {"aerodynamics": "Aerodynamics only", "powered": "Powered flight", "gliding": "Gliding", "hover": "Hover and vertical take-off"}
 BINS = (-60.0, -45.0, -30.0)              # dBsm; the line of an edge grows thicker at each
 WIDTH = (1.5, 3.5, 5.5, 8.0)
-DRAG = {"lift": "From lift", "friction": "Friction (formula)", "blunt": "Blunt areas (least certain)", "pressure": "From pressure, with shocks and lift"}
+DRAG = {"lift": "From lift", "friction": "Friction (formula)", "blunt": "Blunt areas (least certain)", "pressure": "From pressure, with shocks and lift",
+        "duct": "Air through intakes and exhausts"}
+
+
+RECALL = 12                                        # recent runs kept in memory
 
 
 class WindTab(QWidget):
     OPT = dict(what="model", model=None, method="Quick", detail="Normal", mach=.23, unit="Mach", alpha=4.0, beta=0.0, height=0.0, warmer=0.0, curve=True,
-               flight="powered", ground=5.0, lines=True, shocks=True, edges=False, arrows=True, freq=10e9, pol="V", seen=45.0,
-               source="cut", at=.25, code="0012", chord=1.0, smach=.2)
+               flight="aerodynamics", ground=5.0, lines=True, shocks=True, edges=False, arrows=True, animate=False, freq=10e9, pol="V", seen=45.0,
+               source="cut", at=.25, code="0012", chord=1.0, smach=.2, through=True, **tunnel.SMOOTH)
 
     def __init__(self, win):
         super().__init__()
         self.win, self.opt, self.outline, self.framed, self.kept = win, dict(self.OPT), None, None, None
         self._cost, self._echo = {}, {}
+        self.recall = {}                               # (name, key) -> result of recent runs, so going back to earlier settings shows them at once
+        self._flow_paths, self._lift_path = [], None
+        self._animation_started = 0.0
+        self.animation_timer = QTimer(self, interval=80)
+        self.animation_timer.timeout.connect(self.animation_frame)
+        self.win.tabs.changed.connect(self.tab_changed)
         self.top = QWidget(objectName="panel")
         self.tl = QVBoxLayout(self.top)
         self.tl.setContentsMargins(14, 8, 14, 8)
@@ -69,7 +81,78 @@ class WindTab(QWidget):
 
     def set_state(self, s):
         self.opt = {**self.OPT, **{k: v for k, v in s.items() if k in self.OPT}}
+        self.opt["flight"] = "aerodynamics"            # older projects may have saved a parked kind of flight
         self.framed = None
+        self._flow_paths, self._lift_path = [], None
+        self.view.remove("w_air_pulses")
+        self.sync_animation()
+
+    def set_animation(self, on):
+        self.opt["animate"] = bool(on)
+        self.sync_animation()
+        if not self.opt["animate"]:
+            self.view.remove("w_air_pulses")
+        self.view.redraw()
+
+    def toggle_animation(self):
+        self.set_animation(not self.opt["animate"])
+
+    def set_view_option(self, key):
+        self.opt[key] = not self.opt[key]
+        self.show_result()
+
+    def tab_changed(self, index):
+        if index != 2:
+            self.animation_timer.stop()
+            self.view.remove("w_air_pulses")
+        else:
+            self.sync_animation()
+
+    def sync_animation(self):
+        on = self.opt["animate"] and self.win.tabs.index() == 2 and bool(self._flow_paths or self._lift_path is not None)
+        if on and not self.animation_timer.isActive():
+            self._animation_started = time.monotonic()
+            self.animation_timer.start()
+        elif not on:
+            self.animation_timer.stop()
+
+    def prepare_animation(self, lines):
+        points = np.asarray(lines["points"], float)
+        counts = np.asarray(lines["count"], int)
+        paths, start = [], 0
+        for count in counts:
+            line = points[start:start + count]
+            start += count
+            if len(line) < 2:
+                continue
+            distance = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(line, axis=0), axis=1))]
+            if distance[-1] > 0:
+                paths.append((line, distance))
+        stride = max(1, int(np.ceil(len(paths) / 200)))
+        self._flow_paths = paths[::stride]
+
+    def animation_frame(self):
+        if not self.opt["animate"] or self.win.tabs.index() != 2:
+            self.animation_timer.stop()
+            return
+        phase = ((time.monotonic() - self._animation_started) / 3.2) % 1.0
+        vertices = []
+        for i, (line, distance) in enumerate(self._flow_paths):
+            dash = distance[-1] * .06
+            travel = distance[-1] - dash
+            for j in range(2):
+                start = (phase + j * .5 + i * .61803398875) % 1.0 * travel
+                for at in (start, start + dash):
+                    vertices.append([np.interp(at, distance, line[:, k]) for k in range(3)])
+        if self._lift_path is not None:
+            a, b = self._lift_path
+            start = phase * .8
+            vertices.extend((a + (b - a) * start, a + (b - a) * min(1.0, start + .2)))
+        self.view.remove("w_air_pulses")
+        if vertices:
+            segs = np.arange(len(vertices)).reshape(-1, 2)
+            self.view.lines("w_air_pulses", np.asarray(vertices), segs, "text", 2.2, .55, front="near")
+        self.view.redraw()
 
     def escape(self):
         pass
@@ -94,19 +177,20 @@ class WindTab(QWidget):
     def key(self, *names):
         m, o = self.m, self.opt
         air = m.air
-        if "flight" in names and o["flight"] == "aerodynamics" and air:
+        if "flight" in names and air:                  # the aerodynamic analysis does not use the mass
             air = {k: v for k, v in air.items() if k != "mass"}
-        jets = tunnel.jets_key(m) if "flight" in names and o["flight"] != "aerodynamics" else None
-        return json.dumps([self.shape_key(), air, hot.key(m), jets, {k: o[k] for k in ("mach", "height", "warmer", *names)}], sort_keys=True, default=str)
+        return json.dumps([self.shape_key(), air, hot.key(m), None, {k: o[k] for k in ("mach", "height", "warmer", "through", *self.smooth_names(), *names)}], sort_keys=True, default=str)
 
     def wind_key(self):
         return self.key("alpha", "beta", "method", "detail", "curve")
 
     def fly_key(self):
-        return self.key("flight", *(("ground",) if self.opt["flight"] == "hover" else ()))
+        return self.key("flight", "alpha")
 
     def result(self, name, key):
         r = self.p.results.get(name)
+        if r and r["key"] != key and (name, key) in self.recall:
+            self.p.results[name] = r = dict(key=key, data=self.recall[(name, key)])
         return (r["data"], r["key"] == key) if r else (None, False)
 
     def change(self, name, **k):
@@ -119,28 +203,29 @@ class WindTab(QWidget):
             QTimer.singleShot(0, self.build)
         return f
 
-    def feature(self, i, k, jet=True):
-        """Change a setting of a cut opening (i: its number), or of marked faces (i: "stack" or "mark", and its number)."""
-        def f(v):
-            self.win.begin("Change thrust", f"{self.opt['model']}port{i}{k}")
-            m, j = self.m, self.p.models.index(self.m)
-            if isinstance(i, tuple):
-                at = i[1]
-                if i[0] == "mark":                     # an intake cover
-                    self.p.models[j] = replace(m, marks=[{**x, k: v} if n == at else x for n, x in enumerate(m.marks)])
-                else:
-                    s = m.stacks[at]
-                    new = replace(s, jet={**thrust.JET, **(s.jet or {}), k: v}) if jet else replace(s, recovery=v)
-                    self.p.models[j] = replace(m, stacks=[new if n == at else x for n, x in enumerate(m.stacks)])
-                self.win.touch()
-                QTimer.singleShot(0, self.build)
-                return
-            q = dict(m.features[i])
-            q.update({"jet": {**thrust.jet_of(q), k: v}} if jet else {k: v})
-            self.p.models[j] = replace(m, features=[q if n == i else x for n, x in enumerate(m.features)])
-            self.win.touch()
-            QTimer.singleShot(0, self.build)
-        return f
+    # PARKED: engine thrust, powered/gliding/hover flight, moving control surfaces and flight envelopes are out of scope (static aircraft); kept for reimplementation.
+    # def feature(self, i, k, jet=True):
+    #     """Change a setting of a cut opening (i: its number), or of marked faces (i: "stack" or "mark", and its number)."""
+    #     def f(v):
+    #         self.win.begin("Change thrust", f"{self.opt['model']}port{i}{k}")
+    #         m, j = self.m, self.p.models.index(self.m)
+    #         if isinstance(i, tuple):
+    #             at = i[1]
+    #             if i[0] == "mark":                     # an intake cover
+    #                 self.p.models[j] = replace(m, marks=[{**x, k: v} if n == at else x for n, x in enumerate(m.marks)])
+    #             else:
+    #                 s = m.stacks[at]
+    #                 new = replace(s, jet={**thrust.JET, **(s.jet or {}), k: v}) if jet else replace(s, recovery=v)
+    #                 self.p.models[j] = replace(m, stacks=[new if n == at else x for n, x in enumerate(m.stacks)])
+    #             self.win.touch()
+    #             QTimer.singleShot(0, self.build)
+    #             return
+    #         q = dict(m.features[i])
+    #         q.update({"jet": {**thrust.jet_of(q), k: v}} if jet else {k: v})
+    #         self.p.models[j] = replace(m, features=[q if n == i else x for n, x in enumerate(m.features)])
+    #         self.win.touch()
+    #         QTimer.singleShot(0, self.build)
+    #     return f
 
     # ------------------------------------------------------------ controls
     def refresh(self):
@@ -184,7 +269,8 @@ class WindTab(QWidget):
             P.add(label("Make or import a shape in the Model tab first.", "muted"))
         else:
             self.air_controls(P)
-            self.flight_controls(P)
+            self.surface_controls(P)
+            self.stability_controls(P)
             self.view_controls(P)
         QTimer.singleShot(0, lambda: P.verticalScrollBar().setValue(at))
         self.show_result()
@@ -192,10 +278,10 @@ class WindTab(QWidget):
     def expected(self):
         """Time and memory a detailed run will take."""
         o, card = self.opt, self.p.use_gpu()
-        k = (self.shape_key(), round(o["mach"], 2) < 1.15, o["detail"], o["beta"] == 0, card)
+        k = (self.shape_key(), *(o[n] for n in self.smooth_names()), round(o["mach"], 2) < 1.15, o["detail"], o["beta"] == 0, card)
         try:
             if k not in self._cost:
-                b = W.prepare(*tunnel.outside(self.m), 400)
+                b = W.prepare(*tunnel.surface(self.m, o)[:2], 400)
                 self._cost[k] = flow.cost(b, o["mach"], o["detail"], o["beta"], flow.CELLS[o["detail"]] / (1 if card else flow.SLOW), card)
             c = self._cost[k]
         except ValueError as e:
@@ -216,7 +302,7 @@ class WindTab(QWidget):
             if n:
                 o["mach"], o["height"] = tunnel.SPEEDS[n]
                 QTimer.singleShot(0, self.build)
-        P.field("Typical flight", Choice([("Own values", None)] + [(f"{n} (Mach {v[0]:g})", n) for n, v in tunnel.SPEEDS.items()], now, preset))
+        P.field("Typical speed", Choice([("Own values", None)] + [(f"{n} (Mach {v[0]:g})", n) for n, v in tunnel.SPEEDS.items()], now, preset))
         P.field("Speed in", Choice(["Mach", "knots"], o["unit"], self.put("unit")))
         k = 1.0 if o["unit"] == "Mach" else a.a / tunnel.KNOT
         P.field("Speed", Number(o["mach"], "" if k == 1 else "kn", k, 0, flow.HIGH * k, 3 if k == 1 else 0, .05 * k, self.put("mach")))
@@ -224,24 +310,29 @@ class WindTab(QWidget):
         P.field("Warmer than standard", Number(o["warmer"], "°C", 1, -60, 60, 0, fn=self.put("warmer")))
         P.field("Angle of attack", Number(o["alpha"], "°", 1, -20, 35, 1, fn=self.put("alpha")))
         P.field("Sideslip", Number(o["beta"], "°", 1, -30, 30, 1, fn=self.put("beta")))
-        P.add(check("Curves against angle of attack", o["curve"], self.put("curve"), "Needed for flight figures above Mach 0.7"))
+        P.add(check("Curves against angle of attack", o["curve"], self.put("curve"), "Show how the airflow changes with angle of attack"))
 
     def air(self):
         return W.atmosphere(self.opt["height"], self.opt["warmer"])
 
-    def flight_controls(self, P):
-        o, m = self.opt, self.m
+    def volume_cg(self):
+        """The centre of the enclosed volume at uniform density, or None for a mesh that is not closed. Kept per shape."""
+        k = ("cg", self.shape_key())
+        if k not in self._cost:
+            self._cost[k] = flight.volume_centre(self.m)
+        return self._cost[k]
+
+    def stability_controls(self, P):
+        """The centre of gravity and the button for the aerodynamic stability about it. No mass, engine or thrust."""
+        m = self.m
         s = flight.settings(m)
-        P.head("Flight")
-        P.field("Kind", Choice([(v, k) for k, v in FLIGHTS.items()], o["flight"], self.put("flight")))
-        if o["flight"] != "aerodynamics":
-            P.field("Mass", Number(s["mass"], "kg", 1, 0, 1e6, 3, fn=self.change("mass")))
+        P.head("Stability")
         b = self.body()
         if isinstance(b, str):
             P.add(label(b, "warn"))
             return
         user_cg = s["cg"] is not None
-        volume_cg = None if user_cg else flight.volume_centre(m)
+        volume_cg = None if user_cg else self.volume_cg()
         cg = np.asarray(s["cg"], float) if user_cg else volume_cg
         if cg is None:
             cg = b.centre
@@ -252,90 +343,141 @@ class WindTab(QWidget):
         P.field("Centre of gravity, up", Number(cg[2], "m", 1, -1e4, 1e4, 3, .01, move(2)))
         if user_cg:
             P.add(label("User-adjusted centre of gravity.", "muted"))
+            P.add(button("Use the volume centre", lambda: self.change("cg")(None), "Uniform density by volume"))
         elif volume_cg is not None:
             P.add(label("Default assumes uniform density by volume. Editing a value sets a user-adjusted centre.", "muted"))
         else:
-            P.add(label("Cannot estimate a volume centre from this mesh. The displayed aerodynamic reference is a placeholder; enter a centre manually.", "warn"))
-        if o["flight"] == "hover":
-            P.field("Height above the ground", Number(o["ground"], "m", 1, 0, 1e4, 2, .5, self.put("ground")))
-        else:
-            self.control_list(P, s)
-        if o["flight"] == "aerodynamics":
-            P.add(button("Calculate flight", self.run_flight))
-            return
-        ports, done = [(i, f) for i, f in enumerate(m.features) if f["kind"] != "Window"], set()
-        for f in openings.marked(m):                   # patches of one thing share their settings
-            if f["at_list"] not in done:
-                done.add(f["at_list"])
-                ports.append((f["at_list"], {**f, "name": f["of"]}))
-        if o["flight"] != "gliding":
-            P.head("Thrust")
-            if not any(f["kind"] == "Thrust port" for _, f in ports):
-                P.add(label("This model has no exhaust. In the Model tab, choose its faces and mark them as an exhaust, or cut a thrust port.", "muted"))
-            elif any(f["kind"] == "Intake" for _, f in ports):
-                P.add(label("The model has an intake and an exhaust, so it is taken to have an engine. Its settings start from usual values.", "muted"))
-            for i, f in ports:
-                P.add(label(f["name"], wrap=False))
-                if f["kind"] == "Intake":
-                    P.field("Pressure kept", Number(f.get("recovery", thrust.RECOVERY), "%", 100, 20, 100, 1, fn=self.feature(i, "recovery", False)))
-                    continue
-                j = thrust.jet_of(f)
-                P.field("Pressure ratio", Number(j["ratio"], "", 1, 1, 60, 2, .1, self.feature(i, "ratio")))
-                P.field("Temperature", Number(j["temp"], "K", 1, 200, 2500, 0, 50, self.feature(i, "temp")))
-                P.field("Bypass air", Number(j["cold"], "%", 100, 0, 95, 0, 5, self.feature(i, "cold")))
-                if j["cold"]:
-                    P.field("Bypass pressure ratio", Number(j["cold_ratio"], "", 1, 1, 10, 2, .1, self.feature(i, "cold_ratio")))
-                    P.field("Bypass temperature", Number(j["cold_temp"], "K", 1, 200, 1200, 0, 10, self.feature(i, "cold_temp")))
-                P.field("Turn the jet", Number(j["tilt"], "° from the port", 1, 0, 90, 1, 5, self.feature(i, "tilt")))
-                if j["tilt"]:
-                    P.field("Toward", Number(j["aim"], "° around the opening", 1, -360, 360, 0, 15, self.feature(i, "aim")))
-                    P.add(button("Turn toward the tail", lambda i=i, f=f, j=j: self.feature(i, "aim")(thrust.tailward(f, j["tilt"]))))
-                P.add(check("Ejector draws in outside air", j["ejector"] > 1, lambda on, i=i: self.feature(i, "ejector")(8.0 if on else 0.0)))
-                if j["ejector"] > 1:
-                    P.field("Mixing duct area", Number(j["ejector"], "× the jet", 1, 1.1, 100, 1, 1, self.feature(i, "ejector")))
-                    P.field("Mixing efficiency", Number(j["mixing"], "%", 100, 0, 100, 0, 5, self.feature(i, "mixing")))
-        P.add(button("Calculate flight", self.run_flight))
+            P.add(label("This mesh is not closed, so no volume centre can be found. Enter a centre of gravity, or repair the model.", "warn"))
+        P.add(button("Calculate stability", self.run_flight, "Lift, drag and pitching moment at this angle, and the static margin"))
 
-    def control_list(self, P, s):
-        ks = [{n: v for n, v in asdict(k).items() if n != "pieces"} for k in s["controls"] if not k.pieces]
-        for i, k, ps in surfaces.marked(self.m):
-            put = lambda n, i=i: self.feature(("mark", i), n, False)
-            upright = ps and all(abs(p.hinge[2]) > .8 for p in ps)
-            if not ks and i == next(j for j, *_ in surfaces.marked(self.m)):
-                P.head("Control surfaces")
-            P.add(label(k["name"], wrap=False))
-            if not ps:
-                continue
-            P.field("Angle, trailing edge to the left" if upright else "Angle, trailing edge down", Number(k["angle"], "°", 1, -k["limit"], k["limit"], 1, fn=put("angle")))
-            P.field("Largest angle", Number(k["limit"], "°", 1, 1, 60, 0, fn=put("limit")))
-            if len({p.side for p in ps}) > 1:
-                P.add(check("The two sides move opposite ways", k["opposite"], put("opposite")))
-            if not k["opposite"] and not upright:
-                P.add(check("Used to hold the nose", k["trim"], put("trim")))
-        for x in surfaces.problems(self.m):
-            P.add(label(x + ".", "warn"))
-        if surfaces.turned(self.m):
-            P.add(label("The radar sees the surfaces at these angles too, in the Test Range and Report tabs. The model itself stays as it is.", "muted"))
-        if not ks:
-            if not surfaces.marked(self.m):
-                P.head("Control surfaces")
-                P.add(label("To add one, choose its faces at a trailing edge in the Model tab and mark them as a control surface. Their front edge becomes the hinge.", "muted"))
+    def show_stability(self, P):
+        r, fresh = self.result("wind_flight", self.fly_key())
+        P.head("Stability")
+        if r is None or r.get("kind") != "aerodynamics":
+            P.add(label("Press Calculate stability to see the static stability about the centre of gravity.", "muted"))
             return
+        if not fresh:
+            P.add(label("Out of date: the model or the settings have changed. Press Calculate stability again.", "warn"))
+        self.cards(P, [("Lift coefficient", f"{r['lift']:.3f}", ""), ("Drag coefficient", f"{r['drag']:.4f}", ""), ("Nose-up moment", f"{r['pitch']:.4f}", "coefficient")])
+        s = r["stable"]
+        P.add(label(f"The centre of gravity is {abs(100 * s):.0f}% of the chord {'ahead of' if s >= 0 else 'behind'} the point where lift acts, so the model is "
+                    f"{'stable' if s > 0.02 else 'close to neutral' if s > -.02 else 'unstable and needs a computer to fly it'}. Airframe forces only; mass and engine thrust are not included.", "muted"))
+        self.notes(P, r["notes"])
 
-        def put(i, k):
-            return self.change(f"control{i}{k}", make=lambda v: {"controls": [{**c, k: v} if n == i else c for n, c in enumerate(ks)]})
-        P.head("Control surfaces")
-        P.add(label("Set by shares of the span, as in older projects. New ones are marked on the model, in the Model tab.", "muted"))
-        for i, c in enumerate(ks):
-            P.field("Name", self.text(c["name"], put(i, "name")))
-            P.field("Angle, trailing edge down", Number(c["angle"], "°", 1, -60, 60, 1, fn=put(i, "angle")))
-            P.field("From the middle to the tip", row(Number(c["inner"], "%", 100, 0, 99, 0, fn=put(i, "inner")), Number(c["outer"], "%", 100, 1, 100, 0, fn=put(i, "outer"))))
-            P.field("Share of the chord", Number(c["chord"], "%", 100, 2, 60, 0, fn=put(i, "chord")))
-            P.field("Travel", Number(c["limit"], "°", 1, 1, 60, 0, fn=put(i, "limit")))
-            P.add(check("The two sides move opposite ways", c["opposite"], put(i, "opposite")))
-            if not c["opposite"]:
-                P.add(check("Used to hold the nose", c["trim"], put(i, "trim")))
-            P.add(button("Remove", lambda i=i: self.change("controls")([c for n, c in enumerate(ks) if n != i])))
+    # PARKED: engine thrust, powered/gliding/hover flight, moving control surfaces and flight envelopes are out of scope (static aircraft); kept for reimplementation.
+    # def flight_controls(self, P):
+    #     o, m = self.opt, self.m
+    #     s = flight.settings(m)
+    #     P.head("Flight")
+    #     P.field("Kind", Choice([(v, k) for k, v in FLIGHTS.items()], o["flight"], self.put("flight")))
+    #     if o["flight"] != "aerodynamics":
+    #         P.field("Mass", Number(s["mass"], "kg", 1, 0, 1e6, 3, fn=self.change("mass")))
+    #     b = self.body()
+    #     if isinstance(b, str):
+    #         P.add(label(b, "warn"))
+    #         return
+    #     user_cg = s["cg"] is not None
+    #     volume_cg = None if user_cg else flight.volume_centre(m)
+    #     cg = np.asarray(s["cg"], float) if user_cg else volume_cg
+    #     if cg is None:
+    #         cg = b.centre
+
+    #     def move(i):
+    #         return self.change(f"cg{i}", make=lambda v: {"cg": [v if j == i else x for j, x in enumerate(cg)]})
+    #     P.field("Centre of gravity, from the nose", Number(b.V[:, 0].max() - cg[0], "m", 1, -1e4, 1e4, 3, .01, lambda v: move(0)(b.V[:, 0].max() - v)))
+    #     P.field("Centre of gravity, up", Number(cg[2], "m", 1, -1e4, 1e4, 3, .01, move(2)))
+    #     if user_cg:
+    #         P.add(label("User-adjusted centre of gravity.", "muted"))
+    #     elif volume_cg is not None:
+    #         P.add(label("Default assumes uniform density by volume. Editing a value sets a user-adjusted centre.", "muted"))
+    #     else:
+    #         P.add(label("Cannot estimate a volume centre from this mesh. The displayed aerodynamic reference is a placeholder; enter a centre manually.", "warn"))
+    #     if o["flight"] == "hover":
+    #         P.field("Height above the ground", Number(o["ground"], "m", 1, 0, 1e4, 2, .5, self.put("ground")))
+    #     else:
+    #         self.control_list(P, s)
+    #     if o["flight"] == "aerodynamics":
+    #         P.add(button("Calculate flight", self.run_flight))
+    #         return
+    #     ports, done = [(i, f) for i, f in enumerate(m.features) if f["kind"] != "Window"], set()
+    #     for f in openings.marked(m):                   # patches of one thing share their settings
+    #         if f["at_list"] not in done:
+    #             done.add(f["at_list"])
+    #             ports.append((f["at_list"], {**f, "name": f["of"]}))
+    #     if o["flight"] != "gliding":
+    #         P.head("Thrust")
+    #         if not any(f["kind"] in ("Thrust port", "Exhaust") for _, f in ports):
+    #             P.add(label("This model has no thrust outlet. In the Model tab, mark exhaust faces or cut a thrust port.", "muted"))
+    #         elif any(f["kind"] == "Intake" for _, f in ports):
+    #             P.add(label("The model has an intake and an exhaust, so it is taken to have an engine. Its settings start from usual values.", "muted"))
+    #         for i, f in ports:
+    #             if f["kind"] == "Intake":
+    #                 P.add(label(f["name"], wrap=False))
+    #             else:
+    #                 role = "Residual exhaust" if f["kind"] == "Exhaust" else "Thruster"
+    #                 P.add(label(f"{f['name']} — {role}", wrap=False))
+    #             if f["kind"] == "Intake":
+    #                 P.field("Pressure kept", Number(f.get("recovery", thrust.RECOVERY), "%", 100, 20, 100, 1, fn=self.feature(i, "recovery", False)))
+    #                 continue
+    #             j = thrust.jet_of(f)
+    #             P.field("Pressure ratio", Number(j["ratio"], "", 1, 1, 60, 2, .1, self.feature(i, "ratio")))
+    #             P.field("Temperature", Number(j["temp"], "K", 1, 200, 2500, 0, 50, self.feature(i, "temp")))
+    #             P.field("Bypass air", Number(j["cold"], "%", 100, 0, 95, 0, 5, self.feature(i, "cold")))
+    #             if j["cold"]:
+    #                 P.field("Bypass pressure ratio", Number(j["cold_ratio"], "", 1, 1, 10, 2, .1, self.feature(i, "cold_ratio")))
+    #                 P.field("Bypass temperature", Number(j["cold_temp"], "K", 1, 200, 1200, 0, 10, self.feature(i, "cold_temp")))
+    #             P.field("Turn the exhaust" if f["kind"] == "Exhaust" else "Turn the jet",
+    #                     Number(j["tilt"], "° from the port", 1, 0, 90, 1, 5, self.feature(i, "tilt")))
+    #             if j["tilt"]:
+    #                 P.field("Toward", Number(j["aim"], "° around the opening", 1, -360, 360, 0, 15, self.feature(i, "aim")))
+    #                 P.add(button("Turn toward the tail", lambda i=i, f=f, j=j: self.feature(i, "aim")(thrust.tailward(f, j["tilt"]))))
+    #             P.add(check("Ejector draws in outside air", j["ejector"] > 1, lambda on, i=i: self.feature(i, "ejector")(8.0 if on else 0.0)))
+    #             if j["ejector"] > 1:
+    #                 P.field("Mixing duct area", Number(j["ejector"], "× the jet", 1, 1.1, 100, 1, 1, self.feature(i, "ejector")))
+    #                 P.field("Mixing efficiency", Number(j["mixing"], "%", 100, 0, 100, 0, 5, self.feature(i, "mixing")))
+    #     P.add(button("Calculate flight", self.run_flight))
+
+    # PARKED: engine thrust, powered/gliding/hover flight, moving control surfaces and flight envelopes are out of scope (static aircraft); kept for reimplementation.
+    # def control_list(self, P, s):
+    #     ks = [{n: v for n, v in asdict(k).items() if n != "pieces"} for k in s["controls"] if not k.pieces]
+    #     for i, k, ps in surfaces.marked(self.m):
+    #         put = lambda n, i=i: self.feature(("mark", i), n, False)
+    #         upright = ps and all(abs(p.hinge[2]) > .8 for p in ps)
+    #         if not ks and i == next(j for j, *_ in surfaces.marked(self.m)):
+    #             P.head("Control surfaces")
+    #         P.add(label(k["name"], wrap=False))
+    #         if not ps:
+    #             continue
+    #         P.field("Angle, trailing edge to the left" if upright else "Angle, trailing edge down", Number(k["angle"], "°", 1, -k["limit"], k["limit"], 1, fn=put("angle")))
+    #         P.field("Largest angle", Number(k["limit"], "°", 1, 1, 60, 0, fn=put("limit")))
+    #         if len({p.side for p in ps}) > 1:
+    #             P.add(check("The two sides move opposite ways", k["opposite"], put("opposite")))
+    #         if not k["opposite"] and not upright:
+    #             P.add(check("Used to hold the nose", k["trim"], put("trim")))
+    #     for x in surfaces.problems(self.m):
+    #         P.add(label(x + ".", "warn"))
+    #     if surfaces.turned(self.m):
+    #         P.add(label("The radar sees the surfaces at these angles too, in the Test Range and Report tabs. The model itself stays as it is.", "muted"))
+    #     if not ks:
+    #         if not surfaces.marked(self.m):
+    #             P.head("Control surfaces")
+    #             P.add(label("To add one, choose its faces at a trailing edge in the Model tab and mark them as a control surface. Their front edge becomes the hinge.", "muted"))
+    #         return
+
+    #     def put(i, k):
+    #         return self.change(f"control{i}{k}", make=lambda v: {"controls": [{**c, k: v} if n == i else c for n, c in enumerate(ks)]})
+    #     P.head("Control surfaces")
+    #     P.add(label("Set by shares of the span, as in older projects. New ones are marked on the model, in the Model tab.", "muted"))
+    #     for i, c in enumerate(ks):
+    #         P.field("Name", self.text(c["name"], put(i, "name")))
+    #         P.field("Angle, trailing edge down", Number(c["angle"], "°", 1, -60, 60, 1, fn=put(i, "angle")))
+    #         P.field("From the middle to the tip", row(Number(c["inner"], "%", 100, 0, 99, 0, fn=put(i, "inner")), Number(c["outer"], "%", 100, 1, 100, 0, fn=put(i, "outer"))))
+    #         P.field("Share of the chord", Number(c["chord"], "%", 100, 2, 60, 0, fn=put(i, "chord")))
+    #         P.field("Travel", Number(c["limit"], "°", 1, 1, 60, 0, fn=put(i, "limit")))
+    #         P.add(check("The two sides move opposite ways", c["opposite"], put(i, "opposite")))
+    #         if not c["opposite"]:
+    #             P.add(check("Used to hold the nose", c["trim"], put(i, "trim")))
+    #         P.add(button("Remove", lambda i=i: self.change("controls")([c for n, c in enumerate(ks) if n != i])))
 
     @staticmethod
     def text(value, fn):
@@ -343,13 +485,39 @@ class WindTab(QWidget):
         w.editingFinished.connect(lambda: fn(w.text()) if w.text() != value else None)
         return w
 
+    def smooth_names(self):
+        """The smoothing settings that change a result: none while smoothing is off."""
+        return ("smooth", "crease", "passes") if self.opt["smooth"] else ("smooth",)
+
+    def surface_controls(self, P):
+        """A smoothed copy of a faceted mesh for the airflow only. The model itself and its radar echo are unchanged."""
+        o = self.opt
+        P.head("Surface")
+        P.add(check("Smooth facets for the airflow", o["smooth"], self.put("smooth"),
+                    "Rounds off the flat facets of a mesh made for printing, for the airflow only. The model and its echo stay as they are"))
+        if o["smooth"]:
+            P.field("Keep edges sharper than", Number(o["crease"], "°", 1, 5, 89, 0, 5, self.put("crease")))
+            P.field("Passes", Number(o["passes"], "", 1, 1, 200, 0, 5, self.put("passes")))
+            P.add(label("Nodes are moved, not added, so a very coarse mesh stays coarse. Refine it in the Model tab first. "
+                        "How far the surface moved is listed with the results.", "muted"))
+        try:
+            passages = ducts.outside(self.m)[2]
+        except ValueError:
+            passages = ducts.Passages([])
+        if passages.mouths:
+            P.add(check("Air passes through intakes and exhausts", o["through"], self.put("through"),
+                        "On: air flows in and out of the passages at the aircraft's speed, as with the engines running, so you can see "
+                        "how that changes the air over the model. Off: the passages are closed over. No engine thrust is calculated"))
+            if not passages.open:
+                P.add(label("The model needs both an intake and an exhaust or thrust port for air to pass through.", "muted"))
+
     def view_controls(self, P):
         o = self.opt
         P.head("Shown on the model")
         P.add(check("Airflow lines", o["lines"], self.put("lines", False)))
         if tunnel.method_for(o["mach"], o["method"])[0] == "Detailed":
             P.add(check("Shock waves", o["shocks"], self.put("shocks", False)))
-        P.add(check("Forces, thrust and centre of gravity", o["arrows"], self.put("arrows", False)))
+        P.add(check("Forces, lift and centre of gravity", o["arrows"], self.put("arrows", False)))
         P.add(check("Radar echo of sharp edges", o["edges"], self.put("edges")))
         if o["edges"]:
             P.field("Frequency", Number(o["freq"], "GHz", 1e-9, .03, 300, 3, 1, self.put("freq", False)))
@@ -358,10 +526,10 @@ class WindTab(QWidget):
 
     def body(self):
         """The model ready for the quick method, or the reason why not."""
-        k = self.shape_key()
+        k = (self.shape_key(), *(self.opt[n] for n in self.smooth_names()))
         if self._cost.get("body", (None,))[0] != k:
             try:
-                self._cost["body"] = (k, W.prepare(*tunnel.outside(self.m), 400))
+                self._cost["body"] = (k, W.prepare(*tunnel.surface(self.m, self.opt)[:2], 400))
             except ValueError as e:
                 self._cost["body"] = (k, str(e))
         return self._cost["body"][1]
@@ -370,6 +538,10 @@ class WindTab(QWidget):
     def store(self, name, key, text):
         def done(r):
             self.p.results[name] = dict(key=key, data=r)
+            self.recall.pop((name, key), None)
+            self.recall[(name, key)] = r
+            while len(self.recall) > RECALL:
+                self.recall.pop(next(iter(self.recall)))
             self.win.dirty = True
             self.build()
             self.win.message(text)
@@ -382,19 +554,21 @@ class WindTab(QWidget):
     def run_flight(self):
         m, o, mats = self.m, dict(self.opt), self.p.mats()
         r, fresh = self.result("wind", self.wind_key())
-        curve = r["curve"] if fresh and r["method"] == "Detailed" else None
-        self.win.start(lambda prog, stop: tunnel.fly(m, o, o["flight"], curve, prog, stop, mats), self.store("wind_flight", self.fly_key(), "Flight figures finished"), "Calculating the flight")
+        curve = r["curve"] if fresh and r["method"] in ("Detailed", "Newtonian") else None
+        self.win.start(lambda prog, stop: tunnel.fly(m, o, "aerodynamics", curve, prog, stop, mats), self.store("wind_flight", self.fly_key(), "Stability finished"),
+                       "Calculating the stability")
 
-    def run_envelope(self):
-        m, h, k, mats = self.m, self.opt["height"], str(self.opt["model"]), self.p.mats()
-        key = tunnel.envelope_key(m)
+    # PARKED: engine thrust, powered/gliding/hover flight, moving control surfaces and flight envelopes are out of scope (static aircraft); kept for reimplementation.
+    # def run_envelope(self):
+    #     m, h, k, mats = self.m, self.opt["height"], str(self.opt["model"]), self.p.mats()
+    #     key = tunnel.envelope_key(m)
 
-        def done(r):
-            self.p.results["envelopes"] = {**self.p.results.get("envelopes", {}), k: dict(key=key, **r)}
-            self.win.dirty = True
-            self.build()
-            self.win.message("The Test Range now marks paths that this model cannot fly")
-        self.win.start(lambda prog, stop: tunnel.envelope(m, h, prog, stop, mats=mats), done, "Calculating what it can fly")
+    #     def done(r):
+    #         self.p.results["envelopes"] = {**self.p.results.get("envelopes", {}), k: dict(key=key, **r)}
+    #         self.win.dirty = True
+    #         self.build()
+    #         self.win.message("The Test Range now marks paths that this model cannot fly")
+    #     self.win.start(lambda prog, stop: tunnel.envelope(m, h, prog, stop, mats=mats), done, "Calculating what it can fly")
 
     # ------------------------------------------------------------ results
     def show_result(self):
@@ -404,7 +578,7 @@ class WindTab(QWidget):
             self.show_section(P)
         elif self.m is not None:
             self.show_wind(P)
-            self.show_flight(P)
+            self.show_stability(P)
             self.show_kept(P)
             self.draw()
         else:
@@ -487,60 +661,65 @@ class WindTab(QWidget):
         if rows:
             P.add(label("\n".join("• " + n + ("" if n.endswith(".") else ".") for n in rows), "muted"))
 
-    def show_flight(self, P):
-        r, fresh = self.result("wind_flight", self.fly_key())
-        P.head("Flight")
-        env = self.p.results.get("envelopes", {}).get(str(self.opt["model"]))
-        if r is None:
-            P.add(label("Press Calculate flight to see aerodynamic stability." if self.opt["flight"] == "aerodynamics" else "Type the mass, then press Calculate flight.", "muted"))
-            return
-        if not fresh:
-            P.add(label("Out of date: the model or the settings have changed. Press Calculate flight again.", "warn"))
-        if r["kind"] == "gliding":
-            if not r["ratio"]:
-                P.add(label("This model makes no lift, so it cannot glide.", "warn"))
-            else:
-                self.cards(P, [("Best glide", f"{r['ratio']:.1f} : 1", f"at {r['ratio_speed']:.1f} m/s"), ("Least sink", f"{r['sink']:.2f} m/s", f"at {r['sink_speed']:.1f} m/s"), ("Stall speed", f"{r['stall']:.1f} m/s", f"{r['stall'] / tunnel.KNOT:.0f} kn")])
-        elif r["kind"] == "aerodynamics":
-            self.cards(P, [("Lift coefficient", f"{r['lift']:.3f}", ""), ("Drag coefficient", f"{r['drag']:.4f}", ""), ("Nose-up moment", f"{r['pitch']:.4f}", "coefficient")])
-            P.add(label("Airframe forces and stability only; mass and engine thrust are not included.", "muted"))
-        elif r["kind"] == "powered":
-            l = r["level"]
-            P.add(label("It can fly level at this speed." if l["ok"] else f"It cannot fly level at this speed. {l['why']}.", None if l["ok"] else "warn"))
-            if l["ok"]:
-                self.cards(P, [("Angle of attack", f"{l['alpha']:.1f}°", f"controls {l['control']:+.1f}°"), ("Thrust needed", self.force(l["thrust"]), f"of {self.force(l['available'])}" if np.isfinite(l["available"]) else "no port set"),
-                               ("Tightest turn", f"{r['turn']['load']:.1f} g", f"{r['turn']['rate']:.1f}°/s")])
-                if r["climb"]:
-                    P.add(label(f"Steepest climb {r['climb']['angle']:.0f}°, gaining {r['climb']['rate']:.0f} m/s.", "muted"))
-        else:
-            P.add(label(r["why"] + ".", None if r["ok"] else "warn"))
-            self.cards(P, [("Lift", self.force(r["lift"]), f"{100 * r['change']:+.1f}% from the ground"), ("Weight", self.force(r["weight"]), "")])
-            if r["shares"]:
-                P.add(Table(["Port", "Share of full thrust to hold level"], [[f"{x['name']}{' (other side)' if i and r['rows'][i - 1]['feature'] == x['feature'] else ''}", f"{100 * s:.0f}%"] for i, (x, s) in enumerate(zip(r["rows"], r["shares"]))]))
-            if r["how"]:
-                g = XYPlot(190)
-                g.set(r["ground"], [("Lift at full thrust", np.array(r["ground_lift"]) / r["weight"], "s1", False)], "Height above the ground, m", "Lift over weight", level=(1.0, "weight"))
-                P.add(g)
-                P.add(label(r["how"] + ".", "muted"))
-            c = r["change_over"]
-            if c:
-                P.add(label("From hover to flight on the wings", "head"))
-                P.add(label("There is enough thrust all the way." if c["ok"] else "Thrust falls short on the way.", None if c["ok"] else "warn"))
-                g = XYPlot(190)
-                g.set(c["speed"], [("Thrust needed", np.array(c["need"]), "s1", False)], "Speed, m/s", "Thrust, N", level=(c["have"], "available"))
-                P.add(g)
-        if r["kind"] not in ("gliding", "aerodynamics"):
-            P.add(label(r["limit"] + ".", "muted"))
-            if r["rows"]:
-                P.add(Table(["Port", "Thrust", "Gas speed", "Mass flow"], [[x["name"], self.force(x["thrust"]), f"{x['speed']:.0f} m/s", f"{x['flow'] * r['share']:.3g} kg/s"] for x in r["rows"]]))
-        if "stable" in r:
-            s = r["stable"]
-            P.add(label(f"The centre of gravity is {abs(100 * s):.0f}% of the chord {'ahead of' if s >= 0 else 'behind'} the point where lift acts, so the model is {'stable' if s > 0.02 else 'close to neutral' if s > -.02 else 'unstable and needs a computer to fly it'}.", "muted"))
-        self.notes(P, r["notes"])
-        if r["kind"] in ("powered", "gliding"):
-            P.add(button("Mark paths it cannot fly on the Test Range", self.run_envelope, "Calculates level flight, climb and turns at six speeds up to Mach 0.7"))
-            if env and env["key"] != tunnel.envelope_key(self.m):
-                P.add(label("The marks on the Test Range are out of date.", "warn"))
+    # PARKED: engine thrust, powered/gliding/hover flight, moving control surfaces and flight envelopes are out of scope (static aircraft); kept for reimplementation.
+    # def show_flight(self, P):
+    #     r, fresh = self.result("wind_flight", self.fly_key())
+    #     P.head("Flight")
+    #     env = self.p.results.get("envelopes", {}).get(str(self.opt["model"]))
+    #     if r is None:
+    #         P.add(label("Press Calculate flight to see aerodynamic stability." if self.opt["flight"] == "aerodynamics" else "Type the mass, then press Calculate flight.", "muted"))
+    #         return
+    #     if not fresh:
+    #         P.add(label("Out of date: the model or the settings have changed. Press Calculate flight again.", "warn"))
+    #     if r["kind"] == "gliding":
+    #         if not r["ratio"]:
+    #             P.add(label("This model makes no lift, so it cannot glide.", "warn"))
+    #         else:
+    #             self.cards(P, [("Best glide", f"{r['ratio']:.1f} : 1", f"at {r['ratio_speed']:.1f} m/s"), ("Least sink", f"{r['sink']:.2f} m/s", f"at {r['sink_speed']:.1f} m/s"), ("Stall speed", f"{r['stall']:.1f} m/s", f"{r['stall'] / tunnel.KNOT:.0f} kn")])
+    #     elif r["kind"] == "aerodynamics":
+    #         self.cards(P, [("Lift coefficient", f"{r['lift']:.3f}", ""), ("Drag coefficient", f"{r['drag']:.4f}", ""), ("Nose-up moment", f"{r['pitch']:.4f}", "coefficient")])
+    #         P.add(label("Airframe forces and stability only; mass and engine thrust are not included.", "muted"))
+    #     elif r["kind"] == "powered":
+    #         l = r["level"]
+    #         P.add(label("It can fly level at this speed." if l["ok"] else f"It cannot fly level at this speed. {l['why']}.", None if l["ok"] else "warn"))
+    #         if l["ok"]:
+    #             self.cards(P, [("Angle of attack", f"{l['alpha']:.1f}°", f"controls {l['control']:+.1f}°"), ("Thrust needed", self.force(l["thrust"]), f"of {self.force(l['available'])}" if np.isfinite(l["available"]) else "no port set"),
+    #                            ("Tightest turn", f"{r['turn']['load']:.1f} g", f"{r['turn']['rate']:.1f}°/s")])
+    #             if r["climb"]:
+    #                 P.add(label(f"Steepest climb {r['climb']['angle']:.0f}°, gaining {r['climb']['rate']:.0f} m/s.", "muted"))
+    #     else:
+    #         P.add(label(r["why"] + ".", None if r["ok"] else "warn"))
+    #         self.cards(P, [("Lift", self.force(r["lift"]), f"{100 * r['change']:+.1f}% from the ground"), ("Weight", self.force(r["weight"]), "")])
+    #         if r["shares"]:
+    #             P.add(Table(["Outlet", "Share of full thrust to hold level"], [[
+    #                 f"{x['name']}{' (residual exhaust)' if x.get('kind') == 'Exhaust' else ''}{' (other side)' if i and r['rows'][i - 1]['feature'] == x['feature'] else ''}",
+    #                 f"{100 * s:.0f}%"] for i, (x, s) in enumerate(zip(r["rows"], r["shares"]))]))
+    #         if r["how"]:
+    #             g = XYPlot(190)
+    #             g.set(r["ground"], [("Lift at full thrust", np.array(r["ground_lift"]) / r["weight"], "s1", False)], "Height above the ground, m", "Lift over weight", level=(1.0, "weight"))
+    #             P.add(g)
+    #             P.add(label(r["how"] + ".", "muted"))
+    #         c = r["change_over"]
+    #         if c:
+    #             P.add(label("From hover to flight on the wings", "head"))
+    #             P.add(label("There is enough thrust all the way." if c["ok"] else "Thrust falls short on the way.", None if c["ok"] else "warn"))
+    #             g = XYPlot(190)
+    #             g.set(c["speed"], [("Thrust needed", np.array(c["need"]), "s1", False)], "Speed, m/s", "Thrust, N", level=(c["have"], "available"))
+    #             P.add(g)
+    #     if r["kind"] not in ("gliding", "aerodynamics"):
+    #         P.add(label(r["limit"] + ".", "muted"))
+    #         if r["rows"]:
+    #             P.add(Table(["Outlet", "Thrust", "Gas speed", "Mass flow"], [[
+    #                 f"{x['name']}{' (residual exhaust)' if x.get('kind') == 'Exhaust' else ''}", self.force(x["thrust"]),
+    #                 f"{x['speed']:.0f} m/s", f"{x.get('flow_used', x['flow'] * r['share']):.3g} kg/s"] for x in r["rows"]]))
+    #     if "stable" in r:
+    #         s = r["stable"]
+    #         P.add(label(f"The centre of gravity is {abs(100 * s):.0f}% of the chord {'ahead of' if s >= 0 else 'behind'} the point where lift acts, so the model is {'stable' if s > 0.02 else 'close to neutral' if s > -.02 else 'unstable and needs a computer to fly it'}.", "muted"))
+    #     self.notes(P, r["notes"])
+    #     if r["kind"] in ("powered", "gliding"):
+    #         P.add(button("Mark paths it cannot fly on the Test Range", self.run_envelope, "Calculates level flight, climb and turns at six speeds up to Mach 0.7"))
+    #         if env and env["key"] != tunnel.envelope_key(self.m):
+    #             P.add(label("The marks on the Test Range are out of date.", "warn"))
 
     # ------------------------------------------------------------ keeping designs side by side
     def echo(self):
@@ -593,6 +772,7 @@ class WindTab(QWidget):
     def draw(self):
         v, o = self.view, self.opt
         v.remove("w_")
+        self._flow_paths, self._lift_path = [], None
         r, fresh = self.result("wind", self.wind_key())
         r = r if fresh else None
         m = self.m
@@ -608,32 +788,30 @@ class WindTab(QWidget):
                 k = np.cumsum(r["lines"]["count"])
                 i = np.setdiff1d(np.arange(len(r["lines"]["points"]) - 1), k - 1)
                 v.lines("w_air", r["lines"]["points"], np.c_[i, i + 1], "text", 1.2, .55, front="near")
+                self.prepare_animation(r["lines"])
             if o["shocks"] and len(r["shocks"]):
                 v.points("w_shock", r["shocks"], "weak", 2, False)
             if o["arrows"]:
                 F = np.asarray(r["force"])
-                at = np.asarray(flight.settings(m)["cg"] or r["centre"], float)
+                at = np.asarray(r["centre"], float)
                 big = max(np.linalg.norm(F), 1e-9)
                 self.arrow("w_force", at, F / big * .45 * size, "s3", f"Air {self.force(big * r['q'] * r['area'])}")
+                cl = float(r["lift"])                      # along the lift direction of the wind axes, not body z
+                if abs(cl) > 1e-9:
+                    d = W.wind_axes(r["alpha"], r["beta"])[2] * np.sign(cl) * .3 * size * min(1.0, abs(cl) / big)
+                    self.arrow("w_lift", at, d, "accent", f"Lift {self.force(abs(cl) * r['q'] * r['area'])}")
+                    self._lift_path = at.copy(), (at + d).copy()
         else:
             v.mesh("w_model", m.V, m.F)
             self.scale.set([theme.c("mesh"), theme.c("mesh")], [])
+        if o["arrows"]:
+            cg = flight.settings(m)["cg"]
+            cg = cg if cg is not None else self.volume_cg()
+            if cg is not None:
+                v.points("w_cg", np.array([cg], float), "accent", 12)
+                v.label("w_cg_text", cg, "Centre of gravity")
             self.key_text.setText("No airflow for these settings yet.")
         self.scale.setVisible(r is not None)
-        self.draw_surfaces(m)
-        if o["arrows"]:
-            s = flight.settings(m)
-            if s["cg"] is not None:
-                v.points("w_cg", np.array([s["cg"]], float), "accent", 12)
-                v.label("w_cg_text", s["cg"], "Centre of gravity")
-            if o["flight"] != "gliding":
-                try:
-                    j = thrust.balance(m, o["height"], o["mach"] if o["flight"] == "powered" else 0.0, o["warmer"])
-                except ValueError:
-                    j = dict(rows=[])
-                top = max((x["thrust"] for x in j["rows"]), default=0) or 1
-                for i, x in enumerate(j["rows"]):
-                    self.arrow(f"w_jet{i}", x["at"], x["dir"] * .3 * size * x["thrust"] / top, "s2", f"Thrust {self.force(x['thrust'])}")
         if o["edges"]:
             e = self.echo()
             k = np.digitize(e["level"], BINS)
@@ -645,25 +823,42 @@ class WindTab(QWidget):
         if self.framed != m.id:
             self.framed = m.id
             v.look((m.V.min(0) + m.V.max(0)) / 2, 2.2 * size, 35, 25)
+        self.sync_animation()
         v.redraw()
 
-    def draw_surfaces(self, m):
-        """The hinges of marked control surfaces, and those in use at their angle, with the angle beside them."""
-        v = self.view
-        ks = surfaces.marked(m)
-        for i, k, ps in ks:
-            for j, p in enumerate(ps):
-                v.lines(f"w_hinge{i}_{j}", p.line(), [[0, 1]], "s4", 4, front=True)
-                if k["angle"]:
-                    v.label(f"w_hinge{i}_{j}_t", p.line().mean(0), f"{k['name']} {surfaces.angle_of(k, p):+g}°", "text", 12)
-        if surfaces.turned(m):
-            try:
-                x = surfaces.moved(m)
-            except ValueError as e:
-                self.win.message(str(e), "warn")
-                return
-            on = np.isin(x.tags[:, 1], [i for i, k, _ in ks if k["angle"]])
-            v.mesh("w_turned", x.V, x.F[on], "s4", opacity=.75, over=True)
+    # PARKED: control surfaces stay static, so hinges and turned surfaces are not drawn; kept for reimplementation.
+    # def draw_surfaces(self, m):
+    #     """The hinges of marked control surfaces, and those in use at their angle, with the angle beside them."""
+    #     v = self.view
+    #     ks = surfaces.marked(m)
+    #     for i, k, ps in ks:
+    #         for j, p in enumerate(ps):
+    #             v.lines(f"w_hinge{i}_{j}", p.line(), [[0, 1]], "s4", 4, front=True)
+    #             if k["angle"]:
+    #                 v.label(f"w_hinge{i}_{j}_t", p.line().mean(0), f"{k['name']} {surfaces.angle_of(k, p):+g}°", "text", 12)
+    #     if surfaces.turned(m):
+    #         try:
+    #             x = surfaces.moved(m)
+    #         except ValueError as e:
+    #             self.win.message(str(e), "warn")
+    #             return
+    #         on = np.isin(x.tags[:, 1], [i for i, k, _ in ks if k["angle"]])
+    #         v.mesh("w_turned", x.V, x.F[on], "s4", opacity=.75, over=True)
+
+    # PARKED: thrust arrows and the typed centre of gravity, drawn in draw() when o["arrows"]; engine thrust is out of scope.
+    # if o["arrows"]:
+    #     s = flight.settings(m)
+    #     if s["cg"] is not None:
+    #         v.points("w_cg", np.array([s["cg"]], float), "accent", 12)
+    #         v.label("w_cg_text", s["cg"], "Centre of gravity")
+    #     if o["flight"] != "gliding":
+    #         try:
+    #             j = thrust.balance(m, o["height"], o["mach"] if o["flight"] == "powered" else 0.0, o["warmer"])
+    #         except ValueError:
+    #             j = dict(rows=[])
+    #         top = max((x["thrust"] for x in j["rows"]), default=0) or 1
+    #         for i, x in enumerate(j["rows"]):
+    #             self.arrow(f"w_jet{i}", x["at"], x["dir"] * .3 * size * x["thrust"] / top, "s2", f"Thrust {self.force(x['thrust'])}")
 
     def arrow(self, name, at, d, color, text):
         at, d = np.asarray(at, float), np.asarray(d, float)

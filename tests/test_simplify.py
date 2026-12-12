@@ -307,11 +307,12 @@ def test_marked_faces_are_an_engine():
     m, n = marked_box()
     s = np.ptp(m.V, axis=0)
     a, b = O.marked(m)
-    assert (a["kind"], b["kind"]) == ("Intake", "Thrust port") and np.isclose(a["area"], s[1] * s[2]) and np.allclose(b["n"], [-1, 0, 0])
-    j = thrust.balance(m)
-    assert j["force"][0] > 0 and abs(j["force"][1]) < 1e-6 and len(j["rows"]) == 1 and len(j["intakes"]) == 1
+    assert (a["kind"], b["kind"]) == ("Intake", "Exhaust") and np.isclose(a["area"], s[1] * s[2]) and np.allclose(b["n"], [-1, 0, 0])
+    # PARKED: thrust balance of the marked engine (engine thrust is out of scope)
+    # j = thrust.balance(m)
+    # assert j["force"][0] > 0 and abs(j["force"][1]) < 1e-6 and len(j["rows"]) == 1 and len(j["intakes"]) == 1
     x = G.mark(m, np.nonzero(n[:, 0] < -.9)[0], "Body")
-    assert "no exhaust" in thrust.balance(x)["limit"] and [s.part for s in x.stacks] == ["Body", "Intake"]
+    assert [f["kind"] for f in O.marked(x)] == ["Intake"] and [s.part for s in x.stacks] == ["Body", "Intake"]
     assert x.face_stack.max() == 1 and any("15 dB" in t for t in O.notes(x))
 
 

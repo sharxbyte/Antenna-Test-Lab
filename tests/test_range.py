@@ -3,7 +3,8 @@ import numpy as np
 import pytest
 
 from rcsrange import report, simulate
-from rcsrange.const import C0
+from rcsrange import terrain
+from rcsrange.const import C0, Cancelled
 from rcsrange.materials import Material
 from rcsrange.model import morph, new_shape, refine
 from rcsrange.physics import (knife_edge, ridge_loss)
@@ -22,6 +23,32 @@ def test_ridge():
     assert hidden and loss == pytest.approx(float(knife_edge(v)), abs=.2)
     assert float(knife_edge(0)) == pytest.approx(6.0, abs=.1)
     assert ridge_loss(d, np.zeros(201), 500, 500, lam) == (0.0, False)
+
+
+def test_fetch_map_covers_the_full_range_grid(tmp_path, monkeypatch):
+    import tifffile
+    import urllib.error
+
+    monkeypatch.setattr(terrain, "user_dir", lambda: tmp_path)
+    cache = tmp_path / "maps"
+    cache.mkdir()
+    tile = terrain.tile_name(0, 0, fine=False)
+    tifffile.imwrite(cache / f"{tile}.tif", np.full((2, 2), 125, dtype=np.int16))
+
+    def missing_tile(url, timeout=60):
+        raise urllib.error.HTTPError(url, 404, "Not found", None, None)
+
+    height_map = terrain.fetch_map(0, 0, terrain.MAX_FETCH_WIDTH_M, opener=missing_tile)
+    assert height_map.size() == pytest.approx((1_224_000, 1_224_000))
+    with pytest.raises(ValueError, match="1,224 km"):
+        terrain.fetch_map(0, 0, terrain.MAX_FETCH_WIDTH_M + 1, opener=missing_tile)
+
+
+def test_fetch_map_can_be_stopped_between_tiles(tmp_path, monkeypatch):
+    monkeypatch.setattr(terrain, "user_dir", lambda: tmp_path)
+    with pytest.raises(Cancelled):
+        terrain.fetch_map(0, 0, 5000, opener=lambda *a, **k: pytest.fail("download was not cancelled"),
+                          stop=lambda: True)
 
 
 def absorber():
@@ -92,6 +119,19 @@ def test_simulation_states():
     p.items[0].pos, p.items[1].pos = [0., 0., 10.], [0., 2e4, 100.]
     p.site.strokes = [["raise", 0, 1e4, 3000, 900]]
     assert (simulate.run(p)["rows"][0]["state"] == simulate.HIDDEN).all()
+
+
+def test_object_continues_on_heading_or_past_the_end_of_a_line_path():
+    p = Project()
+    it = p.add_item("object")
+    assert it.path["kind"] == "constant"
+    assert not it.moving()
+    it.pos[2] = 5.0
+    it.path.update(speed=20.0, course=90.0)
+    assert it.moving()
+    assert np.allclose(it.position([0.0, 1.0]), [[0, 0, it.pos[2]], [20, 0, it.pos[2]]])
+    it.path = dict(kind="waypoints", speed=0.0, course=0.0, climb=0.0, points=[[100.0, 0.0, 5.0, 10.0]])
+    assert it.position([15.0])[0] == pytest.approx([150.0, 0.0, 5.0])
 
 
 def test_report_adds_up(tmp_path):

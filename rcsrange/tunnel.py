@@ -1,6 +1,7 @@
 """Whole wind tunnel runs for the window: a model or a wing section in, plain numbers and arrays out, so they save with the project.
 
-The airflow uses the model's body before windows, ports and intakes are cut. Flow inside ducts is left out.
+The airflow uses the model's body before windows, ports and intakes are cut. Air passes through intakes and exhausts as
+through an empty duct (ducts.py); engines are not simulated. Openings from deleted faces are sealed for calculations.
 """
 from __future__ import annotations
 
@@ -10,7 +11,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from . import flight, flow, hot, openings, section, surfaces, thrust
+from . import ducts, flight, flow, hot, openings, section, thrust
 from . import wind as W
 from .const import C0
 from .materials import library
@@ -24,9 +25,100 @@ ENVELOPE = (.15, .2, .3, .45, .6, .7)
 
 
 def outside(m):
-    """The surface the air sees."""
-    b = openings.outside(m)
-    return b.V, b.F
+    """The surface the air sees, with its passages closed over by lids (see ducts.outside)."""
+    return ducts.outside(m)[:2]
+
+
+SMOOTH = dict(smooth=False, crease=30.0, passes=10)      # the Wind Tunnel's defaults: off, real edges at 30 degrees, as model.CREASE
+_smoothed_cache = {}
+
+
+def smoothed(V, F, crease=30.0, passes=10, lam=.5, mu=-.53):
+    """(V, info): a faceted surface, such as an STL made for printing, rounded off for the airflow. Real edges are kept.
+
+    Taubin's lambda|mu smoothing (G. Taubin, "A signal processing approach to fair surface design", SIGGRAPH 1995): each pass moves
+    every node a share lam toward the average of its neighbours, then back by mu, so the body does not shrink as it would under
+    plain averaging. An edge where faces meet at more than `crease` degrees is a real edge, such as a trailing edge or a wing tip:
+    a node on one such edge line moves only along it, where the line runs on within 60 degrees of straight. A node where real edges
+    meet, bend or end stays put, and so does a pointed tip: a node where the surface turns by more than `crease` in all (its angle
+    deficit, 2 pi less the corner angles of its faces), such as the point of a nose cone. The faces and their
+    order are kept, so layer stacks still match face by face. Nodes are only moved, so a coarse mesh stays coarse.
+    info: largest node move in m, volume change as a share, and the largest kink between facets (degrees) before and after."""
+    import scipy.sparse as sp
+    V0, F = np.asarray(V, float), np.asarray(F, np.int64)
+    e = np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1)
+    face = np.tile(np.arange(len(F)), 3)
+    edges, inv, count = np.unique(e, axis=0, return_inverse=True, return_counts=True)
+    inv = inv.ravel()
+    if (count != 2).any():
+        raise ValueError("Smoothing needs a closed surface, where every edge joins two faces")
+    order = np.argsort(inv, kind="stable")
+    pair = face[order].reshape(-1, 2)                   # the two faces of each edge
+
+    def unit(d):
+        return d / np.maximum(np.linalg.norm(d, axis=-1), 1e-300)[..., None]
+
+    def normals(X):
+        n = np.cross(X[F[:, 1]] - X[F[:, 0]], X[F[:, 2]] - X[F[:, 0]])
+        return n / np.maximum(np.linalg.norm(n, axis=1), 1e-300)[:, None]
+
+    def kinks(X, on):
+        n = normals(X)
+        c = np.clip((n[pair[:, 0]] * n[pair[:, 1]]).sum(1), -1, 1)
+        return float(np.degrees(np.arccos(c[on])).max()) if on.any() else 0.0
+
+    n0 = normals(V0)
+    real = (n0[pair[:, 0]] * n0[pair[:, 1]]).sum(1) < np.cos(np.radians(crease))
+    N = len(V0)
+    adj = lambda E: sp.coo_matrix((np.ones(2 * len(E)), (np.r_[E[:, 0], E[:, 1]], np.r_[E[:, 1], E[:, 0]])), (N, N)).tocsr()
+    A, R = adj(edges), adj(edges[real])
+    on_edge = np.asarray(R.sum(1)).ravel()
+    P = V0[F]
+    corner = np.stack([np.arccos(np.clip((unit(P[:, (k + 1) % 3] - P[:, k]) * unit(P[:, (k + 2) % 3] - P[:, k])).sum(1), -1, 1)) for k in range(3)], 1)
+    tip = np.abs(2 * np.pi - np.bincount(F.ravel(), corner.ravel(), N)) > np.radians(crease)
+    line = (on_edge == 2) & ~tip                        # on one real edge line: moves along it where the line runs on
+    at = np.nonzero(line)[0]
+    a, b = R.indices[R.indptr[at]], R.indices[R.indptr[at] + 1]
+    line[at] = (unit(V0[a] - V0[at]) * unit(V0[b] - V0[at])).sum(1) < -.5
+    free = (on_edge == 0) & ~tip
+    W = sp.diags(free.astype(float)) @ A + sp.diags(line.astype(float)) @ R
+    deg = np.asarray(W.sum(1)).ravel()
+    moving = deg > 0
+    X = V0.copy()
+    for _ in range(int(passes)):
+        for k in (lam, mu):
+            L = np.zeros_like(X)
+            L[moving] = (W @ X)[moving] / deg[moving, None] - X[moving]
+            X += k * L
+    vol = lambda Y: float(np.einsum("ij,ij->i", Y[F[:, 0]], np.cross(Y[F[:, 1]], Y[F[:, 2]])).sum() / 6)
+    soft = ~real
+    return X, dict(moved=float(np.linalg.norm(X - V0, axis=1).max()), volume=vol(X) / vol(V0) - 1,
+                   kink_before=kinks(V0, soft), kink_after=kinks(X, soft), crease=float(crease), passes=int(passes))
+
+
+def surface(m, o, base=None):
+    """(V, F, note): the surface the airflow uses with the Wind Tunnel's settings o, smoothed when o asks for it.
+    base: (V, F) of outside(m), when already made."""
+    V, F = base or outside(m)
+    if not o.get("smooth"):
+        return V, F, None
+    k = (hashlib.sha1(np.ascontiguousarray(V).tobytes() + np.ascontiguousarray(F).tobytes()).hexdigest(), float(o["crease"]), int(o["passes"]))
+    if k not in _smoothed_cache:
+        if len(_smoothed_cache) > 4:
+            _smoothed_cache.pop(next(iter(_smoothed_cache)))
+        _smoothed_cache[k] = smoothed(V, F, o["crease"], o["passes"])
+    X, info = _smoothed_cache[k]
+    size = max(np.ptp(V, axis=0).max(), 1e-12)
+    note = (f"The airflow used a smoothed copy of the surface ({info['passes']} passes, edges sharper than {info['crease']:g}° kept): nodes moved up to "
+            f"{1000 * info['moved']:.3g} mm ({100 * info['moved'] / size:.2g}% of the length), the largest kink between facets went from "
+            f"{info['kink_before']:.1f}° to {info['kink_after']:.1f}°, and the volume changed by {100 * info['volume']:+.2f}%")
+    if info["moved"] > .01 * size:
+        note += (". That is more than 1% of the length, so this mesh is too coarse to smooth safely: refine it in the Model tab, "
+                 "use fewer passes, or turn smoothing off")
+    if info["kink_after"] > info["kink_before"] + .5:
+        note += (". The facets got rougher, not smoother: bumps steeper than the edge angle are kept as edges. "
+                 "Raise the edge angle, or turn smoothing off")
+    return X, F, note
 
 
 def whole(V, F, pieces=20000):
@@ -54,12 +146,48 @@ def whole(V, F, pieces=20000):
     return replace(b, V=V, F=F, noses=noses, src=src, group=np.arange(len(F)), tails=np.zeros((0, 4), int), note=[], base=0.0)
 
 
+def through(b, pas, air, mach, quick=False, rule="speed"):
+    """(body, notes): the body with air blown through the lids of its passages and the force of the air inside them.
+    rule: how the duct treats the air, see ducts.py."""
+    if not pas.mouths:
+        return b, []
+    s = ducts.solve(pas, air, mach, b.area, b.centre, b.chord, rule)
+    notes = ducts.notes(pas, s)
+    if not pas.open:
+        return b, notes
+    lid0, _, cp0, jet0 = ducts.per_face(pas, s, len(b.skin[1]))
+    code = pas.code(len(b.skin[1]))[b.src]
+    _, n, a = W.geometry(b.V, b.F)
+    blow, missing = np.zeros(len(b.F)), []
+    for i, (x, r) in enumerate(zip(pas.mouths, s.per_mouth)):
+        on = code == i
+        if a[on].sum() <= 0:
+            missing.append(x.name)
+            continue
+        blow[on] = r["blow"] * x.lid / a[on].sum()          # the same flow, over the faces that stand for the lid
+    if missing:
+        blow[:] = 0
+        notes.append("The quick method's panels do not reach " + ", ".join(missing) + ", so air is not blown through the passages there; "
+                     "the force of the air inside them is still counted. The detailed method shows their effect on the air nearby")
+    k = dict(lid=lid0[b.src], blow=blow, jet=jet0[b.src] * (blow != 0)[:, None], lid_cp=cp0[b.src], duct=(s.force, s.moment))
+    if quick:                                                # a jet fills that much of a blunt tail
+        k["base"] = max(b.base - sum(x.area * max(-x.n[0], 0) for x in pas.mouths if x.out), 0.0)
+    return replace(b, **k), notes
+
+
 def method_for(mach, wish):
     """(method, why the wish cannot be followed or None)."""
-    if mach > W.QUICK_MACH + 1e-9 and wish == "Quick":
-        return "Detailed", "Above Mach 0.7 only the detailed method is offered. Air speeds up over the body and passes the speed of sound, and the shock waves that follow cannot be shown by the quick method"
+    if mach > W.TOP + 1e-9:
+        raise ValueError(f"The wind tunnel stops at Mach {W.TOP:g}")
+    if W.QUICK_MACH + 1e-9 < mach < W.HYPER and wish == "Quick":
+        return "Detailed", (f"From Mach 0.7 to {W.HYPER:g} only the detailed method is offered. Air speeds up over the body and passes the speed of sound, "
+                            "and the shock waves that follow cannot be shown by the quick method")
+    if mach <= 0 and wish == "Detailed":
+        return "Quick", "With no wind there is no airflow to calculate"
     if mach < flow.LOW and wish == "Detailed":
-        return "Quick", "Below Mach 0.1 the detailed method is slow and inaccurate, so the quick method is used"
+        return "Detailed", (f"Below Mach {flow.LOW:g} (about 3.4 m/s at sea level) the detailed method calculates the airflow at Mach {flow.LOW:g}: "
+                            "slower than that, its pressure differences near the rounding of the numbers it uses. The air is incompressible at both "
+                            "speeds, so the pressure coefficients, lift and drag are the same. Friction is for the speed chosen")
     return wish, None
 
 
@@ -81,58 +209,66 @@ def dressed(m, body, mach, height, warmer=0.0, mats=None):
 
 def run(m, o, progress=None, stop=None, gpu=True, mats=None):
     """Airflow over a model. o: mach, alpha, beta, height, warmer, method, detail, curve (True for a range of angles)."""
-    s = flight.settings(m)
     air = W.atmosphere(o["height"], o.get("warmer", 0.0))
     method, why = method_for(o["mach"], o["method"])
-    mach, V, F = o["mach"], *outside(m)
+    V0, F0, pas = ducts.outside(m)
+    V, F, smooth_note = surface(m, o, (V0, F0))
+    shut = not o.get("through", True) and bool(pas.mouths)
+    if shut:
+        pas = ducts.Passages([])
+    mach = o["mach"]
     tick = progress or (lambda x: None)
     angles = [o["alpha"]]
-    if method == "Quick":
+    if method == "Quick" and mach >= W.HYPER:                    # modified Newtonian on the real surface
+        b = dressed(m, whole(V, F, {"Quick": 4000, "Normal": 12000, "Fine": 30000}[o["detail"]]), mach, o["height"], o.get("warmer", 0.0), mats)
+        b, duct_notes = through(b, pas, air, mach)
+        re = max(W.reynolds(air, mach, b.chord), 1e4)
+        main = W.newtonian(b, o["alpha"], o["beta"], mach, re)
+        rows = [W.newtonian(b, a, o["beta"], mach, re) for a in flight.ALPHAS] if o["curve"] else []
+        tick(.9)
+        air_lines, jumps = surface_lines(b, main.flow), np.zeros((0, 3))
+    elif method == "Quick":
         b = dressed(m, W.prepare(V, F, W.PANELS[o["detail"]]), mach, o["height"], o.get("warmer", 0.0), mats)
+        b, duct_notes = through(b, pas, air, mach, quick=True)
         re = max(W.reynolds(air, max(mach, .01), b.chord), 1e4)
         q = W.Quick(b, mach, None, stop)
         tick(.4)
-        main = q.run(o["alpha"], o["beta"], s["controls"], re)
+        main = q.run(o["alpha"], o["beta"], re=re)
         rows = []
         if o["curve"]:
             for i, a in enumerate(flight.ALPHAS):
                 if stop and stop():
                     raise W.Stopped
-                rows.append(q.run(a, o["beta"], s["controls"], re))
+                rows.append(q.run(a, o["beta"], re=re))
                 tick(.4 + .5 * (i + 1) / len(flight.ALPHAS))
         air_lines, jumps = surface_lines(b, main.flow), np.zeros((0, 3))
     else:
-        x = surfaces.moved(m)                          # the same wing, with its control surfaces turned; its figures stay those of the straight one
         b = whole(V, F)
-        if x is not m:
-            b = replace(whole(*outside(x)), area=b.area, span=b.span, chord=b.chord, centre=b.centre)
-        b = dressed(x, b, mach, o["height"], o.get("warmer", 0.0), mats)
+        b = dressed(m, b, mach, o["height"], o.get("warmer", 0.0), mats)
+        b, duct_notes = through(b, pas, air, mach)
         re = max(W.reynolds(air, mach, b.chord), 1e4)
         angles += [a for a in CURVE if a != o["alpha"]] if o["curve"] else []
         rows = []
+        solve_at = max(mach, flow.LOW)                            # slower air: the same pressure coefficients as at the lowest Mach number
         for i, a in enumerate(angles):
             cells = flow.CELLS[o["detail"]] / (1 if gpu else flow.SLOW)
-            r, f = flow.solve(b, a, mach, o["beta"], o["detail"], re, lambda x, _: tick((i + x) / len(angles) * .97), stop, cells=cells, card=gpu)
+            r, f = flow.solve(b, a, solve_at, o["beta"], o["detail"], re, lambda x, _: tick((i + x) / len(angles) * .97), stop, cells=cells, card=gpu)
+            r.mach = mach
             rows.append(r)
             if i == 0:
                 main, air_lines, jumps = r, field_lines(b, f, o["alpha"], o["beta"]), shocks(f, b)
         rows = sorted(rows, key=lambda r: r.alpha) if o["curve"] else []
     tick(1.0)
     top, how = flight.stall_angle(b, mach, o["height"])
-    notes = list(dict.fromkeys(([why] if why else []) + main.note + [n for r in rows for n in r.note]))
-    if method == "Detailed" and any(k.angle and not k.pieces for k in s["controls"]):
-        notes.append("Control surfaces set by shares of the span stay straight in the detailed method. Mark their faces in the Model tab to turn them there too")
-    if method == "Quick" and any(k.angle for k in s["controls"]):
-        notes.append("The quick method gives a control surface its full ideal effect. Real air breaks away behind it at large angles, so the effect is then smaller")
-    notes += surfaces.problems(m)
+    notes = list(dict.fromkeys(([why] if why else []) + ([smooth_note] if smooth_note else []) + main.note + [n for r in rows for n in r.note]))
     if method == "Detailed":
         notes.append("The detailed method counts friction as drag only, so its lift is a few percent too high")
-    if m.features:
-        notes.append("Openings are closed over, and air does not enter the ducts")
+    notes += duct_notes + W.gas_notes(air, mach)
+    if shut:
+        notes.append("The passages are closed over for this run, as asked")
     if o["alpha"] > top:
         notes.append(f"This angle is past the estimated stall at {top:.0f}°, so the lift shown is too high")
     d = _plain(main)
-    d["hinge"] = {k: float(v * d_q(air, mach)) for k, v in main.hinge.items()}
     d["friction"] = hot.friction_table(m, b, mats or library(), max(mach, .01), air)
     d.update(model=m.name, height=o["height"], speed=mach * air.a, q=float(d_q(air, mach)), re=float(re), area=b.area, span=b.span,
              chord=b.chord, centre=b.centre.tolist(), V=b.V.astype(np.float32), F=b.F.astype(np.int32), cp=main.cp.astype(np.float32),
@@ -312,83 +448,90 @@ def nose_study(P, chord, f, pol="V", re=6e6, mach=.2, radii=None, progress=None,
 
 # ---------------------------------------------------------------- flight
 
-def fly(m, o, kind, curve=None, progress=None, stop=None, mats=None):
-    """Flight figures. kind: aerodynamics, powered, gliding or hover."""
+def fly(m, o, kind="aerodynamics", curve=None, progress=None, stop=None, mats=None):
+    """Aerodynamic forces at the chosen angle and the static stability about the centre of gravity. No mass, engine or thrust.
+
+    The centre of gravity is the one typed, or the centre of the enclosed volume at uniform density. Legacy control-surface
+    settings are ignored: the geometry stays static."""
+    if kind != "aerodynamics":
+        raise ValueError("Only the aerodynamic analysis is available. Powered, gliding and hover analysis is parked")
     s = flight.settings(m)
-    if kind != "aerodynamics" and s["mass"] <= 0:
-        raise ValueError("Type the mass first")
     cg = flight.centre_of_gravity(m, s["cg"])
-    air = W.atmosphere(o["height"], o.get("warmer", 0.0))
-    V, F = outside(m)
-    if kind == "hover":
-        j = thrust.balance(m, o["height"], 0.0, o.get("warmer", 0.0))
-        b = dressed(m, W.prepare(V, F, 600), .2, o["height"], o.get("warmer", 0.0), mats)
-        h = flight.hover(m, s["mass"], cg, b.centre, j, o["ground"])
-        low = [flight.hover(m, s["mass"], cg, b.centre, j, g) for g in np.linspace(.2, 6, 13) * b.chord]
-        t = flight.table(b, min(.2, W.QUICK_MACH), s["controls"], o["height"], progress, stop)
-        c = flight.transition(t, s["mass"], air, j) if j["rows"] else None
-        return dict(kind=kind, limit=j["limit"], share=j["share"], rows=_rows(j), weight=h["weight"], lift=h["lift"], change=h["change"], how=h["how"], ok=h["ok"],
-                    why=h["why"], shares=None if h["share"] is None else h["share"].tolist(), ground=(np.linspace(.2, 6, 13) * b.chord).tolist(),
-                    ground_lift=[x["lift"] for x in low], change_over=c and {k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in c.items()}, notes=[])
-    mach, notes = o["mach"], []
+    V0, F0, pas = ducts.outside(m)
+    V, F, smooth_note = surface(m, o, (V0, F0))
+    # PARKED: hover analysis; engine thrust is out of scope. Kept for reimplementation.
+    # if kind == "hover":
+    #     j = thrust.balance(m, o["height"], 0.0, o.get("warmer", 0.0))
+    #     b = dressed(m, W.prepare(V, F, 600), .2, o["height"], o.get("warmer", 0.0), mats)
+    #     h = flight.hover(m, s["mass"], cg, b.centre, j, o["ground"])
+    #     low = [flight.hover(m, s["mass"], cg, b.centre, j, g) for g in np.linspace(.2, 6, 13) * b.chord]
+    #     t = flight.table(b, min(.2, W.QUICK_MACH), s["controls"], o["height"], progress, stop)
+    #     c = flight.transition(t, s["mass"], air, j) if j["rows"] else None
+    #     return dict(kind=kind, limit=j["limit"], share=j["share"], rows=_rows(j), weight=h["weight"], lift=h["lift"], change=h["change"], how=h["how"], ok=h["ok"],
+    #                 why=h["why"], shares=None if h["share"] is None else h["share"].tolist(), ground=(np.linspace(.2, 6, 13) * b.chord).tolist(),
+    #                 ground_lift=[x["lift"] for x in low], change_over=c and {k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in c.items()}, notes=[])
+    mach, notes = o["mach"], [smooth_note] if smooth_note else []
     b = dressed(m, W.prepare(V, F, W.PANELS["Quick"]), min(mach, W.QUICK_MACH), o["height"], o.get("warmer", 0.0), mats)
-    t = flight.table(b, min(mach, W.QUICK_MACH), s["controls"], o["height"], progress, stop)
+    if o.get("through", True):
+        b, more = through(b, pas, W.atmosphere(o["height"], o.get("warmer", 0.0)), min(mach, W.QUICK_MACH), quick=True, rule="lossless")
+        notes += more
+    t = flight.table(b, min(mach, W.QUICK_MACH), (), o["height"], progress, stop)
     if mach > W.QUICK_MACH:
         if not curve or len(curve["alpha"]) < 3:
-            raise ValueError("Above Mach 0.7, first calculate the airflow with the detailed method and a curve against angle")
+            raise ValueError("Above Mach 0.7, first calculate the airflow with a curve against angle, with the detailed method, or the quick one from Mach 5")
         a = np.asarray(curve["alpha"], float)
         keep = {k: np.interp(a, t.alpha, getattr(t, k)) for k in ("dlift", "ddrag", "dpitch")}
         t = replace(t, mach=mach, alpha=a, lift=np.array(curve["lift"]), drag=np.array(curve["drag"]), pitch=np.array(curve["pitch"]), top=min(t.top, float(a[-1])),
                     method="Detailed", **keep)
-        if s["controls"]:
-            notes.append("The effect of the control surfaces is taken from Mach 0.7, the fastest the quick method reaches. It is weaker in supersonic flight")
     notes += t.note
     stable = flight.margin(t, cg)
-    if kind == "aerodynamics":
-        lift, drag, pitch = t.at(o["alpha"])
-        return dict(kind=kind, notes=notes, stable=stable, lift=float(lift), drag=float(drag), pitch=float(pitch))
-    if kind == "gliding":
-        g = flight.gliding(t, s["mass"], cg, air)
-        if not g["held"]:
-            notes.append("The controls cannot hold the nose at these angles, so the figures assume that something does")
-        return dict(kind=kind, notes=notes, stable=stable, **{k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in g.items()})
-    j = thrust.balance(m, o["height"], mach, o.get("warmer", 0.0))
-    p = flight.powered(t, s["mass"], cg, air, j)
-    return dict(kind=kind, notes=notes, stable=stable, limit=j["limit"], share=j["share"], rows=_rows(j), intakes=j["intakes"], level=dict(p["level"].__dict__), climb=p["climb"], turn=p["turn"],
-                ram=j["ram"], gross=j["gross"])
+    lift, drag, pitch = t.at(o["alpha"])
+    return dict(kind=kind, notes=notes, stable=stable, lift=float(lift), drag=float(drag), pitch=float(pitch), cg=cg.tolist())
+    # PARKED: gliding and powered flight; they need mass, trim by control surfaces and engine thrust. Kept for reimplementation.
+    # air = W.atmosphere(o["height"], o.get("warmer", 0.0))
+    # if kind == "gliding":
+    #     g = flight.gliding(t, s["mass"], cg, air)
+    #     if not g["held"]:
+    #         notes.append("The controls cannot hold the nose at these angles, so the figures assume that something does")
+    #     return dict(kind=kind, notes=notes, stable=stable, **{k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in g.items()})
+    # j = thrust.balance(m, o["height"], mach, o.get("warmer", 0.0))
+    # p = flight.powered(t, s["mass"], cg, air, j)
+    # return dict(kind=kind, notes=notes, stable=stable, limit=j["limit"], share=j["share"], rows=_rows(j), intakes=j["intakes"], level=dict(p["level"].__dict__), climb=p["climb"], turn=p["turn"],
+    #             ram=j["ram"], gross=j["gross"])
 
 
-def _rows(j):
-    return [{k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in r.items()} for r in j["rows"]]
+# PARKED: engine thrust and flight envelopes are out of scope (static aircraft); kept for reimplementation.
+# def _rows(j):
+#     return [{k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in r.items()} for r in j["rows"]]
 
 
 def shape_key(m):
     V, F = outside(m)
     h = hashlib.sha1(np.ascontiguousarray(V).tobytes() + np.ascontiguousarray(F).tobytes())
-    ks = [(i, {k: v for k, v in x.items() if k != "name"}) for i, x in enumerate(m.marks) if x["part"] == surfaces.PART]
-    if ks:
-        h.update(json.dumps(ks, sort_keys=True).encode() + np.isin(m.tags[:, 1], [i for i, _ in ks]).tobytes())
     return h.hexdigest()[:16]
 
 
-def jets_key(m):
-    return [[f["name"], f.get("jet"), f.get("recovery"), openings.flow_area(f), f["at"], f["n"]] for f in thrust.every(m)]
+# PARKED: engine thrust and flight envelopes are out of scope (static aircraft); kept for reimplementation.
+# def jets_key(m):
+#     return [[f["name"], f.get("jet"), f.get("recovery"), openings.flow_area(f), f["at"], f["n"]] for f in thrust.every(m)]
 
 
-def envelope_key(m):
-    """Changes when what the model can fly may have changed."""
-    return json.dumps([shape_key(m), m.air, jets_key(m), hot.key(m)], sort_keys=True, default=str)
+# PARKED: engine thrust and flight envelopes are out of scope (static aircraft); kept for reimplementation.
+# def envelope_key(m):
+#     """Changes when what the model can fly may have changed."""
+#     return json.dumps([shape_key(m), m.air, jets_key(m), hot.key(m)], sort_keys=True, default=str)
 
 
-def envelope(m, height, progress=None, stop=None, machs=ENVELOPE, mats=None):
-    """What the model can fly at several speeds up to Mach 0.7, for the test range."""
-    s = flight.settings(m)
-    if s["mass"] <= 0:
-        raise ValueError("Type the mass first")
-    cg = flight.centre_of_gravity(m, s["cg"])
-    b = W.prepare(*outside(m), W.PANELS["Quick"])
-    tables = [flight.table(dressed(m, b, x, height, 0.0, mats), x, s["controls"], height, lambda q, i=i: progress and progress((i + q) / len(machs)), stop, (-4.0, 0.0, 4.0, 8.0, 14.0, 20.0, 25.0))
-              for i, x in enumerate(machs)]
-    e = flight.envelope(tables, s["mass"], cg, lambda x: thrust.balance(m, height, x), height)
-    e["hover"] = flight.hover(m, s["mass"], cg, b.centre, thrust.balance(m, height), 100 * b.chord)["ok"]
-    return e
+# PARKED: engine thrust and flight envelopes are out of scope (static aircraft); kept for reimplementation.
+# def envelope(m, height, progress=None, stop=None, machs=ENVELOPE, mats=None):
+#     """What the model can fly at several speeds up to Mach 0.7, for the test range."""
+#     s = flight.settings(m)
+#     if s["mass"] <= 0:
+#         raise ValueError("Type the mass first")
+#     cg = flight.centre_of_gravity(m, s["cg"])
+#     b = W.prepare(*outside(m), W.PANELS["Quick"])
+#     tables = [flight.table(dressed(m, b, x, height, 0.0, mats), x, s["controls"], height, lambda q, i=i: progress and progress((i + q) / len(machs)), stop, (-4.0, 0.0, 4.0, 8.0, 14.0, 20.0, 25.0))
+#               for i, x in enumerate(machs)]
+#     e = flight.envelope(tables, s["mass"], cg, lambda x: thrust.balance(m, height, x), height)
+#     e["hover"] = flight.hover(m, s["mass"], cg, b.centre, thrust.balance(m, height), 100 * b.chord)["ok"]
+#     return e

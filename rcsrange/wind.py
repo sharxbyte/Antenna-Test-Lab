@@ -15,6 +15,8 @@ import numpy as np
 from .const import Cancelled as Stopped
 
 QUICK_MACH = .7
+HYPER = 5.0                            # from here the quick method is modified Newtonian (Lees 1955), see newtonian()
+TOP = 6.7                              # fastest wind offered
 PANELS = {"Quick": 1200, "Normal": 2400, "Fine": 5000}
 G0, R, GAMMA = 9.80665, 287.053, 1.4
 
@@ -82,6 +84,11 @@ class Body:
     rough: object = 0.0                # m, sand-grain height of the surface, one value or one per face
     wall: object = None                # K, skin temperature likewise; None = as warm as the air makes it
     air_t: float = 220.0               # K
+    lid: object = None                 # per face: True where it closes an intake or exhaust that air passes through (ducts.py)
+    blow: object = None                # per face: speed of the air out through it over the wind speed, negative into the body
+    lid_cp: object = None              # per face: pressure coefficient at a lid, from the duct
+    jet: object = None                 # per face: (3) speed of the air along an exhaust lid over the wind speed, so it leaves along its nozzle
+    duct: tuple = ()                   # (force, moment) of the air in the passages, over (dynamic pressure x area [x chord])
 
     def sharp(self):
         """(share of the span whose leading edge is sharp and swept by more than 45 degrees, its mean sweep in radians, its middle)."""
@@ -488,6 +495,9 @@ def extra_drag(body, alpha, beta, mach, re, cp):
     t = d - n * (n @ d)[:, None]
     speed = np.clip(1 - cp, 0, 3)
     gone = n @ d > STEEP
+    if body.lid is not None:                                      # a lid is an opening, with no skin
+        gone = gone & ~body.lid
+        speed = np.where(body.lid, 0, speed)
     f = (skin(re, mach, np.asarray(body.rough) / body.chord, body.wall, body.air_t) * np.where(gone, 0, speed) * a / body.area)[:, None] * t
     low = BASE if mach < 1 else max(-1 / (GAMMA / 2 * mach ** 2) * .6, BASE)
     less = np.where(gone, np.minimum(low - cp, 0), 0)
@@ -536,6 +546,7 @@ class Quick:
         self.n = np.stack([np.bincount(g, self.fn[:, k] * self.fa, m) for k in range(3)], 1)
         self.n /= np.maximum(np.linalg.norm(self.n, axis=1), 1e-300)[:, None]
         self.tails = np.c_[body.tails[:, :2], g[body.tails[:, 2:]].reshape(-1, 2)]
+        self.blow = np.zeros(m) if body.blow is None else np.bincount(g, np.asarray(body.blow) * self.fa, m) / self.a
         squeeze = np.array([1 / self.beta, 1, 1])
         V = body.V * squeeze
         X = self.c * squeeze - 1e-6 * np.sqrt(self.a)[:, None] * self.n          # just inside
@@ -600,7 +611,7 @@ class Quick:
                     part = np.bincount(self.group[f], share * self.fa[f], len(self.a)) / self.a
                     q = np.flatnonzero(part)                      # trailing edge down turns about the axis that points left
                     n[q] = turned(n[q], hinge, -deg * part[q])
-        rhs = self.S @ ((n @ U) / self.k)
+        rhs = self.S @ ((n @ U - self.blow) / self.k)          # air blown through a lid: a source there
         if not len(t):
             return lu_solve(self.lu, rhs, check_finite=False), np.zeros(0)
         step = (self.c[t[:, 2]] - self.c[t[:, 3]]) @ U
@@ -616,7 +627,7 @@ class Quick:
         b, U = self.body, wind_vector(alpha, beta)
         phi, gam = self.potential(U, controls)
         v = self.along(U, phi)
-        v2 = (v ** 2).sum(1)
+        v2 = (v ** 2).sum(1) + self.blow ** 2
         cp = isentropic(v2, self.mach)
         cp, v, note = cp[self.group], v[self.group], list(b.note)
         low = (2 / (GAMMA + 1) * (1 + (GAMMA - 1) / 2 * self.mach ** 2)) ** (GAMMA / (GAMMA - 1))
@@ -625,7 +636,8 @@ class Quick:
             if self.fa[fast].sum() > .005 * self.fa.sum():
                 note.append("Air over part of the surface passes the speed of sound. Shock waves are likely there, so use the detailed method")
         f, blunt, cp2 = extra_drag(b, alpha, beta, self.mach, re, cp)
-        pressure = -(cp * self.fa / b.area)[:, None] * self.fn
+        shut = np.zeros(len(cp), bool) if b.lid is None else np.asarray(b.lid)
+        pressure = -(np.where(shut, 0, cp) * self.fa / b.area)[:, None] * self.fn    # the force on a lid comes from the duct
         ax = wind_axes(alpha, beta)
         keep, why = self.kept(re)                                 # friction thickens the air near the skin, and some lift is lost
         pressure = pressure - ((1 - keep) * pressure @ ax[2])[:, None] * ax[2]
@@ -637,6 +649,10 @@ class Quick:
         r = self.fc - b.centre
         M = np.cross(r, pressure + f + blunt).sum(0) / b.chord
         parts = dict(lift=float(induced), friction=float(f.sum(0) @ ax[0]), blunt=float((blunt.sum(0) + tail) @ ax[0]), shock=0.0)
+        if b.duct:
+            F, M = F + b.duct[0], M + b.duct[1]
+            parts["duct"] = float(b.duct[0] @ ax[0])
+            cp2 = np.where(shut, b.lid_cp, cp2)
         extra = 0.0
         if vortex:
             extra, dF, dM = self._vortex(alpha, beta, controls, P @ ax[2], induced)
@@ -709,6 +725,56 @@ class Quick:
         dF = dl * ax[2] + (want - s * induced) * ax[0]
         arm = at - b.centre
         return float(s * vor), dF, np.cross(arm, s * vor * ax[2]) / b.chord
+
+
+def stagnation_cp(mach, g=GAMMA):
+    """Pressure coefficient behind a normal shock at the nose (Rayleigh pitot formula; NACA 1135, eq. 100)."""
+    m2 = mach ** 2
+    ratio = ((g + 1) ** 2 * m2 / (4 * g * m2 - 2 * (g - 1))) ** (g / (g - 1)) * (1 - g + 2 * g * m2) / (g + 1)
+    return (ratio - 1) / (g / 2 * m2)
+
+
+def newtonian(body, alpha, beta, mach, re):
+    """Quick airflow above Mach 5 by modified Newtonian theory (Lees 1955; Anderson, Hypersonic and High-Temperature Gas
+    Dynamics, section 3.2): Cp = Cp_max sin^2 of the angle between the wind and each face it meets, Cp_max from the
+    pitot pressure. Faces the wind does not meet have Cp = 0. Friction and blunt areas as in the quick method."""
+    if mach < 1:
+        raise ValueError("Newtonian theory is for air faster than sound")
+    c, n, a = geometry(body.V, body.F)
+    d = wind_vector(alpha, beta)
+    hit = np.clip(-(n @ d), 0, None)
+    cp = stagnation_cp(mach) * hit ** 2
+    f, blunt, cp2 = extra_drag(body, alpha, beta, mach, re, cp)
+    shut = np.zeros(len(cp), bool) if body.lid is None else np.asarray(body.lid, bool)
+    pressure = -(np.where(shut, 0, cp) * a / body.area)[:, None] * n
+    ax = wind_axes(alpha, beta)
+    F = pressure.sum(0) + f.sum(0) + blunt.sum(0)
+    M = np.cross(c - body.centre, pressure + f + blunt).sum(0) / body.chord
+    parts = dict(lift=0.0, friction=float(f.sum(0) @ ax[0]), blunt=float(blunt.sum(0) @ ax[0]), pressure=float(pressure.sum(0) @ ax[0]))
+    if body.duct:
+        F, M = F + body.duct[0], M + body.duct[1]
+        parts["duct"] = float(body.duct[0] @ ax[0])
+        cp2 = np.where(shut, body.lid_cp, cp2)
+    flow = d - n * (n @ d)[:, None]                               # the air slides along each face
+    return finish(body, alpha, beta, mach, cp2, flow, F, M, parts, 0.0, "Newtonian",
+                  ["Above Mach 5 the quick method uses modified Newtonian theory: pressure from the angle at which the air meets each "
+                   "face, none on faces it does not meet. It suits blunt shapes and steep faces best, and reads low on slender ones"])
+
+
+def gas_notes(air, mach):
+    """What changes in the air itself as it is slowed at the nose (Anderson, Hypersonic and High-Temperature Gas Dynamics,
+    chapter 9): the methods here take air as a perfect gas with a ratio of specific heats of 1.4."""
+    t0 = air.t * (1 + (GAMMA - 1) / 2 * mach ** 2)
+    out = []
+    if t0 > 800:
+        out.append(f"The air at the nose reaches about {t0:.0f} K. Above 800 K its molecules vibrate and its ratio of specific heats "
+                   "falls below the 1.4 used here, so temperatures behind shocks read high and shocks sit a little too far out")
+    if t0 > 2000:
+        out.append("Above about 2,000 K oxygen begins to split apart, taking up heat. Pressures are less affected than temperatures, "
+                   "typically by a few percent")
+    if t0 > 4000:
+        out.append("Above about 4,000 K nitrogen splits apart too, and the perfect-gas results are no longer reliable")
+    return out
 
 
 def reynolds(air: Air, mach, length):

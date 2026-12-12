@@ -80,6 +80,43 @@ def test_states():
     assert f([0, 0], [0, 0], [0, 0]) == ["Clear", "Clear"]
     assert f([0, 1, 1, 0], [0, 0, 1, 0], [0, 0, 0, 0]) == ["Clear", "In range", "In range", "Passed"]
     assert f([0, 1, 1, 0], [0, 1, 1, 0], [0, 0, 1, 0]) == ["Clear", "In range", "Detected", "Detected"]        # stays red
+    g = lambda hit: [defence.STATES[k] for k in defence.states([0, 1, 1, 1, 0], [0, 1, 1, 1, 0], [0, 1, 1, 1, 0], hit, np.arange(5.0))]
+    assert g(2.5) == ["Clear", "Detected", "Detected", "Hit", "Hit"]
+    assert g(False) == ["Clear", "Escaped", "Escaped", "Escaped", "Escaped"]
+
+
+def test_every_speed_and_reaction_time_has_a_location():
+    for s in defence.systems().values():
+        r = next(r for r in defence._rows("defence/systems.csv") if r["system"] == s.name)
+        assert s.flies is None or r["speed_location"], s.name
+        assert s.reaction is None or r["reaction_location"], s.name
+    assert defence.systems()["Mistral 3"].manual and defence.systems()["ZU-23-2 (23 mm twin)"].manual
+    assert not defence.systems()["Tor-M2"].manual
+
+
+def _line(t, x0, v, z=5e3):
+    return np.c_[x0 + v * t, np.zeros_like(t), np.full_like(t, z)]
+
+
+def test_a_shot_meets_an_oncoming_aircraft_after_the_reaction_time_and_its_flight():
+    """1000 m/s straight at a 1000 m/s missile with 20 km of reach and 5 s to react: they close at 2000 m/s."""
+    t = np.linspace(0, 100, 10001)
+    X, P = _line(t, -50e3, 1000.0), np.zeros((len(t), 3))
+    ok = np.linalg.norm(X - P, axis=1) <= 20e3
+    start = t[np.argmax(ok)]
+    launch, hit, at = defence.intercept(t, X, P, start, ok, 1000.0, 5.0)
+    assert launch == pytest.approx(start + 5, abs=.02)
+    assert np.linalg.norm(at) == pytest.approx(1000.0 * (hit - launch), rel=1e-3)
+    assert defence.intercept(t, X, P, start, ok, None, 0.0)[1] == pytest.approx(start)          # no speed published: at once
+
+
+def test_an_aircraft_detected_too_late_is_safe():
+    t = np.linspace(0, 100, 1001)
+    X, P = _line(t, 0.0, 1000.0), np.zeros((len(t), 3))                       # flying away from the weapon
+    ok = np.linalg.norm(X - P, axis=1) <= 20e3
+    assert defence.intercept(t, X, P, 2.0, ok, 1000.0) is None                 # the shot can never catch up
+    assert defence.intercept(t, X, P, 2.0, ok, 3000.0) is not None
+    assert defence.intercept(t, X, P, 15.0, ok, 3000.0) is None                # detected 15 km out: the shot needs 10 s more, it has 5 s
 
 
 def test_a_flight_past_four_radars_gives_the_four_states_on_time(tmp_path):
@@ -105,10 +142,12 @@ def test_a_flight_past_four_radars_gives_the_four_states_on_time(tmp_path):
     b, c = made[1].id, made[2].id
     assert [say(b, t) for t in (far - .3, far + .3, near - .3, near + .3)] == ["Clear", "In range", "In range", "Passed"] and A[b]["reached"] is None
     inn = 100 - np.sqrt(20 ** 2 - 10 ** 2)
-    assert [say(c, t) for t in (far - .3, inn - .3, inn + .3, 200)] == ["Clear", "In range", "Detected", "Detected"]
+    assert [say(c, t) for t in (far - .3, inn - .3, inn + .3, 200)] == ["Clear", "In range", "Detected", "Hit"]
+    S4 = defence.systems()[defence.RADAR_SYSTEM]
+    assert inn + S4.reaction <= A[c]["launch"] + .1 and A[c]["launch"] <= A[c]["hit"] < inn + S4.reaction + 20e3 / S4.speed
     assert A[c]["alert"] == pytest.approx(far, abs=.2) and A[c]["reached"] == pytest.approx(inn, abs=.2)
     assert A[d.id]["reached"] is None or A[d.id]["reached"] > inn                           # Mistral cannot climb to 10 km, or reaches later
-    assert any("No time is allowed" in w for w in res["warnings"])
+    assert any("top speed" in w for w in res["warnings"]) and any("educated guess" in w for w in res["warnings"])
     p.results["sim"] = dict(key=p.fingerprint(), data=res)
     p.save(tmp_path / "a.rcs")
     q = Project.load(tmp_path / "a.rcs")
@@ -172,3 +211,35 @@ def test_everyday_roughness_scale():
     assert hot.like(3e-7) == "Mirror polish" and hot.like(5e-4) == "Red brick" and hot.like(3e-3) in ("Pumice stone", "Concrete")
     assert all(hot.like(m) == s[0] or s[0] in ("Planed wood", "Concrete") for m, s in zip(mids, S))
     assert hot.grade(6.45 * .8e-6) == "N6" and hot.grade(6.45 * 3.2e-6) == "N8" and "rougher" in hot.grade(5e-3)      # ISO 1302: Ra 0.8 is N6, 3.2 is N8
+
+
+def _track(weapon, target, system, x0=-50e3, v=1000.0, n=2001):
+    t = np.linspace(0, 100, n)
+    X, P = _line(t, x0, v), np.zeros((n, 3))
+    ok = np.linalg.norm(X - P, axis=1) <= 20e3
+    return defence.Track(weapon, target, t, X, P, ok, float(t[np.argmax(ok)]), system)
+
+
+def test_ammunition_is_shared_and_runs_out():
+    s = replace(defence.systems()["Tor-M2"], ready=1, kill=None)
+    shots, left = defence.engage([_track(1, 10, s), _track(1, 11, s, x0=-60e3)])
+    assert [len(shots[(1, 10)]), len(shots[(1, 11)])] == [1, 0] and left[1] == 0
+    shots, _ = defence.engage([_track(1, 10, s), _track(1, 11, s, x0=-60e3)], {1: 2})          # typed: two ready
+    assert len(shots[(1, 11)]) == 1 and shots[(1, 11)][0][0] >= shots[(1, 10)][0][0] + s.between
+
+
+def test_a_kill_chance_below_one_fires_until_sure():
+    s = replace(defence.systems()["Pantsir-S1"], ready=12)
+    shots, left = defence.engage([_track(1, 10, s)])
+    ks = shots[(1, 10)]
+    assert s.kill == .9 and len(ks) == 2 and left[1] == 10                                   # 1 - 0.1^2 = 0.99
+    assert ks[1][0] == pytest.approx(ks[0][0] + s.between, abs=.06)
+    shots, _ = defence.engage([_track(1, 10, s), _track(2, 10, replace(defence.systems()["Tor-M2"], kill=None))])
+    assert sum(len(v) for v in shots.values()) <= 2                                           # no shots once it is surely down
+
+
+def test_every_system_has_a_speed_and_reaction_time_now():
+    for s in defence.systems().values():
+        assert s.flies and s.reaction is not None, s.name
+        if s.manual:
+            assert s.reaction >= 10 and "reaction" in s.estimated or s.name == "Mistral 3", s.name

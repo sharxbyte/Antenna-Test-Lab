@@ -1,5 +1,7 @@
 """The Model tab's newer tools: single edges, even meshes, cross-section, design search and material values."""
 
+from dataclasses import replace
+
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QCheckBox, QLabel, QLineEdit, QPushButton
@@ -73,6 +75,60 @@ def click(tab, P, mode):
     spin(.05)
     tab.on_click(pixel(tab.view, P).toPointF(), Qt.KeyboardModifier.NoModifier)
     spin(.1)
+
+
+def test_box_selection_stays_on_model_when_camera_moves(tab, monkeypatch):
+    tab.set_mode("Face")
+    monkeypatch.setattr(tab, "within", lambda loop: {0})
+    tab.sel.start(Qt.KeyboardModifier.NoModifier)
+    tab.view.box = dict(at=[0, 0, 20, 20], loop=[(0, 0), (1, 0), (1, 1), (0, 1)], free=None)
+    tab.sel.boxed(tab.view.outline(), True)
+    assert tab.faces == {0} and tab.view.box is not None
+    tab.view.moved.emit()
+    assert tab.faces == {0} and tab.view.box is None and tab.sel.before is None
+
+
+def test_import_symmetry_and_manipulation_have_separate_tabs(tab):
+    assert [b.text() for b in tab.tabs.buttons] == ["Manipulate", "Layers", "Import & symmetry"]
+    assert not any(b.text().startswith("Import") for b in tab.shape_panel.findChildren(QPushButton))
+    tab.tabs.set(2)
+    spin(.1)
+    assert any(b.text().startswith("Import") for b in tab.import_panel.findChildren(QPushButton))
+    assert any(c.text().startswith("Symmetrical: edit both sides together") for c in tab.import_panel.findChildren(QCheckBox))
+    tab.tabs.set(0)
+    tab.set_mode("Face")
+    tab.choose({0})
+    spin(.1)
+    assert any(b.text() == "Merge faces" for b in tab.shape_panel.findChildren(QPushButton))
+
+
+def test_control_surfaces_are_not_available_as_a_new_face_mark(tab):
+    tab.set_mode("Face")
+    tab.choose({0})
+    menu = tab.sel.menu()
+    kinds = next(a.menu() for a in menu.actions() if a.text() == "These faces are")
+    names = [a.text() for a in kinds.actions()]
+    assert "Intake" in names and "Exhaust" in names and "Control surface" not in names
+
+
+def test_dividing_seam_uses_a_freehand_line_and_can_be_cancelled(tab):
+    tab.do("Symmetry", lambda x: replace(x, mirror=None))       # a seam is refused while symmetry is on
+    tab.set_mode("Face")
+    tab.choose({0, 1})
+    spin(.1)
+    assert any(b.text() == "Draw dividing seam" for b in tab.shape_panel.findChildren(QPushButton))
+    tab.start_seam()
+    assert tab.seam_pending is not None and tab.view.left_drag() == "line" and tab.seam_pending[3] is None
+    tab.escape()
+    assert tab.seam_pending is None
+    tab.choose({0, 1})
+    spin(.1)
+    next(c for c in tab.shape_panel.findChildren(QCheckBox) if c.text() == "Round the seam").click()
+    spin(.1)
+    assert tab.seam_round and field(tab.shape_panel, "Blend width") is not None
+    tab.start_seam()
+    assert tab.seam_pending[3] == pytest.approx(.05 * tab.m.size())
+    tab.escape()
 
 
 def test_openings_are_added_edited_and_drawn_on_the_model(tab):

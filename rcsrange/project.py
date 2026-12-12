@@ -74,6 +74,7 @@ class Item:
     spin: dict = field(default_factory=lambda: dict(axis="none", rpm=0.0))      # none, yaw, pitch, roll
     system: str | None = None               # air defence that answers an alert, see defence.py
     reach: float | None = None              # its range in m, when typed
+    rounds: int | None = None               # its ready shots, when typed
     mission: str | None = None              # object: the flight its height and speed were taken from
 
     def emitter(self):
@@ -83,7 +84,11 @@ class Item:
         return self.spin["axis"] != "none" and self.spin["rpm"] != 0
 
     def moving(self):
-        return self.path["kind"] != "still" or self.spinning()
+        if self.path["kind"] == "constant":
+            return bool(self.path["speed"] or self.path["climb"] or self.spinning())
+        if self.path["kind"] == "waypoints":
+            return bool(self.path["points"] or self.spinning())
+        return self.spinning()
 
     def spin_axis(self):
         """The spin as a vector in body axes, rad/s."""
@@ -98,13 +103,21 @@ class Item:
             c = np.radians(pa["course"])
             v = np.array([np.sin(c), np.cos(c), 0]) * pa["speed"] + [0, 0, pa["climb"]]
             return p0 + t[:, None] * v
+        if pa["kind"] == "waypoints" and pa.get("track"):
+            from .route import follow
+            return follow(pa, t)
         if pa["kind"] == "waypoints" and pa["points"]:
             P = np.vstack([p0, np.asarray([q[:3] for q in pa["points"]], float)])
             d = np.linalg.norm(np.diff(P, axis=0), axis=1)
             s = np.maximum([q[3] for q in pa["points"]], 1e-6)
             T = np.r_[0, np.cumsum(d / s)]
             T = T + np.arange(len(T)) * 1e-9
-            return np.stack([np.interp(t, T, P[:, i]) for i in range(3)], 1)
+            X = np.stack([np.interp(t, T, P[:, i]) for i in range(3)], 1)
+            after = t > T[-1]
+            if after.any():
+                v = (P[-1] - P[-2]) / max(T[-1] - T[-2], 1e-9)
+                X[after] = P[-1] + (t[after] - T[-1])[:, None] * v
+            return X
         return np.broadcast_to(p0, (len(t), 3)).copy()
 
     def headings(self, t):
@@ -161,10 +174,18 @@ class Project:
         return next((m for m in self.models if m.id == i), None)
 
     def flown(self, i):
-        """A model as the radar sees it: with its control surfaces at the angles set in the Wind Tunnel tab."""
-        from . import surfaces
-        m = self.model(i)
-        return surfaces.moved(m) if m is not None and surfaces.turned(m) else m
+        """A model as the radar sees it; legacy control-surface settings do not move its geometry."""
+        return self.model(i)
+        # PARKED: moving control surfaces is out of scope (static aircraft); with surfaces.moved restored this turned them for the radar.
+        # from . import surfaces
+        # m = self.model(i)
+        # return surfaces.moved(m) if m is not None and surfaces.turned(m) else m
+
+    def refresh_routes(self):
+        """Make every route's track again, for the ground as it is now (route.py)."""
+        from .route import refresh
+        for it in self.items:
+            refresh(it, lambda x, y: float(self.site.surface(x, y)))
 
     def mats(self):
         return {**library(), **self.materials}
@@ -201,6 +222,8 @@ class Project:
         ground = float(self.site.surface(x, y))
         z = ground + dict(object=100.0, radar=15.0, sonar=0.0, receiver=15.0, defence=2.0)[kind]
         it = Item(self.new_id(), name or f"{label} {n}", kind, [float(x), float(y), z], model=model)
+        if kind == "object":
+            it.path = {**it.path, "kind": "constant"}
         if kind == "sonar":
             it.pos[2] = -min(5.0, self.site.depth / 2)
             it.freq, it.aim = DEFAULT_SONAR_HZ, "track"
@@ -284,10 +307,6 @@ class Project:
                     d["face_dir"] = put(k + "_dir", o.face_dir)
                 if (o.tags >= 0).any() and not for_hash:
                     d["tags"] = put(k + "_tags", o.tags)
-            if for_hash:                                   # a turned control surface changes the echo, its name does not
-                turn = [(i, k["angle"], k.get("opposite", False)) for i, k in enumerate(o.marks) if k["part"] == "Control surface" and k.get("angle")]
-                if turn:
-                    d["turned"], d["surfaces"] = turn, put(k + "_surfaces", np.where(np.isin(o.tags[:, 1], [i for i, *_ in turn]), o.tags[:, 1], -1))
             if not for_hash and (o.groups or o.marks):
                 d["groups"], d["marks"] = o.groups, o.marks
             d["stacks"] = []

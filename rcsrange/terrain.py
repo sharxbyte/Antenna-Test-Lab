@@ -10,9 +10,10 @@ from pathlib import Path
 
 import numpy as np
 
-from .const import user_dir
+from .const import Cancelled, user_dir
 
 M_PER_DEG = 111_320.0
+MAX_FETCH_WIDTH_M = 1_224_000.0
 COPERNICUS = ("Produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH "
               "2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved")
 
@@ -234,7 +235,7 @@ def tile_name(lat, lon, fine=True):
     return f"Copernicus_DSM_COG_{res}_{ns}{abs(lat):02d}_00_{ew}{abs(lon):03d}_00_DEM"
 
 
-def fetch_map(lat, lon, size_m, progress=None, opener=urllib.request.urlopen):
+def fetch_map(lat, lon, size_m, progress=None, opener=urllib.request.urlopen, stop=None):
     """Copernicus heights for a square centred on lat, lon. Uses the internet, only when called.
 
     Only the names of the one-degree squares are sent. Squares with no land do not exist
@@ -243,8 +244,8 @@ def fetch_map(lat, lon, size_m, progress=None, opener=urllib.request.urlopen):
     import tifffile
     if not (-85 <= lat <= 85 and -180 <= lon <= 180):
         raise ValueError("Latitude must be within 85 degrees of the equator")
-    if size_m > 300_000:
-        raise ValueError("Fetch at most 300 km at a time")
+    if size_m > MAX_FETCH_WIDTH_M:
+        raise ValueError("Fetch at most 1,224 km at a time")
     fine = size_m <= 60_000
     half = size_m / 2
     dlat, dlon = half / M_PER_DEG, half / (M_PER_DEG * math.cos(math.radians(lat)))
@@ -258,6 +259,8 @@ def fetch_map(lat, lon, size_m, progress=None, opener=urllib.request.urlopen):
     jobs, found = [(a, b) for a in lats for b in lons], 0
     bucket = "copernicus-dem-30m" if fine else "copernicus-dem-90m"
     for k, (a, b) in enumerate(jobs):
+        if stop and stop():
+            raise Cancelled
         if progress:
             progress(k / len(jobs))
         bb = (b + 180) % 360 - 180
