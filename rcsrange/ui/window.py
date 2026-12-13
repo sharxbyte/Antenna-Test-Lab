@@ -9,7 +9,7 @@ from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence, QShort
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QComboBox, QFileDialog, QHBoxLayout, QLineEdit, QMainWindow, QMenu,
                                QMessageBox, QProgressBar, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
-from .. import gpu
+from .. import gpu, native
 from ..const import data_dir, user_dir
 from ..model import save_solid
 from ..project import Project, demo, water_problems
@@ -19,7 +19,7 @@ from .range_tab import RangeTab
 from .radar_tab import RadarTestTab
 from .report_tab import ReportTab
 from .wind_tab import WindTab
-from .widgets import Job, Tabs, button, label
+from .widgets import Job, Tabs, button, documents, label
 
 DONATE = "https://paypal.me/sharxbyte"
 
@@ -32,6 +32,7 @@ class Window(QMainWindow):
         self.setWindowIcon(QIcon(str(data_dir() / "icon.ico")))
         self.settings = settings or QSettings("RCSTestRange", "RCSTestRange")
         theme.set_theme(self.settings.value("theme", "dark"))
+        native.use(str(self.settings.value("native", "true")).lower() != "false")   # compiled drawing, on unless switched off
         self.p = project or Project()
         self.path = Path(path) if path else None
         self.undo_, self.redo_, self._key, self._key_time = [], [], None, 0.0
@@ -49,7 +50,7 @@ class Window(QMainWindow):
         self.donate_b = button("♥ Donate", self.donate, "Support this program through PayPal (opens " + DONATE + " in your browser)")
         h.addWidget(self.donate_b)
         h.addStretch(1)
-        self.tabs = Tabs(["Test Range", "Model", "Wind Tunnel", "Report", "Radar Test"])
+        self.tabs = Tabs(["Test Range", "Model", "Wind Tunnel", "Test Results", "Radar Test"])
         self.tabs.changed.connect(self.show_tab)
         h.addWidget(self.tabs)
         h.addStretch(1)
@@ -169,6 +170,15 @@ class Window(QMainWindow):
         self.act(m, "Animate wind tunnel", self.wind_tab.toggle_animation, on=on, checked=self.wind_tab.opt["animate"])
         self.act(m, "Animate sensors, defences and weather", self.range_tab.toggle_animation, on=self.tabs.index() == 0,
                  checked=self.range_tab.anim)
+        m.addSeparator()
+        self.act(m, "Compiled drawing (Rust)" if native.available() else "Compiled drawing (Rust): not installed", self.toggle_native,
+                 on=native.available(), checked=native.active())
+
+    def toggle_native(self):
+        """Build animated shapes with the compiled module, or with numpy. Both draw the same; the module is faster."""
+        native.use(not native.active())
+        self.settings.setValue("native", "true" if native.active() else "false")
+        self.message("Compiled drawing " + ("on" if native.active() else "off: numpy is used"))
 
     def fill_calc(self, m):
         def flip(k):
@@ -341,7 +351,7 @@ class Window(QMainWindow):
         if not self.may_leave():
             return
         if not path:
-            path, _ = QFileDialog.getOpenFileName(self, "Open project", "", FILTER)
+            path, _ = QFileDialog.getOpenFileName(self, "Open project", documents(), FILTER)
         if path:
             try:
                 p = Project.load(path)
@@ -356,7 +366,7 @@ class Window(QMainWindow):
         return self.write(self.path) if self.path else self.save_as()
 
     def save_as(self):
-        f, _ = QFileDialog.getSaveFileName(self, "Save project", str(self.path or "Test range.rcsproj"), FILTER)
+        f, _ = QFileDialog.getSaveFileName(self, "Save project", str(self.path or documents("Test range.rcsproj")), FILTER)
         return self.write(Path(f)) if f else False
 
     def write(self, path):
@@ -378,7 +388,7 @@ class Window(QMainWindow):
     def export_model(self):
         m = self.model_tab.m
         mesh = "Meshes (*.stl *.obj *.ply *.glb)"
-        f, _ = QFileDialog.getSaveFileName(self, "Export model", m.name + (".step" if m.cad else ".stl"),
+        f, _ = QFileDialog.getSaveFileName(self, "Export model", documents(m.name + (".step" if m.cad else ".stl")),
                                            "CAD solid (*.step *.stp);;" + mesh if m.cad else mesh)
         if f:
             try:

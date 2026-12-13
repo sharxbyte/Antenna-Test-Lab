@@ -16,7 +16,7 @@ def run(online=False):
     bad = 0
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
         os.environ["RCSRANGE_USER"] = d
-        for f in (_tables, _models, _meshes, _solids, _scatter, _card, _studies, _openings, _heat_map, _wind, _hot, _defences, _maps, _report, _window) + ((_online,) if online else ()):
+        for f in (_tables, _models, _meshes, _solids, _scatter, _card, _native, _studies, _openings, _heat_map, _wind, _hot, _defences, _maps, _report, _window) + ((_online,) if online else ()):
             try:
                 print(f"ok    {f.__name__[1:]}: {f(Path(d))}", flush=True)
             except Exception:
@@ -115,6 +115,25 @@ def _card(d):
     a, b = (scatter(Body.of(m), 10e9, u, u, gpu=g).sigma for g in (False, True))
     assert np.allclose(a, b, rtol=.02), (a, b)
     return f"{gpu.name()} agrees with the processor"
+
+
+def _native(d):
+    """The compiled drawing module is in the build and agrees with numpy."""
+    import numpy as np
+
+    from . import native
+    if not native.available():
+        raise RuntimeError("rcsrange_native (Rust) is missing from this build")
+    prof = [(0, 0), (.4, .1), (.2, .6), (0, .7)]
+    a = native.lathe(prof, [1, 2, 3], [.3, .1, .9], 11)
+    native.use(False)
+    try:
+        b = native.lathe(prof, [1, 2, 3], [.3, .1, .9], 11)
+    finally:
+        native.use(True)
+    if not (np.array_equal(a[1], b[1]) and np.allclose(a[0], b[0], atol=1e-12)):
+        raise RuntimeError("the compiled and numpy shapes differ")
+    return "compiled drawing present and in agreement"
 
 
 def _studies(d):

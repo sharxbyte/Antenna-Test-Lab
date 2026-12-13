@@ -1,4 +1,4 @@
-"""The Report tab's further views: sweeps, parts, heat, infrared and measured results."""
+"""The Test Results tab's further views: sweeps, parts, heat, infrared and measured results."""
 import pytest
 from PySide6.QtWidgets import QLabel
 

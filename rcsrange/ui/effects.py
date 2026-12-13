@@ -6,6 +6,7 @@ only a picture of the weather settings: drops fall at a speed chosen to be seen,
 """
 import numpy as np
 
+from .. import native
 from .markers import lathe
 
 SHOT_DOT = 4.0                                    # screen points across the ball of a shot in flight
@@ -124,12 +125,9 @@ def clouds(weather, centre, half, t):
     x, y, h = _box(centre, half, n, 11)
     x = centre[0] - half + (x - centre[0] + half + t * half / 120) % (2 * half)
     r = min(max(top - base, half / 12), half / 5)
-    lump = lambda q: [(q * np.sin(a), q * .7 * (1 - np.cos(a))) for a in np.linspace(0, np.pi, 7)]
-    parts = []
-    for k in range(n):                                          # three lumps to a puff
-        z = base + (top - base) * .3 * h[k]
-        parts += [lathe(lump(r), [x[k], y[k], z], [0, 0, 1], 10), lathe(lump(.7 * r), [x[k] + .8 * r, y[k] + .2 * r, z], [0, 0, 1], 10),
-                  lathe(lump(.6 * r), [x[k] - .7 * r, y[k] - .3 * r, z + .1 * r], [0, 0, 1], 10)]
-    V = np.concatenate([p[0] for p in parts])
-    F = np.concatenate([p[1] + sum(len(q[0]) for q in parts[:k]) for k, p in enumerate(parts)])
-    return V, F
+    a = np.linspace(0, np.pi, 7)
+    lump = np.c_[np.sin(a), .7 * (1 - np.cos(a))]                 # one unit lump, scaled per copy
+    z = base + (top - base) * .3 * h
+    bases = np.stack([np.c_[x, y, z], np.c_[x + .8 * r, y + .2 * r, z], np.c_[x - .7 * r, y - .3 * r, z + .1 * r]], 1)
+    scales = np.tile([r, .7 * r, .6 * r], n)                       # three lumps to a puff
+    return native.lathes(lump, bases.reshape(-1, 3), scales, [0, 0, 1], 10)

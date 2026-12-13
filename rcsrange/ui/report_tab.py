@@ -1,4 +1,4 @@
-"""Report tab: how well the layers work, and why."""
+"""Test Results tab: how well the layers work, and why."""
 from __future__ import annotations
 
 import numpy as np
@@ -12,7 +12,7 @@ from ..rcs import dbsm
 from .plots import Scale
 from .studies import Studies
 from .view3d import View3D
-from .widgets import AnglePlot, Choice, Number, Panel, button, label, row
+from .widgets import AnglePlot, Choice, Number, Panel, button, documents, label, remember, row
 
 
 class Table(QTableWidget):
@@ -72,6 +72,7 @@ class ReportTab(QWidget):
         sp.addWidget(self.side)
         sp.setStretchFactor(0, 3)
         sp.setStretchFactor(1, 2)
+        remember(sp, win.settings, "report")
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
@@ -303,7 +304,7 @@ class ReportTab(QWidget):
 
     def export(self, kind):
         r = self.p.results["report"]["data"]
-        f, _ = QFileDialog.getSaveFileName(self, "Export report", f"{r['model']} report.{kind}", f"{kind.upper()} (*.{kind})")
+        f, _ = QFileDialog.getSaveFileName(self, "Export report", documents(f"{r['model']} report.{kind}"), f"{kind.upper()} (*.{kind})")
         if f:
             try:
                 (report.to_html if kind == "html" else report.to_csv)(r, f)

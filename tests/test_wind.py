@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from scipy.optimize import brentq
 
-from rcsrange import flight, flow, gpu, section, thrust, tunnel
+from rcsrange import flight, flow, section, thrust, tunnel
 from rcsrange import wind as W
 from rcsrange.const import data_dir
 from rcsrange.model import Model, new_shape
@@ -14,7 +14,6 @@ from rcsrange.simulate import Cancelled
 from tests.aircraft import delta, jet, wedge, wing
 
 SEA = W.atmosphere(0)
-card = pytest.mark.skipif(gpu.device() is None, reason="needs a graphics card")
 O = dict(mach=.3, alpha=4.0, beta=0.0, height=0.0, warmer=0.0, method="Quick", detail="Quick", curve=False)
 
 
@@ -114,7 +113,7 @@ def wedge_exact(mach, half):
     return np.degrees(b), 2 * 1.4 / 2.4 * ((mach * np.sin(b)) ** 2 - 1) / (.7 * mach ** 2)
 
 
-@pytest.mark.parametrize("on_card", [False, pytest.param(True, marks=card)])
+@pytest.mark.parametrize("on_card", [False, True])
 def test_wedge_shock_is_exact(on_card):
     """NACA 1135: shock angle 39.3 degrees and pressure coefficient 0.252 for a 10 degree wedge at Mach 2."""
     angle, cp = wedge_exact(2.0, 10)
@@ -130,7 +129,6 @@ def test_wedge_shock_is_exact(on_card):
         assert np.degrees(np.arctan2(z[k], .5)) == pytest.approx(angle, abs=1.0)
 
 
-@card
 def test_detailed_is_symmetric_and_agrees_with_quick():
     """A grid line along a sharp trailing edge once gave an unswept wing false lift at 0 degrees."""
     V, F = wing(section.naca("0012"), 3, 1)
@@ -142,7 +140,6 @@ def test_detailed_is_symmetric_and_agrees_with_quick():
     assert fine.lift == pytest.approx(quick.lift, rel=.1)
 
 
-@card
 def test_gpu_sampled_state_matches_full_state():
     body = W.prepare(*delta(), 400)
     mach = .6
@@ -156,7 +153,6 @@ def test_gpu_sampled_state_matches_full_state():
     assert solver.read_at(indices) == pytest.approx(solver.read()[:, indices])
 
 
-@card
 def test_onera_m6():
     """AGARD AR-138, test 2308, with the smallest cells count offered: mean error of the pressure coefficient."""
     R = measured("onera_m6_section.csv")
@@ -404,7 +400,6 @@ def test_each_speed_uses_its_own_rules():
         tunnel.method_for(7.0, "Detailed")
 
 
-@card
 @pytest.mark.parametrize("mach", [5.0, 6.7])
 def test_hypersonic_wedge_shock_is_exact(mach):
     """The oblique-shock relations (NACA 1135) still hold for a perfect gas at hypersonic speed."""

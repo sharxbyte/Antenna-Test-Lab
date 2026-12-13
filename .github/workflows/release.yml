@@ -1,0 +1,73 @@
+# Builds the Windows program on GitHub's servers and publishes it as a release when a tag like v0.1.4 is pushed.
+# The tag must match VERSION in build.py.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - name: Check the tag matches build.py
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          v=$(python -c "import ast,sys; t=ast.parse(open('build.py').read()); print(next(n.value.value for n in t.body if isinstance(n, ast.Assign) and n.targets[0].id == 'VERSION'))")
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME does not match build.py VERSION $v"; exit 1; }
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+
+      - name: Install requirements
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Build the Rust module, the program, self-check and the installer
+        run: python build.py
+
+      - name: Package
+        shell: bash
+        run: |
+          v=${VERSION:-$(python -c "import build; print(build.VERSION)")}
+          test -f "dist/RCSTestRange-$v-setup.exe" || { echo "Installer missing"; exit 1; }
+          (cd dist && 7z a -tzip "RCSTestRange-$v-windows.zip" RCSTestRange > /dev/null)
+          git archive --format=zip --prefix="RCSTestRange-$v-source/" -o "dist/RCSTestRange-$v-source.zip" HEAD
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            dist/*.exe
+            dist/*.zip
+
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/RCSTestRange-$VERSION-setup.exe dist/RCSTestRange-$VERSION-windows.zip \
+            dist/RCSTestRange-$VERSION-source.zip --title "$GITHUB_REF_NAME" --generate-notes

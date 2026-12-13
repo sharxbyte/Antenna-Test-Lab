@@ -1,6 +1,7 @@
 # Test and build the program
 -r requirements.txt
 Nuitka==4.4.2
+maturin==1.16.0
 pytest==9.2.0
 pytest-timeout==2.4.0
 tmm==0.2.0

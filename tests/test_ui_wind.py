@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 from PySide6.QtWidgets import QCheckBox, QFileDialog, QLabel, QPushButton
 
-from rcsrange import gpu, section
+from rcsrange import section
 from rcsrange.project import Project
 from rcsrange.ui.report_tab import Table
 from rcsrange.ui.widgets import Choice
@@ -60,7 +60,6 @@ def test_only_the_detailed_method_above_mach_07(wind):
     assert "shock waves that follow" in words(wind.top) and "million cells" in words(wind.top) and "GB" in words(wind.top)
 
 
-@pytest.mark.skipif(gpu.device() is None, reason="needs a graphics card")
 def test_detailed_run_can_be_stopped_and_shows_shocks(wind, win):  # noqa: F811
     wind.opt.update(mach=1.6, height=12000.0, curve=False)
     wind.build()

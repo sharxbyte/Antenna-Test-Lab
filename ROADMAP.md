@@ -14,6 +14,8 @@ Aircraft geometry stays static. Control surfaces, engine operation and thrust ca
 
 **Remaining 0.1.2 focus:** wind-tunnel profiling and turbulence, marked **0.1.2** below. The other 0.1.2 requests are finished and listed in [README.md](README.md).
 
+**Next version: 0.1.4.** The window rework requested on 2026-12-13 is finished and listed in [README.md](README.md); the 0.1.2 wind-tunnel items carry over.
+
 **Contents**
 
 - [1. Shape editing and import](#1-shape-editing-and-import)
@@ -162,7 +164,7 @@ Air only, with no sonar, from a stationary condition to Mach 2.3. Aircraft geome
 **0.1.2 performance and visualization**
 
 - [ ] **0.1.2:** Add turbulence to the wind-tunnel animation when the solver provides a defensible turbulence field. *Now: the solver does not provide one.*
-- [ ] **0.1.2:** Profile Quick and Fine runs, model and tile loading, viewport rendering, tile-stack preview and propagation, GPU use, and terrain responsiveness; optimize measured bottlenecks. Add a compiled backend (including Rust) where benchmarks show it is worthwhile (user approved, 2026-12-12). *In progress: large GPU airflow runs gather surface-probe state during convergence checks and periodically read the full field; focused GPU validation and benchmarking are pending.*
+- [ ] **0.1.2:** Profile Quick and Fine runs, model and tile loading, viewport rendering, tile-stack preview and propagation, GPU use, and terrain responsiveness; optimize measured bottlenecks. Add a compiled backend (including Rust) where benchmarks show it is worthwhile (user approved, 2026-12-12). *Now: `native/` (Rust, on by default, numpy fallback, View menu switch) builds turned parts, clouds, airflow dashes and terrain brush strokes. Range animation frame 46 → 2 ms (batching; Rust and numpy equal); 2,000 brush strokes on 10,000 points 130 → 2 ms. Still to profile: Quick/Fine runs, tile-stack preview, GPU use. Model import (2.2 s for 0.7 M faces) is spent in trimesh.*
 
 **Accuracy.** How our methods differ from other programs, with the tests behind each item, is in [PROGRAM_NOTES.md](docs/PROGRAM_NOTES.md#wind-tunnel-how-other-programs-differ). Largest effect first.
 
@@ -194,7 +196,7 @@ Air only, with no sonar, from a stationary condition to Mach 2.3. Aircraft geome
 
 ## 11. Measurement and release
 
-- [ ] Windows installer: try an install and uninstall on a clean PC. *Now: `python build.py` (or `build.py installer`) makes dist/RCSTestRange-<version>-setup.exe with Inno Setup from [installer.iss](installer.iss); built for 0.1.3 and published with the release, not yet installed.*
+- [ ] Windows installer: try an install and uninstall on a clean PC. *Now: GitHub builds the setup on each `v*` tag ([release.yml](.github/workflows/release.yml)); it uninstalls the previous version first and installs per-user into the same folder. 0.1.4 to be installed over a fresh machine state here; a clean second PC is still untried.*
 
 ## 12. Missing material data
 

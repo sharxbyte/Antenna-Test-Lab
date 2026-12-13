@@ -7,7 +7,7 @@ This program estimates how strongly a shape echoes radar or sonar, how layers on
 - [Test Range tab](#test-range-tab)
 - [Model tab](#model-tab)
 - [Wind Tunnel tab](#wind-tunnel-tab)
-- [Report tab](#report-tab)
+- [Test Results tab](#test-results-tab)
 - [Measured data](#measured-data)
 - [How far to trust the results](#how-far-to-trust-the-results)
 - [Saving and running without the window](#saving-and-running-without-the-window)
@@ -18,7 +18,7 @@ This program estimates how strongly a shape echoes radar or sonar, how layers on
 1. Start the program and choose **File > Open example**. A small aircraft shape flies past a radar.
 2. In the **Test Range** tab, open **Simulate** and press **Run**.
 3. Press **▶ Play**. The strip under the view shows when the radar detects the aircraft, and the list beside it gives the reason when it does not.
-4. Open the **Report** tab and press **Calculate** to see the echo from every direction.
+4. Open the **Test Results** tab and press **Calculate** to see the echo from every direction.
 
 ## Moving around
 
@@ -212,13 +212,16 @@ Left out: engine power, fuel, and air inside the ducts.
 
 ## Radar Test tab
 
-Choose a model and what to test: the whole model with its layers, its bare geometry, or one material tile standing face on to the radar at 0°.
+Choose a model and what to test: the whole model with its layers, its bare geometry, or one material tile standing face on to the radar at 0°. Each model is fitted to the 1 m test volume when it is chosen, and the panel says by what scale; **Model scale** changes it.
+
+The controls are on the left, the chamber in the middle and the results underneath. Drag the dividers to resize them: the sizes are remembered. The radar is the dish on a box against the far wall, labelled with its frequency and polarization. A key under the view explains every colour shown.
 
 - **Preview this angle** runs after each change. **Scan turntable** turns the model all the way round and plots its echo, the part from sharp edges, and the diffuse part.
 - **Map the chamber** shows, on the level through the model, how strong the radar's wave and the model's echo are across the room at this angle, in five colours over the top 40 dB. Grey points lie in the model's shadow, where only the echo is counted. The wave and the echo are added as powers, so the fringes where they meet are not drawn, and the walls absorb everything.
+- **Stealth** places the model's echo at full size on a scale of published echoes: reported stealth aircraft, the −30 dBsm limit, and typical echoes from insects to cargo aircraft. An echo at or under −30 dBsm counts as effective stealth. The line below says how much nearer a radar must come than for a 1 m² target, and compares the model with a metal ball of the same size. The chamber shows the model at its test scale, so the scale's figure is calculated separately for the model at full size.
 - **Colour the model by: Power absorbed by the layers** colours each lit face by the share of the wave its layers take in, after a preview. The note below gives the shares reflected, absorbed and passed into the model. Bounces between faces, and what passes into the model, are not followed.
 
-## Report tab
+## Test Results tab
 
 Choose the model, the radar or sonar, the directions and the height angle, then press **Calculate**.
 
@@ -239,7 +242,7 @@ A result is marked as out of date when the project changes after it was calculat
 |---|---|
 | Turn a measured sample into a material | **Model > Layers > Details > Import…** with a Touchstone file holding S11 and S21, and the sample's thickness |
 | Use a table of values | The same button, with a CSV of GHz, ε′, ε″ |
-| Compare a measured echo with the calculated one | **Report > Load measurement…** with a Touchstone file, or a CSV of angle or frequency and level in dB |
+| Compare a measured echo with the calculated one | **Test Results > Load measurement…** with a Touchstone file, or a CSV of angle or frequency and level in dB |
 
 The thickness of a sample must be right. An error there goes straight into ε and μ.
 

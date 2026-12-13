@@ -3,8 +3,10 @@
 The installer needs Inno Setup 6 (ISCC.exe); without it the step is skipped with a message. `build.py installer` makes only
 the installer, from an existing dist/RCSTestRange.
 
-Needs requirements-dev.txt and a C compiler (Visual Studio Build Tools).
+Needs requirements-dev.txt, a C compiler (Visual Studio Build Tools) and Rust (rustup, stable), for the compiled
+drawing module in native/, which is built and installed first so the program carries it.
 """
+import json
 import shutil
 import subprocess
 import sys
@@ -17,7 +19,7 @@ import quiet
 
 ROOT = Path(__file__).parent
 OUT = ROOT / "dist" / "RCSTestRange"
-VERSION = "0.1.3"
+VERSION = "0.1.4"
 LICENSE_DISTRIBUTIONS = {
     "embreex", "imagecodecs", "lxml", "manifold3d", "networkx", "numpy",
     "platformdirs", "pyopencl", "pytools", "pyside6essentials", "scipy",
@@ -61,6 +63,37 @@ def copy_third_party_licenses():
         raise RuntimeError("Missing third-party license texts for: " + ", ".join(missing))
 
 
+def native_module():
+    """Build native/ (Rust, with maturin) into a wheel and install it, so the compiled program includes it."""
+    wheels = ROOT / "build" / "wheels"
+    shutil.rmtree(wheels, ignore_errors=True)
+    subprocess.run([sys.executable, "-m", "maturin", "build", "--release", "--locked", "-m", "native/Cargo.toml", "--out", str(wheels)],
+                   cwd=ROOT, check=True)
+    wheel = next(wheels.glob("rcsrange_native-*.whl"))
+    subprocess.run([sys.executable, "-m", "pip", "install", "--force-reinstall", "--no-deps", str(wheel)], cwd=ROOT, check=True)
+
+
+def copy_rust_licenses():
+    """License texts of every Rust crate in native/Cargo.lock, into third-party-licenses/rust/<crate>-<version>."""
+    meta = json.loads(subprocess.run(["cargo", "metadata", "--format-version", "1", "--locked", "--manifest-path", "native/Cargo.toml"],
+                                     cwd=ROOT, check=True, capture_output=True, text=True).stdout)
+    missing = []
+    for pkg in meta["packages"]:
+        if pkg["name"] == "rcsrange_native":
+            continue
+        src = Path(pkg["manifest_path"]).parent
+        found = [f for f in src.iterdir() if f.is_file() and f.name.casefold().startswith(("license", "licence", "copying", "notice"))]
+        if not found:
+            missing.append(f"{pkg['name']} {pkg['version']} ({pkg.get('license')})")
+            continue
+        target = OUT / "third-party-licenses" / "rust" / f"{pkg['name']}-{pkg['version']}"
+        target.mkdir(parents=True, exist_ok=True)
+        for f in found:
+            shutil.copy2(f, target / f.name)
+    if missing:
+        raise RuntimeError("Rust crates without a license file: " + ", ".join(missing))
+
+
 def iscc():
     """Path of Inno Setup's compiler, or None."""
     found = shutil.which("ISCC")
@@ -88,10 +121,11 @@ def installer():
 
 
 def main():
+    native_module()
     cmd = [sys.executable, "-m", "nuitka", "--standalone", "--assume-yes-for-downloads", "--enable-plugin=pyside6",
            "--msvc=latest", "--windows-console-mode=attach", "--output-dir=build", "--output-filename=RCSTestRange.exe", "--windows-icon-from-ico=data/icon.ico",
            "--include-data-dir=data=data", "--include-package=rcsrange", "--include-package=embreex",
-           "--include-package=OCP", "--include-package=pyopencl", "--include-package-data=pyopencl",
+           "--include-package=OCP", "--include-module=rcsrange_native", "--include-package=pyopencl", "--include-package-data=pyopencl",
            "--include-module=vtkmodules.vtkRenderingOpenGL2", "--include-module=vtkmodules.vtkRenderingFreeType",
            "--include-module=vtkmodules.util.numpy_support", "--include-data-files=LICENSE=LICENSE",
            "--product-name=Radar Cross Section Test Program", "--file-description=Radar Cross Section Test Program",
@@ -103,6 +137,7 @@ def main():
     OUT.parent.mkdir(exist_ok=True)
     shutil.move(ROOT / "build" / "main.dist", OUT)
     copy_third_party_licenses()
+    copy_rust_licenses()
     licenses = OUT / "third-party-licenses"
     if not licenses.is_dir() or not any(path.is_file() for path in licenses.rglob("*")):
         raise RuntimeError("The compiled distribution is missing third-party license texts")

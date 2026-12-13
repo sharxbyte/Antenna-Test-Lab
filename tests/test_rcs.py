@@ -206,9 +206,6 @@ def test_grazing_rays_do_not_swamp_the_bounces():
 
 
 def test_graphics_card_agrees():
-    from rcsrange.gpu import device
-    if device() is None:
-        pytest.skip("no OpenCL graphics card")
     u = direction(np.arange(0, 360, 24.), 12)
     for kind, st in (("Three-sided corner", Stack(tile=.012, layers=[Layer("Nylon", 2e-3, pattern="ribs", depth=1e-3)])),
                      ("Faceted aircraft", Stack())):

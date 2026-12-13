@@ -121,16 +121,15 @@ def test_settings_are_saved_and_openings_stay_open(tmp_path):
 
 
 def test_the_wind_tunnel_keeps_legacy_control_surfaces_static():
-    from rcsrange import gpu, tunnel
+    from rcsrange import tunnel
     o = dict(mach=.3, alpha=2.0, beta=0.0, height=0.0, warmer=0.0, method="Quick", detail="Quick", curve=False)
     m, flat = flapped(angle=10.0), flapped()
     a, b = tunnel.run(m, o), tunnel.run(flat, o)
     assert a["lift"] == pytest.approx(b["lift"]) and "hinge" not in a and tunnel.shape_key(m) == tunnel.shape_key(flat)
     assert not any("control surface" in n.lower() for n in a["notes"])
-    if gpu.device() is not None:
-        o["method"] = "Detailed"
-        c, d = tunnel.run(m, o), tunnel.run(flat, o)
-        assert c["lift"] == pytest.approx(d["lift"]) and c["area"] == pytest.approx(d["area"])
+    o["method"] = "Detailed"
+    c, d = tunnel.run(m, o), tunnel.run(flat, o)
+    assert c["lift"] == pytest.approx(d["lift"]) and c["area"] == pytest.approx(d["area"])
 
 
 def test_deleted_faces_remain_closed_in_radar_and_airflow_geometry():

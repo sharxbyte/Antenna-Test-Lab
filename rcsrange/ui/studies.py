@@ -1,4 +1,4 @@
-"""The Report tab's further views: sweeps, parts of the model, heat and infrared, and measured results."""
+"""The Test Results tab's further views: sweeps, parts of the model, heat and infrared, and measured results."""
 from __future__ import annotations
 
 import numpy as np
@@ -10,7 +10,7 @@ from ..rcs import dbsm
 from ..report import BANDS
 from . import theme
 from .plots import POLES, RAMP, HeatMap, RingPlot, XYPlot, shade, two_sided
-from .widgets import Choice, Number, button, label, row
+from .widgets import Choice, Number, button, documents, label, row
 
 VIEWS = [("All directions, with a limit", "all"), ("Frequency and angle", "freq"), ("Separate emitter and receiver", "two"), ("Map of all directions", "map"), ("Parts of the model", "parts")]
 WHAT = {"all": "The echo in every direction, back to the sensor: round the side, round the top, and as a surface around the model.",
@@ -468,7 +468,7 @@ class Studies:
 
     def load(self, f=None):
         if not f:
-            f, _ = QFileDialog.getOpenFileName(self.tab, "Load measurement", "", "Measurements (*.csv *.s1p *.s2p)")
+            f, _ = QFileDialog.getOpenFileName(self.tab, "Load measurement", documents(), "Measurements (*.csv *.s1p *.s2p)")
         if not f:
             return
         try:

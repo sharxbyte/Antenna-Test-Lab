@@ -9,14 +9,14 @@ import numpy as np
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QFileDialog, QHeaderView, QLineEdit, QSplitter, QVBoxLayout, QWidget
 
-from .. import ducts, flight, flow, gpu, hot, openings, section, surfaces, thrust, tunnel
+from .. import ducts, flight, flow, gpu, hot, native, openings, section, surfaces, thrust, tunnel
 from .. import wind as W
 from ..rcs import dbsm
 from . import theme
 from .plots import POLES, Scale, XYPlot, two_sided
 from .report_tab import Table
 from .view3d import View3D
-from .widgets import Choice, Number, Panel, button, check, label, row
+from .widgets import Choice, Number, Panel, button, check, documents, label, remember, row
 
 # PARKED: powered, gliding and hover flight need engine thrust and control surfaces, which are out of scope (static aircraft).
 # FLIGHTS = {"aerodynamics": "Aerodynamics only", "powered": "Powered flight", "gliding": "Gliding", "hover": "Hover and vertical take-off"}
@@ -61,6 +61,7 @@ class WindTab(QWidget):
         self.panel.setMinimumWidth(310)
         self.out.setMinimumWidth(400)
         sp.setSizes([330, 620, 460])
+        remember(sp, win.settings, "wind")
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
@@ -137,13 +138,14 @@ class WindTab(QWidget):
             return
         phase = ((time.monotonic() - self._animation_started) / 3.2) % 1.0
         vertices = []
-        for i, (line, distance) in enumerate(self._flow_paths):
-            dash = distance[-1] * .06
-            travel = distance[-1] - dash
-            for j in range(2):
-                start = (phase + j * .5 + i * .61803398875) % 1.0 * travel
-                for at in (start, start + dash):
-                    vertices.append([np.interp(at, distance, line[:, k]) for k in range(3)])
+        if self._flow_paths:
+            lines, distances = zip(*self._flow_paths)
+            total = np.array([d[-1] for d in distances])
+            dash = total * .06
+            shift = np.arange(len(lines)) * .61803398875
+            start = ((phase + np.array([0, .5])[None] + shift[:, None]) % 1.0) * (total - dash)[:, None]
+            at = np.stack([start, start + dash[:, None]], -1).reshape(len(lines), 4)   # two dashes per line
+            vertices = list(native.along(list(lines), list(distances), at).reshape(-1, 3))
         if self._lift_path is not None:
             a, b = self._lift_path
             start = phase * .8
@@ -457,7 +459,7 @@ class WindTab(QWidget):
     #     for x in surfaces.problems(self.m):
     #         P.add(label(x + ".", "warn"))
     #     if surfaces.turned(self.m):
-    #         P.add(label("The radar sees the surfaces at these angles too, in the Test Range and Report tabs. The model itself stays as it is.", "muted"))
+    #         P.add(label("The radar sees the surfaces at these angles too, in the Test Range and Test Results tabs. The model itself stays as it is.", "muted"))
     #     if not ks:
     #         if not surfaces.marked(self.m):
     #             P.head("Control surfaces")
@@ -758,7 +760,7 @@ class WindTab(QWidget):
         P.add(row(button("Clear", clear), stretch=True))
 
     def export(self):
-        f, _ = QFileDialog.getSaveFileName(self, "Export", f"{self.m.name} airflow.csv", "Tables (*.csv)")
+        f, _ = QFileDialog.getSaveFileName(self, "Export", documents(f"{self.m.name} airflow.csv"), "Tables (*.csv)")
         if not f:
             return
         r, _ = self.result("wind", self.wind_key())
@@ -895,7 +897,7 @@ class WindTab(QWidget):
         P.add(label("Sections cover lift, drag, moment and stall up to Mach 0.65, without shock waves.", "muted"))
 
     def open_section(self):
-        f, _ = QFileDialog.getOpenFileName(self, "Open a wing section", "", "Sections (*.dat *.txt *.csv);;All files (*)")
+        f, _ = QFileDialog.getOpenFileName(self, "Open a wing section", documents(), "Sections (*.dat *.txt *.csv);;All files (*)")
         if f:
             try:
                 self.outline = section.read(f)

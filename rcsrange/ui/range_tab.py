@@ -22,7 +22,7 @@ from . import theme
 from .glow_panel import Glow
 from .plots import XYPlot
 from .view3d import View3D
-from .widgets import Choice, Job, Number, Panel, Strips, Tabs, button, check, label, row
+from .widgets import Choice, Job, Number, Panel, Strips, Tabs, button, check, documents, label, remember, row
 
 GRID = [1, 10, 100, 1000, 10_000, 100_000]
 RING = ["accent", "weak", "error", "detected", "error", "detected"]        # colours of defence.STATES
@@ -84,7 +84,7 @@ class RangeTab(QWidget):
         sv.addWidget(self.tabs)
         sv.addWidget(self.stack, 1)
         side.setMinimumWidth(330)
-        side.setMaximumWidth(460)
+        side.setMaximumWidth(900)
 
         self.play_b = button("▶ Play", self.toggle_play, "Play or pause (Space)")
         self.slider = QSlider(Qt.Orientation.Horizontal)
@@ -128,6 +128,7 @@ class RangeTab(QWidget):
         sp.addWidget(side)
         sp.setStretchFactor(0, 1)
         sp.setSizes([1000, 360])
+        remember(sp, win.settings, "range")
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(sp)
@@ -442,7 +443,7 @@ class RangeTab(QWidget):
         return True
 
     def import_map(self):
-        f, _ = QFileDialog.getOpenFileName(self, "Import map", "", "Maps (" + " ".join("*" + e for e in MAP_TYPES) + ")")
+        f, _ = QFileDialog.getOpenFileName(self, "Import map", documents(), "Maps (" + " ".join("*" + e for e in MAP_TYPES) + ")")
         if f:
             self.load_map(f)
 

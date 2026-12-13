@@ -4,28 +4,14 @@ Built from turned profiles and boxes, so nothing is loaded from files. They only
 
 import numpy as np
 
+from .. import native
+
 N = 12                                            # sides of a turned part
-
-
-def _frame(axis):
-    a = np.asarray(axis, float)
-    a = a / np.linalg.norm(a)
-    u = np.cross(a, [0, 0, 1.0] if abs(a[2]) < .9 else [1.0, 0, 0])
-    u /= np.linalg.norm(u)
-    return u, np.cross(a, u), a
 
 
 def lathe(prof, base, axis, n=N):
     """Turn a profile of (radius, height) about an axis from base. Start and end at radius 0 to close it."""
-    u, w, a = _frame(axis)
-    t = np.linspace(0, 2 * np.pi, n, endpoint=False)
-    ring = np.cos(t)[:, None] * u + np.sin(t)[:, None] * w
-    V = np.concatenate([np.asarray(base, float) + r * ring + h * a for r, h in prof])
-    i = np.arange(n)
-    j = (i + 1) % n
-    F = np.concatenate([np.r_[np.c_[k * n + i, k * n + j, (k + 1) * n + j], np.c_[k * n + i, (k + 1) * n + j, (k + 1) * n + i]]
-                        for k in range(len(prof) - 1)])
-    return V, F
+    return native.lathe(prof, base, axis, n)
 
 
 def tube(p0, p1, r, n=N):
@@ -70,6 +56,18 @@ def radar():
     dish = lathe([(0, -.05), (.34, .07), (.31, .09), (0, .0)], np.array([.02, 0, .78]) - .06 * d, d)
     feed = tube([.02, 0, .78], np.array([.02, 0, .78]) + .2 * d, .015, 4)
     return join(*legs, *braces, deck, tube([0, 0, .66], [0, 0, .78], .05, 8), dish, feed)
+
+
+def dish():
+    """The chamber's radar: a level dish one unit across facing +x, with its feed, on a box behind it. No stand.
+    The centre of the dish's rim is at the origin."""
+    a = np.array([1.0, 0, 0])
+    bowl = lathe([(0, -.16), (.25, -.12), (.5, 0), (.47, .01), (0, -.14)], [0, 0, 0], a, 16)
+    feed = tube([-.14, 0, 0], [.22, 0, 0], .02, 6)
+    struts = [tube([0, .45 * np.cos(t), .45 * np.sin(t)], [.22, 0, 0], .01, 4) for t in (np.pi / 2, 7 * np.pi / 6, 11 * np.pi / 6)]
+    neck = tube([-.3, 0, 0], [-.15, 0, 0], .06, 8)
+    body = box([-.48, 0, 0], [.36, .42, .34])
+    return join(bowl, feed, *struts, neck, body)
 
 
 def sam():

@@ -229,6 +229,9 @@ Code in hot.py, and wind.skin. Tests in tests/test_hot.py.
 ## Radar test chamber
 - FILES: rcsrange/chamber.py (field map and absorbed power), rcsrange/ui/radar_tab.py.
 - FIELD MAP: level plane through the model's centre, emitter on +x at 0.46 of the width. Incident density spreads as 1/d^2 from the emitter; the echo as sigma_bistatic / (4 pi r^2) (radar equation, Knott, Shaeffer and Tuley, section 2.2), with sigma from rcs.scatter every 3 degrees of azimuth and interpolated. Added as powers without phase. Points where the model blocks the line from the emitter (ray test on the turned, centred mesh) count the echo only, because the forward lobe of physical optics cancels the wave there. Walls are perfect absorbers. Points nearer than half the model's size to its centre are left blank. Tested: a 0.5 m metal plate gives 4 pi A^2/lambda^2 face on, 0.75 of that 60 degrees aside when turned 30 degrees, and the density falls as 1/r^2.
+- FITTING: every model new to the tab, including the first one it picks by itself, is scaled so its largest side is the 1 m test volume (radar_tab.fit_scale). A scale saved with the project for that model is kept. The panel says the scale and the real largest side.
+- FULL SIZE (stealth.full_size): a model shrunk by k and lit at f has the echo of the full-size model at f x k, times k^2, because for a perfect conductor the scattered field depends only on size / wavelength, and echo area grows with size squared (no source page recorded; checked by the test below). Layers are not scaled with the model, so with layers this rule does not hold. The stealth scale therefore does not convert: preview and scan also run the unscaled model at the same frequency, and the scale shows that. Tested: a 0.4 m metal ball shrunk by 2.5 at 3 GHz, divided by 2.5^2, matches the full ball at 7.5 GHz within 0.1 dB, and both read pi r^2 within 1 dB.
+- STEALTH SCALE (stealth.py, plots.StealthScale): levels from data/aircraft/echo_thresholds.csv. Reported stealth aircraft (-40 to -30 dBsm, press estimates) as a band; the default limit, -30 dBsm, as a dashed line; typical echoes for a centimetre wave radar from the Wikipedia list (insect to cargo aircraft). Effective stealth means a full-size echo at or under the default limit. Range against the echo, as a share of the range against 1 m^2, is sigma^(1/4) from the radar equation (-30 dBsm: 18%; -40 dBsm: 10%). The same-size metal ball is pi (L/2)^2, L the model's largest side.
 - ABSORBED: per lit face, power = area x cos(incidence); the emitter's field is split into TE and TM on that face (the share of E square to the plane of incidence is TE) and stack.flat_response gives R, A and T at that angle. Faces one by one, as in physical optics; no bounces between faces, no field followed through the layers. Tested: metal reflects everything; a Salisbury screen at 10 GHz absorbs everything face on.
 
 ## Wind tunnel
@@ -350,6 +353,14 @@ Planned, not yet built. See ROADMAP.md, section 6.
 - CONTINUATION: without a route, use the configured heading, altitude and velocity. At a route end, continue along its terminal spline tangent, or straight from a line.
 - STEP-BY-STEP RUN: simulate._pair currently evaluates arrays of times; future incremental execution must preserve the same results.
 - RANGE CLASSES: no single military standard exists. RUSI 2019 sorts radar-guided missile systems into short (to about 15 km), medium (to about 75 km) and long (to 400 km). Example: S-300, radar range 300 km and missile range 5 to 150 km.
+
+## Compiled drawing (Rust)
+
+`native/` is a Rust module (PyO3 0.30, rust-numpy, rayon; stable ABI for Python 3.12+) behind `rcsrange/native.py`. It builds turned parts (markers, balls), cloud puffs in one batch (`lathes`), points along airflow lines (`along`), and terrain heights under brush strokes (`strokes`, points in parallel, strokes in order at each point). It is on by default; **View > Compiled drawing (Rust)** turns it off (QSettings `native`), and when the module is not installed numpy runs instead. Both paths give the same meshes and heights (tests/test_native.py). Strokes affect line-of-sight results, so equality there is required, not optional.
+
+Measured 2026-12-13 on the demo range with rain and cloud: animation frame 46.5 ms before, 1.9 ms with Rust, 2.0 ms with numpy (the gain came from batching clouds); 2,000 strokes on 10,000 points 130 ms with numpy, 2 ms with Rust. Kept per the user even where Rust is not faster.
+
+build.py builds the wheel with maturin, installs it, includes `rcsrange_native` in the Nuitka build and copies every crate's license text (from `cargo metadata`) to `third-party-licenses/rust/`.
 
 ## Testing
 - HIDDEN RUNS: quiet.py runs a command on a separate Windows desktop. Its windows cannot appear or take the keyboard and mouse. Use it for pytest, main.py check and built programs.

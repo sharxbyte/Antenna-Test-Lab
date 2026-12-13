@@ -2,13 +2,12 @@
 import numpy as np
 import pytest
 
-from rcsrange import ducts, flow, gpu, tunnel
+from rcsrange import ducts, flow, tunnel
 from rcsrange import wind as W
 from rcsrange.model import Model, polygon_prism
 from rcsrange.stack import Stack
 from tests.aircraft import jet
 
-card = pytest.mark.skipif(gpu.device() is None, reason="needs a graphics card")
 O = dict(mach=.3, alpha=4.0, beta=0.0, height=0.0, warmer=0.0, method="Quick", detail="Quick", curve=False)
 SEA = W.atmosphere(0)
 
@@ -97,7 +96,6 @@ def test_stability_uses_the_passages_too():
     assert any("as through an empty duct" in n for n in on["notes"])
 
 
-@card
 def test_detailed_method_blows_through_the_passages():
     """On this jet the exhaust blows straight up into the passing air. A jet across a crossflow sheds vortices, so the
     lift swings by a few percent and the run may say it is unsteady; it must still be clearly lower than with the
@@ -123,7 +121,6 @@ def nacelle():
     return Model(1, "Nacelle", V, F, face_stack=fs, stacks=[Stack("Skin"), Stack("In", part="Intake"), Stack("Out", part="Exhaust")])
 
 
-@card
 def test_flow_through_nacelle_loses_its_blunt_ends():
     """The textbook wind-tunnel case. Closed, the tube has a blunt front and base: high drag, and a wake that never
     settles, reported as its mean. Open, with air through it at the wind's speed, only friction is left and the air settles."""

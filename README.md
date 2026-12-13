@@ -18,7 +18,7 @@ These were programmed using Visual Studio Code, with the assistance of Claude Co
 - Test see-through shells, such as a cardboard drone, with or without parts inside.
 - Cut windows and intake/exhaust openings into a model, with or without a grid over the intake.
 - Sculpt a layer's tile in a live preview and apply the whole stack to the model only when you choose.
-- Test a model, its bare geometry, or a single material tile on a turntable in a virtual radar chamber. Map the power of the radar and of the echo across the room, see where the model's shadow falls, and colour the model by how much of the wave its layers absorb.
+- Test a model, its bare geometry, or a single material tile on a turntable in a virtual radar chamber. Map the power of the radar and of the echo across the room, see where the model's shadow falls, and colour the model by how much of the wave its layers absorb. Each model is fitted to the 1 m test volume, and its full-size echo is placed on a scale of published echoes, from insects to cargo aircraft, that shows what counts as effective stealth.
 - Search for layers that reflect least, start from published absorber patterns, and compare measured data with the calculation.
 - Put a wing section or a whole model, aircraft, car or any other shape, in a wind tunnel from still air up to Mach 6.7. See lift, drag, pressure and shock waves, with the airflow lines animated, and the static stability about a centre of gravity taken from the model's volume or typed. A faceted mesh made for printing can be smoothed for the airflow only. Aircraft geometry stays static; the program does not calculate engine thrust.
 - Move an object through the Test Range at a set course, speed and climb, or along a route of line and spline legs with draggable handles. Each leg has its own speed and holds its height above sea level, above the start, or as a clearance over the ground. After the last waypoint it carries on along the route's last direction.
@@ -28,7 +28,7 @@ The [user guide](docs/USER_GUIDE.md) explains each part. Results are estimates f
 
 ## Run
 
-**Without Python:** download the Windows program from [Releases](https://github.com/sharxbyte/Open-RCS-and-Aerodynamics-Simlab/releases), unzip it and start `RCSTestRange.exe`.
+**Without Python:** download `RCSTestRange-<version>-setup.exe` from [Releases](https://github.com/sharxbyte/Open-RCS-and-Aerodynamics-Simlab/releases) and run it. A newer setup replaces the installed version in the same folder; projects you saved are kept. The `-windows.zip` holds the same program to unzip and run without installing.
 
 **From source**, with Python 3.12 on Windows:
 
@@ -37,6 +37,15 @@ py -3.12 -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
 .venv\Scripts\python main.py
 ```
+
+Optional, and used by default once built: the compiled drawing module in `native/` (Rust). With [Rust](https://rustup.rs) installed,
+
+```
+.venv\Scripts\python -m pip install maturin
+.venv\Scripts\python -m maturin develop --release -m native/Cargo.toml
+```
+
+Without it the same shapes are built with numpy. **View > Compiled drawing (Rust)** switches between the two.
 
 **File > Open example** loads a small made-up range. Saved projects also run without the window:
 
@@ -55,7 +64,7 @@ python main.py report project.rcsproj --out report.html
 
 `quiet.py` runs the tests on a hidden desktop, so their windows stay out of the way.
 
-The build needs the Visual Studio C++ Build Tools. It puts the program in `dist\RCSTestRange`.
+The build needs the Visual Studio C++ Build Tools and Rust. It puts the program in `dist\RCSTestRange`. Releases are built on GitHub: pushing a tag `v<version>` that matches `VERSION` in `build.py` runs [.github/workflows/release.yml](.github/workflows/release.yml), which builds, self-checks, makes the installer and zips, and publishes them.
 
 ## License
 

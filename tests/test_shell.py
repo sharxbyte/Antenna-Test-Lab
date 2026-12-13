@@ -83,13 +83,11 @@ def test_two_sheets_take_twice_the_loss():
 
 
 def test_separate_emitter_bounces_and_graphics_card():
-    from rcsrange import gpu
     m, d, e = filled(inner=block(.2, .15, .1)), direction([10, 35], [5, 8]), direction([40, 60], [5, 2])
     a = scatter(Body.of(m), F, d, e)
     b = scatter(Body.of(m), F, e, d)
     assert np.allclose(dbsm(a.sigma), dbsm(b.sigma), atol=3)    # the path works both ways
-    if gpu.device() is not None:
-        assert np.allclose(dbsm(scatter(Body.of(m), F, d, e, gpu=True).sigma), dbsm(a.sigma), atol=1.5)
+    assert np.allclose(dbsm(scatter(Body.of(m), F, d, e, gpu=True).sigma), dbsm(a.sigma), atol=1.5)
 
 
 def test_every_direction_agrees_with_single_looks():

@@ -46,7 +46,7 @@ The program reads the echo limits, the finishes, the roughness scale and the mis
 | [roughness_scale.csv](aircraft/roughness_scale.csv) | Everyday surfaces by size of their grains, fine to coarse | 11 | example, grain_low_um, grain_high_um, status |
 | [missions.csv](aircraft/missions.csv) | Height and speed of flights, by kind of mission | 25 | mission, aircraft, country, height_m, speed_m_s, height_status, speed_status |
 | [intake_echoes.csv](aircraft/intake_echoes.csv) | Published echoes of open intakes and engine faces | 13 | case, frequency_ghz, view, echo_dbsm, change_db |
-| [echo_thresholds.csv](aircraft/echo_thresholds.csv) | Public echo estimates for stealth aircraft and submarines, and the default limits | 14 | target, kind, view, level_db, unit, confidence |
+| [echo_thresholds.csv](aircraft/echo_thresholds.csv) | Public echo estimates for stealth aircraft and submarines, typical echoes of other targets, and the default limits | 21 | target, kind, view, level_db, level_high_db, unit, confidence |
 | [naca0012_ladson.csv](aircraft/wind_checks/naca0012_ladson.csv) | Measured lift and drag of a NACA 0012 section | 53 | grit, alpha_deg, cl, cd |
 | [delta65_normal_force.csv](aircraft/wind_checks/delta65_normal_force.csv) | Measured normal force of a 65 degree delta wing | 8 | mach, alpha_deg, cn |
 | [onera_m6_pressure.csv](aircraft/wind_checks/onera_m6_pressure.csv) | Measured pressures on the ONERA M6 wing | 271 | span_share, side, chord_share, cp |

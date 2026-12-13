@@ -383,3 +383,117 @@ class RingPlot(QWidget):
         s = int(np.nonzero(~on)[0][0])
         d = np.diff(np.r_[0, np.roll(on, -s).astype(int), 0])
         return [(int(a) + s, int(b) + s) for a, b in zip(np.nonzero(d == 1)[0], np.nonzero(d == -1)[0])]
+
+
+class StealthScale(QWidget):
+    """A dBsm axis with the published levels as labelled marks, and the model's echo marked on it.
+
+    Labels are stacked in rows above the axis, each in the lowest row where it does not touch the one before."""
+    LO, HI = -55.0, 25.0
+    FILL = {"stealth": "detected", "typical": "muted", "limit": "error"}
+    ROW = 15
+
+    def __init__(self):
+        super().__init__()
+        self.levels, self.now, self.span, self.note = [], None, None, ""
+        self.rows = 1
+        self.setMinimumHeight(90)
+
+    def set(self, levels, now=None, span=None, note=""):
+        """levels: stealth.levels(). now: the echo now, dBsm. span: (lowest, highest) of a scan, dBsm."""
+        self.levels, self.now, self.span, self.note = levels, now, span, note
+        self.fit_height()
+        self.update()
+
+    def x(self, v):
+        return 10 + (min(max(v, self.LO), self.HI) - self.LO) / (self.HI - self.LO) * (self.width() - 20)
+
+    def placed(self):
+        """[(level, text, x, row, left)], rows counted up from the axis. left: the text ends at the mark instead of starting there."""
+        fm = self.fontMetrics()
+        rows, out = [], []                            # rows: [[(start, end)]] taken in each row
+        for lv in self.levels:
+            name, lo, hi, kind = lv
+            text = f"{name} {lo:g}" if kind == "limit" else name
+            x, width = self.x(lo), fm.horizontalAdvance(text) + 8
+            left = x + width > self.width() - 4
+            span = (x - width, max(x, self.x(hi)) + 4) if left else (x, max(x + width, self.x(hi) + 4))
+            r = next((i for i, taken in enumerate(rows) if all(span[1] <= a or span[0] >= b for a, b in taken)), len(rows))
+            if r == len(rows):
+                rows.append([])
+            rows[r].append(span)
+            out.append((lv, text, x, r, left))
+        return out
+
+    def fit_height(self):
+        """Tall enough for the rows of labels at the present width."""
+        self.setMinimumHeight(self.ROW * (max((x[3] for x in self.placed()), default=0) + 1) + 66)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.fit_height()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        placed = self.placed()
+        rows = max((x[3] for x in placed), default=0) + 1
+        axis = 8.0 + self.ROW * rows + 8
+        for (name, lo, hi, kind), text, x, r, left in placed:
+            y = axis - 8 - self.ROW * r
+            colour = theme.q(self.FILL[kind], 200 if kind != "typical" else 150)
+            if kind == "stealth":
+                p.fillRect(QRectF(self.x(lo), axis - 8, max(self.x(hi) - self.x(lo), 3), 8), theme.q("detected", 150))
+            p.setPen(QPen(colour, 2 if kind == "limit" else 1, Qt.PenStyle.DashLine if kind == "limit" else Qt.PenStyle.SolidLine))
+            p.drawLine(QPointF(x, axis), QPointF(x, y))
+            if hi > lo:
+                p.drawLine(QPointF(x, y), QPointF(self.x(hi), y))
+            p.setPen(theme.q("muted" if kind == "typical" else "text"))
+            p.drawText(QRectF(x - 403, y - self.ROW + 2, 400, self.ROW), RIGHT | MIDDLE, text) if left else \
+                p.drawText(QRectF(x + 3, y - self.ROW + 2, 400, self.ROW), LEFT | MIDDLE, text)
+        p.setPen(QPen(theme.q("line"), 1))
+        p.drawLine(QPointF(self.x(self.LO), axis), QPointF(self.x(self.HI), axis))
+        if self.span is not None:
+            a, b = self.x(self.span[0]), self.x(self.span[1])
+            p.fillRect(QRectF(a, axis - 3, max(b - a, 2), 6), theme.q("s1", 160))
+        if self.now is not None:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(theme.q("s1"))
+            x = self.x(self.now)
+            p.drawPolygon(QPolygonF([QPointF(x, axis + 1), QPointF(x - 6, axis + 11), QPointF(x + 6, axis + 11)]))
+        p.setPen(theme.q("muted"))
+        for t in ticks(self.LO, self.HI, 8):
+            p.drawLine(QPointF(self.x(t), axis), QPointF(self.x(t), axis + 4))
+            p.drawText(QRectF(self.x(t) - 30, axis + 12, 60, 14), CENTER, f"{t:g}")
+        p.drawText(QRectF(10, axis + 26, self.width() - 20, 14), CENTER, "Echo at full size, dBsm")
+        p.drawText(QRectF(10, axis + 42, self.width() - 20, 14), LEFT, self.note)
+
+
+class ColourKey(QWidget):
+    """Rows of (colour, words) for what the 3D view shows: a colour is never the only clue."""
+
+    def __init__(self):
+        super().__init__()
+        self.rows = []
+
+    def set(self, rows):
+        """rows: [(title, [(colour key or None, text)])], one per coloured thing in the view."""
+        self.rows = rows
+        self.setFixedHeight(8 + 18 * sum(1 + (len(items) + 2) // 3 for _, items in rows) if rows else 0)
+        self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        y, w = 4.0, (self.width() - 16) / 3
+        for title, items in self.rows:
+            p.setPen(theme.q("text"))
+            p.drawText(QRectF(8, y, self.width() - 16, 16), LEFT | MIDDLE, title)
+            y += 18
+            for i, (colour, text) in enumerate(items):
+                x = 8 + w * (i % 3)
+                if colour:
+                    p.fillRect(QRectF(x, y + 3, 12, 10), theme.q(colour))
+                p.setPen(theme.q("muted"))
+                p.drawText(QRectF(x + 16, y, w - 18, 16), LEFT | MIDDLE, text)
+                if i % 3 == 2 or i == len(items) - 1:
+                    y += 18

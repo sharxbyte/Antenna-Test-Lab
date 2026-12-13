@@ -61,7 +61,6 @@ def test_plate_peaks_and_rings_agree():
     assert len(c) and (np.abs(c[..., 2]) > .9).all()
 
 
-@pytest.mark.skipif(gpu.device() is None, reason="no graphics card")
 @pytest.mark.parametrize("water", [None, (1025.0, 1500.0)])
 def test_card_agrees_with_the_processor(water):
     coat = Stack("Coat", layers=[Layer("Carbonyl iron in silicone rubber, 60% iron by mass", 2e-3)])

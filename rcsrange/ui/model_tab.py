@@ -27,7 +27,7 @@ from .choosing import SHAPES as OUTLINES, Choosing
 from .openings_panel import Openings
 from .dialogs import BoardDialog, DesignDialog, DesignResults, MaterialDialog, PresetDialog, StackPlots, TouchstoneDialog
 from .view3d import View3D
-from .widgets import Choice, Number, Panel, Tabs, TileCanvas, button, check, height_image, label, row
+from .widgets import Choice, Number, Panel, Tabs, TileCanvas, button, check, documents, height_image, label, remember, row
 
 NAMES = {"cut-off pyramids": "Pyramids, cut off", "random": "Random, repeating", "rough": "Rough surface"}
 PART_COLOURS = {"Window": ("s1", "blue"), "Intake": ("s3", "green"), "Exhaust": ("s2", "orange"), "Control surface": ("s4", "purple"), "Intake cover": ("s5", "yellow")}
@@ -123,7 +123,7 @@ class ModelTab(QWidget):
         sv.addWidget(self.tabs)
         sv.addWidget(self.stack, 1)
         side.setMinimumWidth(350)
-        side.setMaximumWidth(480)
+        side.setMaximumWidth(900)
         left = QWidget()
         l2 = QVBoxLayout(left)
         l2.setContentsMargins(0, 0, 0, 0)
@@ -135,6 +135,7 @@ class ModelTab(QWidget):
         sp.addWidget(side)
         sp.setStretchFactor(0, 1)
         sp.setSizes([980, 380])
+        remember(sp, win.settings, "model")
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(sp)
@@ -693,7 +694,7 @@ class ModelTab(QWidget):
 
     def import_file(self, path=None):
         if not path:
-            path, _ = QFileDialog.getOpenFileName(self, "Import model", "", "Models (" + " ".join("*" + e for e in IMPORT_TYPES) + ")")
+            path, _ = QFileDialog.getOpenFileName(self, "Import model", documents(), "Models (" + " ".join("*" + e for e in IMPORT_TYPES) + ")")
         if not path:
             return
         unit = "mm"
@@ -1418,7 +1419,7 @@ class ModelTab(QWidget):
             if reach and reach > 50:
                 lines.append(f"Values by temperature reach {reach:.0f} °C")
         if not m.has_heat() and not m.is_pec and m.name != AIR:
-            lines.append("Heat values: <b>missing</b>, so the Report cannot show temperature through this stack")
+            lines.append("Heat values: <b>missing</b>, so the Test Results tab cannot show temperature through this stack")
         P.add(label("<br>".join(lines), "muted"))
         for x in ([] if m.is_pec else m.props(f)[2]):
             P.add(label(x, "warn"))
@@ -1540,7 +1541,7 @@ class ModelTab(QWidget):
 
     def material_table(self, f=None):
         if not f:
-            f, _ = QFileDialog.getOpenFileName(self, "Import material", "", "Material tables (*.csv *.s2p *.ts)")
+            f, _ = QFileDialog.getOpenFileName(self, "Import material", documents(), "Material tables (*.csv *.s2p *.ts)")
         if not f:
             return
         f = Path(f)
@@ -1588,7 +1589,7 @@ class ModelTab(QWidget):
 
         def pat(v):
             if v == "image":
-                f, _ = QFileDialog.getOpenFileName(self, "Height image", "", "Images (*.png *.jpg *.bmp *.tif)")
+                f, _ = QFileDialog.getOpenFileName(self, "Height image", documents(), "Images (*.png *.jpg *.bmp *.tif)")
                 if not f:
                     self.later()
                     return

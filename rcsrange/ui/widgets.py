@@ -12,6 +12,29 @@ from ..tile import brush
 from . import theme
 
 
+def documents(name=""):
+    """Where a file dialog starts: the user's Documents folder (with a suggested file name), never the folder the
+    program runs from, so saved files are not left inside the installed program."""
+    from pathlib import Path
+
+    from PySide6.QtCore import QStandardPaths
+    base = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation) or Path.home())
+    return str(base / name) if name else str(base)
+
+
+def remember(splitter, settings, name):
+    """Give a divider the sizes it had last time, and keep them when it is dragged. Children stay at least 40 px."""
+    key = f"split/{name}"
+    saved = settings.value(key)
+    if saved:
+        sizes = [int(v) for v in (saved if isinstance(saved, (list, tuple)) else str(saved).split(","))]
+        if len(sizes) == splitter.count() and min(sizes) >= 40:
+            splitter.setSizes(sizes)
+    splitter.setChildrenCollapsible(False)
+    splitter.splitterMoved.connect(lambda *_: settings.setValue(key, ",".join(str(v) for v in splitter.sizes())))
+    return splitter
+
+
 def label(text, kind=None, wrap=True):
     w = QLabel(text)
     w.setWordWrap(wrap)

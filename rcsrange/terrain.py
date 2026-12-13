@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import native
 from .const import Cancelled, user_dir
 
 M_PER_DEG = 111_320.0
@@ -94,6 +95,9 @@ class Site:
         if self.map is not None:
             m, w = self.map.sample(x, y)
             h = h * (1 - w) + m * w
+        done = native.strokes(x, y, h, self.strokes)               # compiled, when built and switched on
+        if done is not None:
+            return done
         for op, sx, sy, r, val in self.strokes:
             d = np.hypot(x - sx, y - sy)
             near = d < r
