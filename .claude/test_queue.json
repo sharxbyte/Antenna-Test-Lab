@@ -3,17 +3,17 @@
     {
       "id": "quick-gaps",
       "cmd": ".venv\\Scripts\\python.exe quiet.py -m pytest -q tests\\test_quick_gaps.py",
-      "status": "pending"
+      "status": "hold"
     },
     {
-      "id": "wind-shared",
-      "cmd": ".venv\\Scripts\\python.exe quiet.py -m pytest -q tests\\test_wind.py tests\\test_ducts.py tests\\test_surfaces.py tests\\test_hot.py",
-      "status": "pending"
+      "id": "cg-estimate",
+      "cmd": ".venv\\Scripts\\python.exe quiet.py -m pytest -q tests\\test_cg_estimate.py",
+      "status": "hold"
     },
     {
-      "id": "import-and-ui",
-      "cmd": ".venv\\Scripts\\python.exe quiet.py -m pytest -q tests\\test_simplify.py tests\\test_ui_shape.py tests\\test_ui_wind.py tests\\test_ui_hot.py",
-      "status": "pending"
+      "id": "cg-panel",
+      "cmd": ".venv\\Scripts\\python.exe quiet.py -m pytest -q tests\\test_ui_wind.py -k stability_uses_the_estimate",
+      "status": "hold"
     }
   ]
 }

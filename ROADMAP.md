@@ -36,7 +36,7 @@ Aircraft geometry stays static. Control surfaces, engine operation and thrust ca
 **Import**
 
 - [ ] Wrap a mesh that has large missing areas. *Now: every hole gets a flat or a pointed lid, whatever its size, and the widest one is shown.*
-- [ ] Name an aircraft's front after an import. *Now: the +x side is the front until you choose another.*
+- [ ] Name an aircraft's front after an import. *Now: a level, mirror-symmetric, roughly delta-shaped model is turned nose-first on import, with a note (user, 2026-12-14; built, test queued). Other models keep +x as the front until you choose another.*
 - [ ] Colours and materials of 3MF files. *Now: only the shape and its size are read.*
 - [ ] Choose the edge-wave method from radius ÷ wavelength. Sharp-edge theory stops being valid as the radius approaches a wavelength. *Now: a warning when a curve's radius is below a wavelength.*
 
@@ -139,10 +139,14 @@ Air only, with no sonar, from a stationary condition to Mach 2.3. Aircraft geome
 - [ ] Tunnel turbulence as an input that moves the point where smooth flow ends. *Now: one fixed formula (Michel), or a rough strip.*
 - [ ] Finer cells only where the air changes fast. *Now: fine cells fill a whole box around the model.*
 - [ ] Use the normal force printed in NASA TM-4645 (Appendix D, run 84) in place of the figures read from its graph. They agree within 0.003.
-- [ ] Upright fins in the quick method. *Now: partly left out, with a note. The detailed method includes them.*
+- [ ] Upright fins and open space between parts in the quick method (user, 2026-12-14). *Now: built, test queued. When filling in would add more than 3% to the volume, the quick method panels the model's own surface and finds trailing edges at any sweep. On testplane the drag from lift is still too high and needs checking.*
+- [ ] Centre of gravity estimated from the model's parts (user, 2026-12-14). Wings and fins are hollow, skin and ribs: Raymer's mass per m² of exposed area, wing 49 and tails 27 kg/m². The fuselage takes 24 kg/m² of wetted area, centred at 0.42 to 0.45 of its length. Both from Scholz, lecture 10, Table 10.2 p. 10-8 and Fig. 10.8 p. 10-19. Parts are told apart by their thickness. *Now: built, tests queued. It replaces the uniform-density volume centre. Engines, landing gear, systems, fuel and load are left out; you can move the centre.*
 - [ ] Runs on the processor with as many cells as on the graphics card. *Now: 25 times fewer, which is too coarse for thin wings.*
 
 **Surface airflow and vortices.** *Now: pressure in colour, airflow lines, and arrows for the whole air force and lift.*
+
+- [ ] Quick method: lines of the air that start ahead of the model and run on behind it, from the panel solution (user, 2026-12-14). *Now: built, test queued. It matches the exact panel potential within 2%. The run time on testplane is not measured yet.*
+- [ ] Centre of gravity drawn with its label above the model, a line down through the centre and a faint plane across the span (user, 2026-12-14). *Now: built, test queued.*
 
 - [ ] **Lift** in colour: the upward force on each part of the surface, with a curve of lift along the span. Parts that push down are marked.
 - [ ] **Forward force and drag** in colour: which parts of the surface pull the model forward and which hold it back
