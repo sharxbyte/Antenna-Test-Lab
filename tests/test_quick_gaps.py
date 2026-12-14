@@ -66,7 +66,9 @@ def test_field_around_the_model_matches_the_panels():
     h = 1e-3
     fd = np.stack([(exact(X + h * e) - exact(X - h * e)) / (2 * h) for e in np.eye(3)], 1)
     v = f.at(X)[0] - U
-    assert np.abs(v - fd).max() < .05 * np.abs(fd).max()
+    # Off the body, W._influence gives minus the disturbance (checked against the exact flow past a sphere,
+    # test_fieldcl.test_air_round_a_sphere_matches_the_exact_flow), so the air is minus its gradient.
+    assert np.abs(v + fd).max() < .05 * np.abs(fd).max()
     assert f.at(X)[3].all()
     assert not f.at(np.array([[-.3, 0, 0]]))[3][0]                      # inside the wing
 
@@ -106,3 +108,22 @@ def test_import_leaves_other_shapes_alone(tmp_path):
     stood = np.c_[V[:, 0], V[:, 2], V[:, 1]]                            # standing on its edge, not lying level
     m, warn = M.import_model(1, _stl(tmp_path, stood, F, "s.stl"), "m")
     assert not any("nose" in w for w in warn)
+
+
+def test_many_small_parts_take_more_panels_than_asked():
+    """Struts, wheels and turrets each keep a few panels however coarse the rest: the Reclaimer and the Cessna stopped
+    with "cannot cut this model into fewer than 2666 panels (800 asked for)" (2026-12-14). More panels are taken, up to
+    what the matrices hold, in place of stopping."""
+    V, F = wing(section.naca("0012"), 3, 1)
+    box = trimesh.creation.box((.04, .04, .04))
+    parts = [(V, F)]
+    for i in range(60):                                                # 60 small boxes in a row under the wing
+        parts.append((box.vertices + [.5, -1.45 + i * .05, -.3], box.faces))
+    n, Vs, Fs = 0, [], []
+    for v, f in parts:
+        Vs.append(v)
+        Fs.append(np.asarray(f) + n)
+        n += len(v)
+    b = W.prepare(np.vstack(Vs), np.vstack(Fs), 200)                    # 400 asked for the own surface
+    assert len(b.F) > 1.5 * 400
+    assert len(b.F) <= W.OWN_MOST

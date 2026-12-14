@@ -18,7 +18,7 @@ from . import theme
 from .plots import POLES, Scale, XYPlot, two_sided
 from .report_tab import Table
 from .view3d import View3D
-from .widgets import Choice, Number, Panel, button, check, documents, label, remember, row
+from .widgets import Choice, Job, Number, Panel, button, check, documents, label, remember, row
 
 # PARKED: powered, gliding and hover flight need engine thrust and control surfaces, which are out of scope (static aircraft).
 # FLIGHTS = {"aerodynamics": "Aerodynamics only", "powered": "Powered flight", "gliding": "Gliding", "hover": "Hover and vertical take-off"}
@@ -40,6 +40,10 @@ class WindTab(QWidget):
         super().__init__()
         self.win, self.opt, self.outline, self.framed, self.kept = win, dict(self.OPT), None, None, None
         self._cost, self._echo = {}, {}
+        self._measuring = None                         # (key, Job) measuring a model away from the window
+        self._retired = set()                          # measurements no longer wanted, still running
+        self._shapes = {}                              # id(model) -> (model, shape key), found by measuring
+        self._passages = {}                            # shape key -> ducts.Passages
         self.recall = {}                               # (name, key) -> result of recent runs, so going back to earlier settings shows them at once
         self._flow_paths, self._lift_path = [], None
         self._animation_started = 0.0
@@ -176,7 +180,18 @@ class WindTab(QWidget):
         return f
 
     def shape_key(self):
-        return tunnel.shape_key(self.m)
+        """The shape's key, or None while the model is still being measured (see body)."""
+        k = self._shapes.get(id(self.m))
+        if k is not None and k[0] is self.m:
+            return k[1]
+        if self.m is not None and len(self.m.F) < tunnel.IN_PROCESS:   # quick to find for a small model
+            self._shapes[id(self.m)] = (self.m, tunnel.shape_key(self.m))
+            return self._shapes[id(self.m)][1]
+        self.body()
+        return None
+
+    def measuring(self):
+        return self.m is not None and self.shape_key() is None
 
     def key(self, *names):
         m, o = self.m, self.opt
@@ -192,6 +207,8 @@ class WindTab(QWidget):
         return self.key("flight", "alpha")
 
     def result(self, name, key):
+        if self.measuring():
+            return None, False
         r = self.p.results.get(name)
         if r and r["key"] != key and (name, key) in self.recall:
             self.p.results[name] = r = dict(key=key, data=self.recall[(name, key)])
@@ -253,7 +270,7 @@ class WindTab(QWidget):
             ws += [label("Airflow", wrap=False), Choice([(names[k], k) for k in only], real, self.put("method")),
                    label("Fineness", wrap=False), Choice(list(W.PANELS), o["detail"], self.put("detail"))]
         self.go = button("Calculate", self.run if o["what"] == "model" else self.run_section, primary=True)
-        self.go.setEnabled(o["what"] == "section" or self.m is not None)
+        self.go.setEnabled(o["what"] == "section" or (self.m is not None and not self.measuring()))
         ws.append(self.go)
         w = row(*ws, stretch=True)
         for c in w.findChildren(Choice):
@@ -310,13 +327,17 @@ class WindTab(QWidget):
         """Time and memory a detailed run will take."""
         o, card = self.opt, self.p.use_gpu()
         k = (self.shape_key(), *(o[n] for n in self.smooth_names()), round(o["mach"], 2) < 1.15, o["detail"], o["beta"] == 0, card)
-        try:
-            if k not in self._cost:
-                b = W.prepare(*tunnel.surface(self.m, o)[:2], 400)
+        if k not in self._cost:
+            b = self.body()
+            if b is None:
+                return "Measuring the model to estimate the time…"
+            if isinstance(b, str):
+                return b
+            try:
                 self._cost[k] = flow.cost(b, o["mach"], o["detail"], o["beta"], flow.CELLS[o["detail"]] / (1 if card else flow.SLOW), card)
-            c = self._cost[k]
-        except ValueError as e:
-            return str(e)
+            except ValueError as e:
+                return str(e)
+        c = self._cost[k]
         n = len(set(tunnel.CURVE) | {o["alpha"]}) if o["curve"] else 1
         s = c["seconds"] * n
         t = f"{s:.0f} seconds" if s < 90 else f"{s / 60:.0f} minutes" if s < 5400 else f"{s / 3600:.1f} hours"
@@ -348,10 +369,7 @@ class WindTab(QWidget):
 
     def volume_cg(self):
         """The centre of gravity estimated from hollow wings and fins and a fuselage (flight.estimated_cg). Kept per shape."""
-        k = ("cg", self.shape_key())
-        if k not in self._cost:
-            self._cost[k] = flight.estimated_cg(self.m)
-        return self._cost[k]
+        return self._cost.get(("cg", self.shape_key()))
 
     def stability_controls(self, P):
         """The centre of gravity and the button for the aerodynamic stability about it. No mass, engine or thrust."""
@@ -359,6 +377,9 @@ class WindTab(QWidget):
         s = flight.settings(m)
         P.head("Stability")
         b = self.body()
+        if b is None:
+            P.add(label("Measuring the model…", "muted"))
+            return
         if isinstance(b, str):
             P.add(label(b, "warn"))
             return
@@ -532,11 +553,14 @@ class WindTab(QWidget):
             P.field("Passes", Number(o["passes"], "", 1, 1, 200, 0, 5, self.put("passes")))
             P.add(label("Nodes are moved, not added, so a very coarse mesh stays coarse. Refine it in the Model tab first. "
                         "How far the surface moved is listed with the results.", "muted"))
-        try:
-            passages = ducts.outside(self.m)[2]
-        except ValueError:
-            passages = ducts.Passages([])
-        if passages.mouths:
+        passages = self._passages.get(self.shape_key()) if not self.measuring() else None
+        if passages is None and not self.measuring():
+            try:
+                passages = ducts.outside(self.m)[2]
+            except ValueError:
+                passages = ducts.Passages([])
+            self._passages[self.shape_key()] = passages
+        if passages is not None and passages.mouths:
             P.add(check("Air passes through intakes and exhausts", o["through"], self.put("through"),
                         "On: air flows in and out of the passages at the aircraft's speed, as with the engines running, so you can see "
                         "how that changes the air over the model. Off: the passages are closed over. No engine thrust is calculated"))
@@ -564,14 +588,44 @@ class WindTab(QWidget):
             P.field("Seen from the nose, within", Number(o["seen"], "° to each side", 1, 0, 180, 0, 5, self.put("seen", False)))
 
     def body(self):
-        """The model ready for the quick method, or the reason why not."""
-        k = (self.shape_key(), *(self.opt[n] for n in self.smooth_names()))
-        if self._cost.get("body", (None,))[0] != k:
-            try:
-                self._cost["body"] = (k, W.prepare(*tunnel.surface(self.m, self.opt)[:2], 400))
-            except ValueError as e:
-                self._cost["body"] = (k, str(e))
-        return self._cost["body"][1]
+        """The model ready for the quick method, the reason why not, or None while it is still being measured.
+
+        Measuring a large model takes seconds to minutes (29 s for a Cessna of 190,000 faces), so it runs away from the window
+        and the tab is built again when it is done; before, picking a second craft froze the window meanwhile (2026-12-14)."""
+        m = self.m
+        smooth = tuple(self.opt[n] for n in self.smooth_names())
+        known = self._shapes.get(id(m))
+        if known is not None and known[0] is m and self._cost.get("body", (None,))[0] == (known[1], *smooth):
+            return self._cost["body"][1]
+        k = (id(m), *smooth)
+        if self._measuring is None or self._measuring[0] != k or self._measuring[2] is not m:
+            o = dict(self.opt)
+            j = Job(lambda progress, stop: tunnel.measure_apart(m, o, stop))
+
+            def done(r):
+                if self._measuring and self._measuring[1] is j:
+                    self._measuring = None
+                self._shapes[id(m)] = (m, r["shape"])
+                self._cost["body"] = ((r["shape"], *smooth), r["body"])
+                self._cost[("cg", r["shape"])] = r["cg"]
+                self._passages[r["shape"]] = r["passages"]
+                self.build()
+
+            def failed(e):
+                if self._measuring and self._measuring[1] is j:
+                    self._measuring = None
+                self.win.message(e or "Measuring the model was stopped", "error" if e else None)
+            j.finished_ok.connect(done)
+            j.failed.connect(failed)
+            old, self._measuring = self._measuring, (k, j, m)
+            if old is not None:                        # an earlier model's measurement is no longer wanted
+                old[1].stopped = True
+                old[1].finished_ok.disconnect()
+                old[1].failed.disconnect()
+                self._retired.add(old[1])              # kept until its thread ends: Qt must not lose a running thread
+                old[1].finished.connect(lambda x=old[1]: self._retired.discard(x))
+            j.start()
+        return None
 
     # ------------------------------------------------------------ running
     def store(self, name, key, text):

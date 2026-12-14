@@ -688,6 +688,8 @@ class ModelTab(QWidget):
         self.win.begin(name)
         self.p.models.append(model)
         self.mid, self.nodes, self.faces, self.edges, self.stack_i, self.layer_i = model.id, set(), set(), set(), 0, None
+        w = self.win                                   # a new craft replaces the old one in every tab (user, 2026-12-14)
+        w.wind_tab.opt["model"] = w.report_tab.opt["model"] = w.radar_tab.model_id = model.id
         self.win.touch()
         self.tabs.set(2)
         self.refresh()

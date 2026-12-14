@@ -247,6 +247,7 @@ def grid(V, F, want):
     return P, faces[ok], np.unique(group[ok], return_inverse=True)[1], np.array(tails, np.int64).reshape(-1, 4), np.array(noses), float(base), note
 
 
+TAIL_FOLD = -.3                         # own surface: faces folding sharper than this (cosine) shed a wake when the fold points back
 FILLED = .03                           # the grid may add this share of the model's volume before its own surface is used instead
 
 
@@ -324,11 +325,15 @@ def own_surface(V, F, want):
         top /= 2
         if top < 1e-6:
             raise RuntimeError("The quick method could not simplify this model's surface without losing its shape")
-    while len(T) > limit:                                         # even the coarsest outline is too many: larger panels
-        if h > size:
-            raise RuntimeError(f"The quick method cannot cut this model into fewer than {len(T)} panels ({want} asked for)")
+    while len(T) > limit and h <= size:                           # even the coarsest outline is too many: larger panels
         h *= 1.25
         P, T = panels(top, h)
+    if len(T) > limit:                                            # many small separate parts (struts, wheels, rivets) each
+        if len(T) > OWN_MOST:                                     # keep a few panels of their own however large the panels
+                                                                  # are: take more than asked, up to what the panel
+            raise RuntimeError(f"The quick method cannot cut this model into fewer than {len(T)} panels, more than the "
+                               f"{OWN_MOST} it can solve. Simplify the model in the Model tab, or join its small parts")
+        limit = len(T)                                            # matrices can hold (the Reclaimer and Cessna, 2026-12-14)
     lo, hi = 1e-6, top
     while hi / lo > 1.15:
         mid = np.sqrt(lo * hi)
@@ -343,7 +348,7 @@ def own_surface(V, F, want):
     ok = a > 1e-12 * size * size
     T, n = T[ok], n[ok]
     E = edges_of(P, T)
-    fold = (n[E[:, 2]] * n[E[:, 3]]).sum(1) < -.3                 # faces that meet at a wedge sharper than about 70 degrees
+    fold = (n[E[:, 2]] * n[E[:, 3]]).sum(1) < TAIL_FOLD           # faces that meet at a wedge sharper than about 70 degrees
     s = n[E[:, 2]] + n[E[:, 3]]
     s /= np.maximum(np.linalg.norm(s, axis=1), 1e-12)[:, None]
     back = np.array([-1.0, 0, 0])
@@ -413,6 +418,48 @@ def reference(V, F):
     return float(s), float(b), float(mac), np.array([x, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2])
 
 
+SHORTEST_TAIL = .02                   # a run of trailing edge must span at least this share of the model's span to shed a wake
+
+
+LEAST_EFFICIENCY = .3                   # span efficiency below which the wake's drag due to lift is not believed
+WAKE_TRUSTED = .5                     # the wake's drag is used while skin and wake lift agree within this share
+
+
+def oswald(aspect, sweep=0.0):
+    """Oswald's span efficiency from the aspect ratio and the leading-edge sweep (radians): Raymer, Aircraft Design: A
+    Conceptual Approach, the estimates for straight and swept wings (eq. 12.48 and 12.49 in the 5th ed.; page to be
+    checked against the book). Straight below 30 degrees of sweep, swept above, as Raymer gives them."""
+    a = max(float(aspect), .5)
+    e = 1.78 * (1 - .045 * a ** .68) - .64 if sweep < np.radians(30) else 4.61 * (1 - .045 * a ** .68) * np.cos(sweep) ** .15 - 3.1
+    return float(np.clip(e, .3, 1.0))
+
+
+def real_tails(P, tails, span):
+    """Trailing edges that shed a wake: connected runs whose extent across the stream (in y and z) is at least
+    SHORTEST_TAIL of the span. On a detailed model the sharp backward wedges also include tiny fragments (steps, fairing
+    ends, antennas). Nothing spans them, so the solution gives them huge circulation, and their own end vortices then
+    dominate the drag due to lift: on the Cessna 172 two strips 1.6 mm long gave a drag coefficient near 12,000
+    (2026-12-14). Wakes shed only from real trailing edges, as in panel codes generally."""
+    tails = np.asarray(tails, np.int64).reshape(-1, 4)
+    if not len(tails):
+        return tails
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    nodes, ends = np.unique(tails[:, :2], return_inverse=True)
+    ends = ends.reshape(-1, 2)
+    k = len(tails)
+    link = coo_matrix((np.ones(2 * k), (np.r_[np.arange(k), np.arange(k)], ends.ravel(order="F") + k)),
+                         shape=(k + len(nodes), k + len(nodes)))
+    _, lab = connected_components(link, directed=False)
+    lab = lab[:k]
+    keep = np.zeros(k, bool)
+    for j in np.unique(lab):
+        run = lab == j
+        X = P[tails[run, :2].ravel()][:, 1:]
+        keep[run] = float(np.ptp(X, axis=0).max()) >= SHORTEST_TAIL * span
+    return tails[keep]
+
+
 def prepare(V, F, want=2400, centre=None):
     """The model made ready for the wind."""
     V, F = np.asarray(V, float), np.asarray(F, np.int64)
@@ -433,6 +480,7 @@ def prepare(V, F, want=2400, centre=None):
         # the model's own faces line up less well than the grid's strips, so twice the panels for the same accuracy
         # (two wings 0.6 chord apart: 1,700 panels gave 0.27, 3,500 gave 0.42, 7,100 gave 0.44); capped for memory
         Q, T, group, tails, front, base, note = own_surface(V, F, min(2 * want, OWN_MOST))
+    tails = real_tails(Q, tails, b)
     c, n, a = geometry(Q, T)
     # leading edges: sharp where the faces of the model itself meet at less than 60 degrees there
     E = edges_of(V, F)
@@ -832,13 +880,28 @@ class Quick:
         g = self.mix @ gam                                        # the lift the wake carries, by Kutta-Joukowski
         wl = 2 * (g * (self.far[:, 1, 1] - self.far[:, 0, 1])).sum() / b.area if len(g) else 0.0
         lift = P @ ax[2]
-        if abs(wl) > 1e-3 and lift * wl > 0:
-            share = lift / (keep * wl)                           # both before friction takes its share
+        share = lift / (keep * wl) if abs(wl) > 1e-3 and lift * wl > 0 else np.inf     # both before friction takes its share
+        long = b.span ** 2 / b.area
+        fair = (lift * keep) ** 2 / (np.pi * long)                # the drag due to lift of a perfect (elliptic) wing
+        if abs(share - 1) <= WAKE_TRUSTED and abs(lift) > .05 and induced * share ** 2 > fair / LEAST_EFFICIENCY:
+            # a span efficiency under 0.3 belongs to no real wing: wake strips at struts and fairings close together
+            # took huge opposite strengths (the Cessna 172 turned the right way round: drag 1,640 at 4 degrees, 2026-12-14)
+            induced = fair / oswald(long, b.sharp()[1])
+            note.append(f"The wake gave a drag due to lift {induced * share ** 2 / fair:.0f} times that of a perfect wing, which no "
+                        "real wing has (parts close together, such as struts and fairings, confuse the wake). The drag due to lift "
+                        f"is estimated from the lift, the aspect ratio ({long:.2g}) and Oswald's efficiency (Raymer's estimate) instead")
+        elif abs(share - 1) <= WAKE_TRUSTED:
             induced *= share ** 2                                 # drag due to lift goes with the lift reported, from the skin
             if abs(share - 1) > .1:
                 note.append(f"The lift from the pressure on the skin is {100 * share:.0f}% of the lift the wake carries, so the "
                             "model's shape near a wing root is not well caught by the quick method. The drag due to lift follows "
                             "the lift from the skin")
+        else:                                                     # the wake misses much of the lift: drag due to lift by formula
+            induced = (lift * keep) ** 2 / (np.pi * long * oswald(long, b.sharp()[1]))
+            note.append(("The wake carries " + (f"only {100 / share:.0f}% of" if np.isfinite(share) and share > 0 else "none of")
+                         + " the lift found on the skin, so the trailing edges were not all found (a blunt trailing edge, as on "
+                         "models made for printing, is not yet followed). The drag due to lift is estimated from the lift, the "
+                         f"aspect ratio ({long:.2g}) and Oswald's efficiency (Raymer's estimate) instead"))
         note.append(why)
         tail = -BASE * b.base / b.area * ax[0]                    # the flat end of a blunt tail, closed over by the grid
         F = P + (induced - P @ ax[0]) * ax[0] + f.sum(0) + blunt.sum(0) + tail          # drag from the wake is steadier than from pressure
@@ -970,7 +1033,8 @@ class QuickField:
             grad, inside = self._sums(X)
         else:
             grad, inside = self._numpy(X, block)
-        if len(self.gam):
+        grad = -grad                                              # the sums give minus the panels' disturbance: checked against
+        if len(self.gam):                                         # the exact flow past a sphere (tests/test_fieldcl.py)
             grad += self._rings(X)
         v = self.U + grad * self.sq
         return v, isentropic((v ** 2).sum(1), self.mach), np.ones(len(X)), np.abs(inside) < .5
@@ -997,7 +1061,7 @@ class QuickField:
         return WAKE_SIGN * (self.gam[None, :, None] * k[..., None] * cr).sum(1) / (4 * np.pi)
 
 
-WAKE_SIGN = 1.0
+WAKE_SIGN = -1.0
 QUAD = 3                              # points per face in QuickField: 3 (three-point rule) or 1 (middle)
 
 

@@ -20,7 +20,19 @@ def wind(win):  # noqa: F811
     t.opt.update(mach=.3, detail="Quick")
     t.build()
     spin(.1)
+    measured(t)
     return t
+
+
+def measured(t, limit=60):
+    """Wait for the tab's measurement of the model, which runs away from the window."""
+    import time
+    spin(.2)                                                     # the tab is built on the next pass of the event loop
+    end = time.time() + limit
+    while t._measuring is not None and time.time() < end:
+        spin(.05)
+    assert t._measuring is None
+    spin(.05)
 
 
 def words(w):
@@ -177,6 +189,7 @@ def test_smoothing_is_a_wind_tunnel_setting_with_its_own_results(wind):
     assert "Keep edges sharper than" not in words(wind.panel)
     next(c for c in wind.panel.findChildren(QCheckBox) if c.text() == "Smooth facets for the airflow").click()
     spin(.1)
+    measured(wind)                                               # smoothing changes the surface, which is measured again
     assert wind.opt["smooth"] and "Keep edges sharper than" in words(wind.panel) and wind.wind_key() != key
     smoothed = wind.wind_key()
     wind.put("crease")(45.0)
@@ -277,3 +290,22 @@ def test_colour_by_lift_or_drag_and_lift_along_the_span(wind, win):  # noqa: F81
     wind.put("colour", False)("pressure")
     spin(.1)
     assert "pressure" in wind.scale.texts[-1]
+
+
+def test_a_new_craft_is_measured_away_from_the_window_and_shown_everywhere(wind, win, monkeypatch):  # noqa: F811
+    """Picking a second craft froze the window for 29 s (a Cessna of 190,000 faces) while its panels were made on the
+    window's thread; a new craft must also replace the old one in every tab (user, 2026-12-14)."""
+    import threading
+    from rcsrange import wind as W
+    from tests.aircraft import jet as make
+    threads, real = [], W.prepare
+    monkeypatch.setattr(W, "prepare", lambda *a, **k: (threads.append(threading.current_thread()), real(*a, **k))[1])
+    win.show_tab(1)
+    from dataclasses import replace
+    second = replace(make(hover=True), id=max(m.id for m in win.p.models) + 1, name="Second")   # another shape
+    win.model_tab.add_model(second, "Import Second")
+    assert win.wind_tab.opt["model"] == win.report_tab.opt["model"] == win.radar_tab.model_id == second.id
+    win.show_tab(2)
+    measured(wind)                                               # (a model this small is measured before a label can be read)
+    assert threads and all(t is not threading.main_thread() for t in threads)
+    assert "Stability" in words(wind.panel) and "Measuring" not in words(wind.panel)

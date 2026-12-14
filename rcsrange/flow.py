@@ -468,6 +468,27 @@ class Card:
         return self._sample_values
 
 
+UNSETTLED = "The airflow did not settle. Try more cells, or a smaller angle"
+MOST_FORCE = 100.0                        # no body reaches a lift or drag coefficient near this; past it the run has blown up
+
+
+def sane(U, mach):
+    """Whether the air in the cells is still physical: finite, density and pressure positive and within a thousand times
+    the free stream's, and no speed beyond ten times the free stream's or five times the speed of sound (units: free-stream
+    density and speed of sound). A run can blow up to huge but finite numbers (the user's Reclaimer, 2026-12-14: a lift
+    coefficient near 1e21 was shown as a result), which the finite test alone lets through."""
+    U = np.asarray(U, np.float64).reshape(5, -1)
+    if not np.isfinite(U).all():
+        return False
+    rho = U[0]
+    if (rho <= 1e-3).any() or (rho >= 1e3).any():
+        return False
+    v = U[1:4] / rho
+    s2 = (v ** 2).sum(0)
+    p = (G - 1) * (U[4] - .5 * rho * s2)
+    return bool((p > 1e-3 / G).all() and (p < 1e3 / G).all() and (s2 < max(10 * mach, 5.0) ** 2).all())
+
+
 def primitive(U):
     """Density, velocity and pressure from what the cells hold."""
     v = U[1:4] / U[0]
@@ -701,13 +722,15 @@ def solve(body, alpha, mach, beta=0.0, detail="Normal", re=1e7, progress=None, s
                 state, sample = tool.read_at(indices), sample_probe
             if not card or N > 1e6:
                 _speed[0 if card else 1] = .7 * _speed[0 if card else 1] + .3 * N * each * 3 / t
-            if not np.isfinite(state).all():
-                raise ValueError("The airflow did not settle. Try more cells, or a smaller angle")
+            if not sane(state, mach):
+                raise ValueError(UNSETTLED)
             cp, flow = _surface(state, sample, on, len(c), mach)
             if k == len(levels) - 1:
                 recent = (recent + [(cp, flow)])[-KEEP:]
             P = -(cp * counted / body.area) @ n
             history.append(ax @ P)
+            if not np.isfinite(history[-1]).all() or np.abs(history[-1]).max() > MOST_FORCE:
+                raise ValueError(UNSETTLED)
             checks += 1
             if progress:
                 progress(min((work[:k].sum() + want * (i + each)) / work.sum(), 1),
@@ -717,8 +740,8 @@ def solve(body, alpha, mach, beta=0.0, detail="Normal", re=1e7, progress=None, s
                 break
         if card and N > 1e6 and not full:
             U = tool.read()
-            if not np.isfinite(U).all():
-                raise ValueError("The airflow did not settle. Try more cells, or a smaller angle")
+            if not sane(U, mach):
+                raise ValueError(UNSETTLED)
         old = (box, U)
     note = list(x for x in body.note if "trailing" not in x)
     if np.ptp(last, axis=0).max() > .01 * max(abs(history[-1][2]), .1):

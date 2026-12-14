@@ -423,3 +423,30 @@ def test_newtonian_pressure_and_hot_air():
     assert m["method"] == "Newtonian" and m["drag"] > 0 and any("Newtonian" in x for x in m["notes"])
     assert W.gas_notes(W.atmosphere(0), .9) == []
     assert len(W.gas_notes(W.atmosphere(15000), 6.7)) == 2 and len(W.gas_notes(W.atmosphere(0), 6.7)) == 2
+
+
+def test_a_blown_up_detailed_run_is_caught_even_when_its_numbers_stay_finite():
+    """The Reclaimer's and the Enyaq's detailed runs blew up to lift coefficients near 1e21-1e25, all finite, and were
+    shown as results (2026-12-14). The check now looks at density, pressure and speed, not only at finiteness."""
+    from rcsrange import flow
+    mach = .3
+    free = np.array([1.0, mach, 0, 0, 1 / flow.G / (flow.G - 1) + .5 * mach ** 2])
+    U = np.repeat(free[:, None], 1000, 1)
+    assert flow.sane(U, mach)
+    for bad in ((0, 1e25), (0, -.5), (1, 1e6), (4, -1.0), (2, np.nan)):
+        V = U.copy()
+        V[bad[0], 17] = bad[1]
+        assert not flow.sane(V, mach), bad
+
+
+def test_a_large_model_is_measured_in_a_helper_process(monkeypatch):
+    """Measuring a large model in a thread still held up the window for 88 s at a time (Python runs one thread at a time),
+    so models over IN_PROCESS faces are measured in a helper process (2026-12-14)."""
+    from tests.aircraft import jet
+    m, o = jet(), dict(tunnel.SMOOTH)
+    here = tunnel.measure(m, o)
+    monkeypatch.setattr(tunnel, "IN_PROCESS", 0)
+    apart = tunnel.measure_apart(m, o)
+    assert apart["shape"] == here["shape"] == tunnel.shape_key(m)
+    assert np.allclose(apart["body"].V, here["body"].V) and np.allclose(apart["cg"], here["cg"])
+    assert len(apart["passages"].mouths) == len(here["passages"].mouths)

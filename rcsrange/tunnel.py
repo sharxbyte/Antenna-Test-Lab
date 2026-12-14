@@ -299,6 +299,11 @@ def run(m, o, progress=None, stop=None, gpu=True, mats=None):
                     extra_notes.append(fine_note)
                 flow.save_npz(volume, b, r, f)
         rows = sorted(rows, key=lambda r: r.alpha) if o["curve"] else []
+    for r in [main] + rows:                                       # never show a result that has blown up (user's Reclaimer, 2026-12-14)
+        worst = max(abs(float(r.lift)), abs(float(r.drag)))
+        if not np.isfinite(worst) or worst > flow.MOST_FORCE:
+            raise ValueError(f"The {method.lower()} method failed on this shape at {r.alpha:g}° (a force coefficient of {worst:.3g}, "
+                             "which no real body reaches), so no result is shown. Check the surface in the Model tab, or try the other method")
     tick(1.0)
     top, how = flight.stall_angle(b, mach, o["height"])
     notes = list(dict.fromkeys(([why] if why else []) + ([smooth_note] if smooth_note else []) + main.note + [n for r in rows for n in r.note]))
@@ -551,6 +556,64 @@ def fly(m, o, kind="aerodynamics", curve=None, progress=None, stop=None, mats=No
 # PARKED: engine thrust and flight envelopes are out of scope (static aircraft); kept for reimplementation.
 # def _rows(j):
 #     return [{k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in r.items()} for r in j["rows"]]
+
+
+def measure(m, o):
+    """What the Wind Tunnel tab needs to know of a model before a run, made in one go so it can run in a helper process:
+    a large model takes minutes (the Reclaimer, 982,002 faces: 11 s for its passages, 4 minutes for its panels), and a
+    thread would still hold up the window, since Python runs one thread at a time (88 s at once, 2026-12-14).
+    Returns dict(shape: shape_key, body: wind.Body or the reason there is none, cg: estimated centre of gravity or None,
+    passages: ducts.Passages)."""
+    try:
+        passages = ducts.outside(m)[2]
+    except ValueError:
+        passages = ducts.Passages([])
+    try:
+        body = W.prepare(*surface(m, o)[:2], 400)
+    except ValueError as e:
+        body = str(e)
+    return dict(shape=shape_key(m), body=body, cg=flight.estimated_cg(m), passages=passages)
+
+
+IN_PROCESS = 50_000          # faces: smaller models are measured in a thread, as a helper process takes 2-3 s to start
+
+
+def _measure_child(q, m, o):
+    import traceback
+    try:
+        q.put(("ok", measure(m, o)))
+    except BaseException:                                         # noqa: BLE001  sent back whole and raised in the parent
+        q.put(("error", traceback.format_exc()))
+
+
+def measure_apart(m, o, stop=lambda: False):
+    """measure(m, o), in a helper process for a large model so the window is never held up; stop() ends it early."""
+    if len(m.F) < IN_PROCESS:
+        return measure(m, o)
+    import multiprocessing as mp
+    import queue
+    from .simulate import Cancelled
+    ctx = mp.get_context("spawn")
+    q = ctx.Queue()
+    p = ctx.Process(target=_measure_child, args=(q, m, o), daemon=True)
+    p.start()
+    try:
+        while True:
+            try:
+                kind, got = q.get(timeout=.2)
+                break
+            except queue.Empty:
+                if stop():
+                    raise Cancelled from None
+                if not p.is_alive():
+                    raise RuntimeError(f"Measuring the model stopped (exit code {p.exitcode})") from None
+    finally:
+        if p.is_alive() and stop():
+            p.terminate()
+        p.join(10)
+    if kind == "error":
+        raise RuntimeError("Measuring the model failed:\n" + got)
+    return got
 
 
 def shape_key(m):

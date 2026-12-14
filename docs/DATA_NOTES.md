@@ -24,7 +24,7 @@ What the saved tables contain, how far each was checked, and known problems. All
 - data/materials/itu_p2040_4_fits.csv: all 38 rows of ITU-R P.2040-4 Table 3 (printed pp. 25-26). eps' = a f^b; sigma = c f^d in S/m; f in GHz.
 - data/materials/wood_panel_emissivity.csv: 11 panels from the USDA Wood Handbook, Table 18-2.
 - data/materials/coverage.csv: every material, with data status and water rating.
-- data/sensors/presets.csv: 20 radar and sonar types. limit_range_m is the published range x 1.1, rounded down. target_m2 is the target size the range was published for; empty means none was given, and 1 m^2 is assumed.
+- data/sensors/presets.csv: 20 radar and sonar types. limit_range_m is the published range x 1.1, rounded down. target_m2 is the target size the range was published for; empty means none was given, and 1 m^2 is assumed. polarization: as published (linear vertical, linear horizontal, circular); empty means not yet found. The ARSR-4's circular is from radartutorial.eu karte028 (03.atc), paragraph 2, with the purpose (fewer echoes from weather) in FAA AIM 4-5-1.
 - data/air/oxygen_lines.csv, water_vapour_lines.csv: ITU-R P.676-13 Tables 1 and 2. rain_coefficients.csv: ITU-R P.838-3 Tables 1 to 4.
 - data/seawater/reference_values.csv: calculated, not measured. For testing code.
 - data/sources/citations.csv: every DOI in docs/SOURCES.md, with topic.

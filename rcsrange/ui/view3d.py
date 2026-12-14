@@ -143,7 +143,9 @@ class View3D(QVTKRenderWindowInteractor):
         p.LightingOff()
         return self._put(name, a)
 
-    def points(self, name, V, color="accent", size=8.0, round_=True):
+    def points(self, name, V, color="accent", size=8.0, round_=False):
+        """Points drawn as squares of `size` pixels. round_ asks VTK to shade them as spheres; on some drivers (the RX 7900 XTX
+        here, 2026-12-14) that draws nothing at all, which hid the chamber map and the scan ring, so it is off unless asked."""
         d = _poly(V)
         d.SetVerts(_cells(np.arange(len(V))[:, None]))
         m = vtkPolyDataMapper()

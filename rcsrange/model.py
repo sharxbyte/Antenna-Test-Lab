@@ -324,11 +324,66 @@ def facing(front, up=None):
     return np.stack([x, np.cross(z, x), z])
 
 
-def pointed_end(V, sample=3000):
+WING_THIN = .2           # a cut is a wing section when it is no thicker than this share of its chord
+WING_END = .04           # the ends are compared this share of the chord in from each
+WING_BLUNTER = 2.0       # ... and the leading edge is at least this many times thicker there than the trailing edge,
+WING_NOSE = .4           # at least this share of the section's greatest thickness (NACA 0012: 0.54), a round nose,
+WING_TAIL = .35          # while the trailing edge is at most this share (NACA 0012: 0.11; the Cessna 172 print
+                         # model, with its flap hinge: 0.30 against a nose of 0.75). Plates bevelled alike at both
+                         # ends (a test delta: 0.26 and 0.13) have no round nose, and are left to the pointed-end rule
+
+
+def wing_front(V, F, along, side):
+    """Which end of `along` the wings' leading edges face (+1 or -1), or None when there are no clear wing sections.
+
+    A wing section has a round, blunt leading edge and a sharp trailing edge: 4% of the chord in, a NACA 0012 is about 5
+    times thicker behind its leading edge than ahead of its trailing edge. Cuts across the outer wings (half to 85% of
+    the half span) that are thin enough to be wings vote; the answer stands when three in four agree. The Cessna 172's
+    pointed tail cone made the pointed-end rule turn it backwards (2026-12-14). Where the thickest point lies did not help
+    there: that print model's wing is thickest near its flaps."""
+    from .wind import _heights, _slice
+    V, F = np.asarray(V, float), np.asarray(F, np.int64)
+    k = [along, side, 3 - along - side]                          # along, across, up
+    W = V[:, k]
+    T = W[F]
+    lo, hi = W.min(0), W.max(0)
+    c, half = (lo[1] + hi[1]) / 2, (hi[1] - lo[1]) / 2
+    votes = []
+    for f in np.linspace(.5, .85, 8):
+        for y in (c - f * half, c + f * half):
+            seg = _slice(T, y)
+            if not len(seg):
+                continue
+            x = np.linspace(seg[..., 0].min(), seg[..., 0].max(), 241)
+            top, low = _heights(seg, x)
+            have = np.isfinite(top)
+            if not have.any():
+                continue
+            runs = np.split(np.arange(len(x)), np.flatnonzero(np.diff(have.astype(int))) + 1)
+            run = max((r for r in runs if have[r[0]]), key=len)    # the longest piece: the wing, not a store or tailplane
+            if len(run) < 20:
+                continue
+            xs, t = x[run], (top - low)[run]
+            chord = xs[-1] - xs[0]
+            if chord <= 0 or t.max() > WING_THIN * chord:
+                continue
+            near = max(1, int(round(WING_END * (len(run) - 1))))
+            minus, plus = t[near], t[-1 - near]                     # thickness a little way in from each end
+            blunt, sharp = max(minus, plus) / t.max(), min(minus, plus) / t.max()
+            if blunt >= WING_NOSE and sharp <= WING_TAIL and blunt > WING_BLUNTER * sharp:
+                votes.append(1 if plus > minus else -1)             # the round nose leads
+    if len(votes) < 4:
+        return None
+    up = sum(v > 0 for v in votes) / len(votes)
+    return 1 if up >= .75 else -1 if up <= .25 else None
+
+
+def pointed_end(V, sample=3000, F=None):
     """For a roughly delta-shaped craft lying level: the level direction its point faces, or None.
 
     The craft must be a mirror image of itself across one level axis, and the end of the other level axis that is less than half
-    as wide as the opposite end is its point, the nose. Models that are not clearly like that are left as they came."""
+    as wide as the opposite end is its point, the nose. With the faces F, clear wing sections decide instead (wing_front).
+    Models that are not clearly like that are left as they came."""
     from scipy.spatial import cKDTree
     V = np.asarray(V, float)
     lo, hi = V.min(0), V.max(0)
@@ -346,6 +401,12 @@ def pointed_end(V, sample=3000):
     if len(same) != 1:
         return None
     side, along = same[0], 1 - same[0]                    # the craft is mirrored across `side`; the nose lies along `along`
+    if F is not None:
+        w = wing_front(V, F, along, side)
+        if w is not None:
+            d = np.zeros(3)
+            d[along] = float(w)
+            return d
     L = hi[along] - lo[along]
     ends = []
     for top in (True, False):
@@ -642,6 +703,170 @@ IMPORT_TYPES = (".stl", ".obj", ".ply", ".glb", ".gltf", ".3mf", ".off") + cad.C
 KNOWN_UNIT = (".step", ".stp", ".iges", ".igs", ".3mf")          # these files say which unit they use
 
 
+def copies(F):
+    """Faces that repeat an earlier face exactly: the same three nodes in the same turning order. Two faces on the same
+    nodes but turning opposite ways lie back to back, as where two parts touch; both belong to a surface and are kept."""
+    F = np.asarray(F, np.int64)
+    if not len(F):
+        return np.zeros(0, bool)
+    k = np.argmin(F, axis=1)                                       # each face read from its smallest node, order kept
+    R = np.take_along_axis(F, (k[:, None] + np.arange(3)) % 3, axis=1)
+    _, first = np.unique(R, axis=0, return_index=True)
+    out = np.ones(len(F), bool)
+    out[first] = False
+    return out
+
+
+def mend_slivers(V, F, rel=1e-9, passes=50):
+    """Merge faces with no area (three nodes in a line) into their neighbours: (V, F, number merged, number left).
+
+    An exporter leaves such slivers where two edges meet unevenly. Their edges hold the neighbouring faces together, so
+    they are never deleted on their own (user, 2026-12-14). Instead the face across the sliver's long edge is split at
+    the sliver's middle node and the sliver goes: its two short edges are then met by the two halves, in the right
+    direction, and the surface stays closed. A sliver with no single face across its long edge, or whose neighbour is
+    itself a sliver, is left as it is."""
+    V, F = np.asarray(V, float), np.asarray(F, np.int64)
+    size = float(np.ptp(V, axis=0).max()) if len(V) else 1.0
+    n_nodes, done = max(len(V), 1), 0
+    for _ in range(passes):
+        P = V[F]
+        e = np.stack([P[:, 1] - P[:, 0], P[:, 2] - P[:, 1], P[:, 0] - P[:, 2]], 1)          # edge k runs from corner k to k+1
+        L = np.linalg.norm(e, axis=2)
+        long = np.argmax(L, axis=1)
+        idx = np.arange(len(F))
+        height = np.linalg.norm(np.cross(e[:, 0], -e[:, 2]), axis=1) / np.maximum(L[idx, long], 1e-300)
+        flat = (height <= rel * size) & (L.max(1) > 0)
+        thin = np.flatnonzero(flat)
+        if not len(thin):
+            break
+        a, b, c = F[idx, long], F[idx, (long + 1) % 3], F[idx, (long + 2) % 3]      # long edge a -> b, third node c
+        key = (F * n_nodes + np.roll(F, -1, axis=1)).ravel()                     # every directed edge, as one number
+        order = np.argsort(key, kind="stable")
+        want = b[thin] * n_nodes + a[thin]                                       # the face across runs b -> a
+        at = np.searchsorted(key[order], want)
+        at = np.minimum(at, len(key) - 1)
+        hit = key[order][at] == want
+        single = hit & ((at + 1 >= len(key)) | (key[order][np.minimum(at + 1, len(key) - 1)] != want))
+        n = np.where(single, order[at] // 3, -1)
+        ok = (n >= 0)
+        ok[ok] &= ~flat[n[ok]]                                                   # a neighbour that is itself a sliver waits
+        s, n = thin[ok], n[ok]
+        taken = np.zeros(len(F), int)
+        np.add.at(taken, np.r_[s, n], 1)
+        free = (taken[s] == 1) & (taken[n] == 1)
+        s, n = s[free], n[free]
+        if not len(s):
+            break
+        k = np.argmax((F[n] == b[s][:, None]) & (np.roll(F[n], -1, axis=1) == a[s][:, None]), axis=1)
+        d = F[n, (k + 2) % 3]
+        new = np.r_[np.c_[b[s], c[s], d], np.c_[c[s], a[s], d]]
+        mask = np.ones(len(F), bool)
+        mask[s] = mask[n] = False
+        F = np.r_[F[mask], new]
+        done += len(s)
+    P = V[F]
+    longest = np.linalg.norm(P - np.roll(P, -1, axis=1), axis=2).max(1)
+    height = np.linalg.norm(np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0]), axis=1) / np.maximum(longest, 1e-300)
+    left = int(((height <= rel * size) & (longest > 0)).sum())
+    return V, F, done, left
+
+
+BLUNT_BACK = .7          # a face looks backwards when its normal is within about 45 degrees of straight back
+BLUNT_LONG = 6.0         # a blunt trailing edge is a strip of such faces at least this many times longer than it is thick
+BLUNT_THIN = .03         # ... and no thicker than this share of the model's largest side
+TAPER = 6.0              # the taper runs forward this many base thicknesses: a trailing-edge angle near 10 degrees
+
+
+def blunt_edges(V, F):
+    """Blunt trailing edges, as models made for printing have: strips of faces that look backwards (-x), long and thin
+    across the stream. Returns one dict per strip: faces, centre c, long axis a, thin axis s (both across the stream),
+    thickness and length."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    V, F = np.asarray(V, float), np.asarray(F, np.int64)
+    n = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+    area = np.linalg.norm(n, axis=1)
+    back = np.flatnonzero((n[:, 0] < -BLUNT_BACK * area) & (area > 0))
+    if not len(back):
+        return []
+    E = np.sort(F[back][:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), axis=1)
+    f = np.repeat(np.arange(len(back)), 3)
+    key = E[:, 0] * (len(V) + 1) + E[:, 1]
+    o = np.argsort(key, kind="stable")
+    same = np.flatnonzero(key[o][1:] == key[o][:-1])
+    link = coo_matrix((np.ones(len(same)), (f[o][same], f[o][same + 1])), shape=(len(back), len(back)))
+    _, lab = connected_components(link, directed=False)
+    size = float(np.ptp(V, axis=0).max())
+    out = []
+    for j in np.unique(lab):
+        faces = back[lab == j]
+        P = V[np.unique(F[faces])][:, 1:]                       # across the stream: y and z
+        if len(P) < 3:
+            continue
+        c = P.mean(0)
+        w, U = np.linalg.eigh(np.cov((P - c).T))
+        a, s = U[:, 1], U[:, 0]
+        length, thick = np.ptp((P - c) @ a), np.ptp((P - c) @ s)
+        if thick > 0 and length >= BLUNT_LONG * thick and thick <= BLUNT_THIN * size:
+            out.append(dict(faces=faces, c=np.r_[0.0, c], a=np.r_[0.0, a], s=np.r_[0.0, s], thickness=float(thick), length=float(length)))
+    return out
+
+
+def sharpen_edges(V, F, edges=None, taper=TAPER):
+    """Blunt trailing edges made sharp, as on the real wing: over `taper` base thicknesses ahead of each edge the wing thins
+    towards its middle line, down to nothing at the edge, and the base's upper and lower lips are joined. The rest of the
+    surface does not move. Returns (V, F, number of edges sharpened, notes). The surface stays closed when the lips' nodes
+    pair up across the base, as in models exported from CAD; nodes that do not are merged where they can be."""
+    from scipy.spatial import cKDTree
+    V, F = np.asarray(V, float).copy(), np.asarray(F, np.int64)
+    edges = blunt_edges(V, F) if edges is None else edges
+    notes, done = [], 0
+    size = float(np.ptp(V, axis=0).max())
+    for e in edges:
+        nodes = np.unique(F[e["faces"]])
+        B = V[nodes]
+        u = (B - e["c"]) @ e["a"]                                # along the edge
+        o = np.argsort(u)
+        u, xe, mid = u[o], B[o, 0], ((B - e["c"]) @ e["s"])[o]
+        t = e["thickness"]
+        reach = taper * t
+        x_at = lambda q: np.interp(q, u, xe)                    # the edge's x, and its middle line, along the edge
+        m_at = lambda q: np.interp(q, u, mid)
+        q = (V - e["c"]) @ e["a"]
+        d = V[:, 0] - x_at(q)                                     # how far ahead of the edge
+        h = (V - e["c"]) @ e["s"] - m_at(q)                      # how far from the middle line
+        near = (q >= u[0] - 1e-9 * size) & (q <= u[-1] + 1e-9 * size) & (d > -t) & (d < reach) & (np.abs(h) < 3 * t)
+        near[nodes] = True
+        k = np.clip(d[near] / reach, 0, 1)                       # 0 at the edge, 1 where the taper starts
+        V[near] -= ((1 - k) * h[near])[:, None] * e["s"]
+        V[nodes, 0] = x_at(q[nodes])                             # the base's nodes onto one line
+        done += 1
+    if not done:
+        return V, F, 0, ["No blunt trailing edges were found"]
+    tree = cKDTree(V)                                            # join the lips: nodes now in the same place
+    pairs = tree.query_pairs(1e-7 * size, output_type="ndarray")
+    if len(pairs):
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import connected_components
+        _, lab = connected_components(coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(len(V), len(V))), directed=False)
+        first = np.full(lab.max() + 1, -1)
+        first[lab[::-1]] = np.arange(len(V))[::-1]
+        F = first[lab][F]
+    F = F[(F[:, 0] != F[:, 1]) & (F[:, 1] != F[:, 2]) & (F[:, 0] != F[:, 2])]
+    keep = np.ones(len(F), bool)                                 # a face and its back-to-back twin both go: they enclose nothing
+    s_ = np.sort(F, axis=1)
+    _, inv, cnt = np.unique(s_, axis=0, return_inverse=True, return_counts=True)
+    keep &= cnt[inv.ravel()] == 1
+    F = F[keep]
+    V, F, merged, left = mend_slivers(V, F)
+    used, F = np.unique(F, return_inverse=True)
+    V, F = V[used], F.reshape(-1, 3)
+    notes.append(f"Sharpened {done} blunt trailing edge{'s' if done > 1 else ''}, each tapered over {taper:g} times its thickness")
+    if left:
+        notes.append(f"{left} faces with no area were left where the lips did not pair up")
+    return V, F, done, notes
+
+
 def import_model(mid, path, unit="m", progress=lambda x: None):
     """Returns (model, warnings)."""
     from . import simplify
@@ -663,13 +888,22 @@ def import_model(mid, path, unit="m", progress=lambda x: None):
         V, F, d = simplify.thin(np.asarray(m.vertices, float), np.asarray(m.faces, np.int64))
         m = trimesh.Trimesh(V, F, process=False)
         warn.append(f"The file has {n0:,} faces. They were reduced to {len(F):,}, and no surface moved by more than about {d * UNITS[unit] * 1000:.2g} mm")
-    n0 = len(m.faces)
     m.merge_vertices(merge_tex=True, merge_norm=True)
-    m.update_faces(m.unique_faces() & m.nondegenerate_faces())
+    F = np.asarray(m.faces, np.int64)
+    keep = ~copies(F) & (F[:, 0] != F[:, 1]) & (F[:, 1] != F[:, 2]) & (F[:, 2] != F[:, 0])
+    n_copies, n_points = int(copies(F).sum()), int(((F[:, 0] == F[:, 1]) | (F[:, 1] == F[:, 2]) | (F[:, 2] == F[:, 0])).sum())
+    V, F, n_slivers, n_left = mend_slivers(np.asarray(m.vertices, float), F[keep])
+    m = trimesh.Trimesh(V, F, process=False)
     m.remove_unreferenced_vertices()
     progress(.7)
-    if len(m.faces) < n0:
-        warn.append(f"Removed {n0 - len(m.faces)} duplicate or empty faces")
+    if n_copies:
+        warn.append(f"Removed {n_copies:,} faces that were exact copies of others")
+    if n_points:                                                  # a corner repeated: no real edges, so nothing hangs on them
+        warn.append(f"Removed {n_points:,} faces whose corners repeat the same point")
+    if n_slivers:
+        warn.append(f"Merged {n_slivers:,} faces with no area into their neighbours, so the surface stays closed")
+    if n_left:
+        warn.append(f"Left {n_left:,} faces with no area that could not be merged cleanly")
     if not m.is_winding_consistent:
         warn.append("Some faces pointed the wrong way and were turned round")
     if not m.is_watertight:
@@ -678,7 +912,7 @@ def import_model(mid, path, unit="m", progress=lambda x: None):
     V = np.asarray(m.vertices) * UNITS[unit]
     c = (V.min(0) + V.max(0)) / 2
     out = Model(mid, path.stem, V - c, np.asarray(m.faces))
-    nose = pointed_end(out.V)
+    nose = pointed_end(out.V, F=out.F)
     if nose is not None and nose[0] < .5:
         out = turned(out, facing(nose))
         warn.append("Turned so the pointed end is the nose, at the front. If that is wrong, choose another front under Front and size in the Model tab")

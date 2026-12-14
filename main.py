@@ -92,4 +92,6 @@ def main():
 
 
 if __name__ == "__main__":
+    import multiprocessing
+    multiprocessing.freeze_support()             # the built program starts its helper processes (measuring, meshing) through this file
     sys.exit(main())
