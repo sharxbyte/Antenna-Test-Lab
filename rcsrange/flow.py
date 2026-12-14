@@ -19,7 +19,14 @@ import numpy as np
 from . import wind as W
 
 LOW, HIGH = .01, W.TOP              # below Mach 0.01 dynamic pressure nears the rounding of 32-bit numbers
+# Even cells need these counts: the ONERA M6 wing at Mach 0.84 (test_wind) gave lift 0.247, 0.242, 0.258 and 0.260 at
+# 0.3, 0.8, 1.5 and 2.5 million cells against 0.27 measured; 2.5 million takes about 7 s on a Radeon RX 7900 XTX.
 CELLS = {"Quick": 2.5e6, "Normal": 1.2e7, "Fine": 4e7}
+# Grading inside the box round the model: spacing grows from the finest at its ends (nose, tail, tips) to this many times
+# that in the middle, along x, y and z. Off (1): on the swept test wing at 1.5 million cells, 2.5 and 2.0 gave lift 0.223,
+# 1.6 and 1.4 gave 0.243, and even cells 0.254 (quick method 0.279), as the middle of the box holds the leading edge of
+# the middle of the span. Cells grow only outside the box, toward the tunnel walls.
+GRADE = (1.0, 1.0, 1.0)
 STEPS = {"Quick": 2500, "Normal": 3000, "Fine": 4000}
 SLOW = 25                                 # times fewer cells without a graphics card
 G = 1.4
@@ -149,12 +156,27 @@ __kernel void stage(__global const float *U0, __global const float *U, __global 
 
 # ---------------------------------------------------------------- the box of cells
 
-def _line(lo, hi, h, n, far, half=False):
-    """Cell edges along one direction: even spacing h from lo to hi, then growing steps out to a distance far."""
-    m = max(int(np.ceil((hi - lo) / h)), 2)
-    mid = lo + h * np.arange(m + 1) if half else (lo + hi) / 2 + h * (np.arange(m + 1) - m / 2)
+def _graded(lo, hi, h, ratio, half=False):
+    """Edges from lo to hi: spacing h at both ends (at the end hi only, for half), growing smoothly to ratio * h in the middle."""
+    if ratio <= 1:
+        m = max(int(np.ceil((hi - lo) / h)), 2)
+        return lo + h * np.arange(m + 1) if half else (lo + hi) / 2 + h * (np.arange(m + 1) - m / 2)
+    t = np.linspace(0, 1, 4001)
+    shape = 1 + (ratio - 1) * (np.sin(np.pi * t / 2) if half else np.sin(np.pi * t))     # spacing over h along the run
+    if half:
+        shape = shape[::-1]                                      # half: the model's middle plane is at lo, its tip at hi
+    u = np.r_[0, np.cumsum((1 / shape[1:] + 1 / shape[:-1]) / 2) * (t[1] - t[0])]   # cells per h of length, integrated
+    m = max(int(np.ceil(u[-1] * (hi - lo) / h)), 2)
+    return lo + (hi - lo) * np.interp(np.linspace(0, u[-1], m + 1), u, t)
+
+
+def _line(lo, hi, h, n, far, half=False, ratio=1.0):
+    """Cell edges along one direction: spacing h from lo to hi (growing to ratio * h in the middle, for graded cells), then
+    growing steps out to a distance far."""
+    mid = _graded(lo, hi, h, ratio, half)
     if not n:
         return mid
+    h = mid[1] - mid[0] if half else min(mid[1] - mid[0], mid[-1] - mid[-2])
     g = 1.05
     for _ in range(60):                                          # growth that reaches far in n steps
         r = h * g * (g ** n - 1) / (g - 1)
@@ -178,15 +200,15 @@ def lines(body, cells, mach, half, slab=None):
         hs = h * shape
         hs[2] = min(hs[2], max(size[2] / 6, h / 5))
         n = int(np.clip(np.log(far / h) / np.log(1.16), 8, 60))
-        X = _line(lo[0] - pad, hi[0] + pad, hs[0], n, far)
+        X = _line(lo[0] - pad, hi[0] + pad, hs[0], n, far, ratio=GRADE[0])
         padz = max(.5 * size[2], .06 * size[0])
-        Z = _line(lo[2] - padz, hi[2] + padz, hs[2], n + int(flat) * 4, far)
+        Z = _line(lo[2] - padz, hi[2] + padz, hs[2], n + int(flat) * 4, far, ratio=GRADE[2])
         if slab is not None:
             Y = np.linspace(y0 - slab / 2, y0 + slab / 2, 3)
         elif half:
-            Y = _line(y0, hi[1] + pad * .7, hs[1], n, far, True)
+            Y = _line(y0, hi[1] + pad * .7, hs[1], n, far, True, ratio=GRADE[1])
         else:
-            Y = _line(lo[1] - pad * .7, hi[1] + pad * .7, hs[1], n, far)
+            Y = _line(lo[1] - pad * .7, hi[1] + pad * .7, hs[1], n, far, ratio=GRADE[1])
         return X, Y, Z
     a, b = big / 4000, big
     for _ in range(40):
@@ -604,8 +626,13 @@ def cost(body, mach, detail="Normal", beta=0.0, cells=None, card=None):
                 device=gpu.name() if card else None, half=half)
 
 
-def solve(body, alpha, mach, beta=0.0, detail="Normal", re=1e7, progress=None, stop=None, cells=None, steps=None, slab=None, card=None):
-    """Run until lift and drag stop changing. Returns (Result, Field)."""
+def solve(body, alpha, mach, beta=0.0, detail="Normal", re=1e7, progress=None, stop=None, cells=None, steps=None, slab=None, card=None,
+          warm=None):
+    """Run until lift and drag stop changing. Returns (Result, Field); Result.state is (box, air, wind axes) to start another
+    angle from.
+    warm: such a state. The first, coarsest cells then start from that air instead of the still wind; the finer ones from the
+    coarser, as always. (Starting the finest cells straight from it took 50 checks where a cold start took 29 on them: the
+    change of lift spreads slowly through fine cells.)"""
     from . import gpu
     if not LOW <= mach <= HIGH:
         raise ValueError(f"The detailed method covers Mach {LOW} to {HIGH}")
@@ -620,7 +647,13 @@ def solve(body, alpha, mach, beta=0.0, detail="Normal", re=1e7, progress=None, s
     most = [steps] * len(levels) if steps else _most(detail, mach, len(levels))
     if not steps and body.blow is not None and np.any(body.blow):
         most[-1] *= 2                                            # air blown through the passages takes longer to settle; runs stop once settled
-    work, old, history = np.array(levels) * most, None, []
+    work, history, checks = np.array(levels) * most, [], 0
+    old = None
+    if warm is not None:                                         # turn the old air with the wind, so the far field agrees at once
+        box0, U0, ax0 = warm
+        U0 = np.asarray(U0, np.float32).copy()
+        U0[1:4] = (ax.T @ ax0).astype(np.float32) @ U0[1:4]
+        old = (box0, U0)
     c, n, a = W.geometry(body.V, body.F)
     if half:
         a = np.where(c[:, 1] >= y0, 2 * a, 0)
@@ -635,7 +668,10 @@ def solve(body, alpha, mach, beta=0.0, detail="Normal", re=1e7, progress=None, s
                 continue
             raise
         N = int(np.prod(box.shape))
-        U = np.repeat(start[:, None], N, 1) if old is None else _carry(*old, box)
+        if old is not None and old[0].shape == box.shape and all(np.array_equal(a, b) for a, b in zip(old[0].c, box.c)):
+            U = np.asarray(old[1], np.float32).copy()             # the same cells: start from that air as it is
+        else:
+            U = np.repeat(start[:, None], N, 1) if old is None else _carry(*old, box)
         tool = (Card if card else Processor)(box, free, U)
         size = np.stack([np.interp(c[on, i], box.c[i], np.diff(box.edges[i])) for i in range(3)], 1)
         reach = (np.abs(n[on]) * size).sum(1)
@@ -672,6 +708,7 @@ def solve(body, alpha, mach, beta=0.0, detail="Normal", re=1e7, progress=None, s
                 recent = (recent + [(cp, flow)])[-KEEP:]
             P = -(cp * counted / body.area) @ n
             history.append(ax @ P)
+            checks += 1
             if progress:
                 progress(min((work[:k].sum() + want * (i + each)) / work.sum(), 1),
                          dict(level=k + 1, levels=len(levels), lift=float(history[-1][2]), drag=float(history[-1][0]), cells=N))
@@ -712,6 +749,8 @@ def solve(body, alpha, mach, beta=0.0, detail="Normal", re=1e7, progress=None, s
         cp = np.where(shut, body.lid_cp, cp)
     r = W.finish(body, alpha, beta, mach, cp, flow, F, M, parts, 0.0, "Detailed", note)
     r.history = np.array(history)
+    r.checks = checks                                            # checks of 50 steps on every level, weighted by nothing
+    r.state = (box, U, ax)
     return r, Field(box, primitive(U).astype(np.float32), mach, half, y0)
 
 
@@ -752,3 +791,38 @@ def _both_sides(c, n, a, y0, cp, flow):
     cp, flow = cp.copy(), flow.copy()
     cp[k], flow[k] = cp[near], flow[near] * flip
     return cp, flow
+
+
+def save_npz(path, body, result, fld):
+    """One compact file with the air around the model and on its skin, for drawing elsewhere (ROADMAP §15).
+
+    Volume, on the cells' middles (x, y, z, each a 1-D array; values shaped (nz, ny, nx)): density over the wind's,
+    velocity over the wind speed, pressure coefficient, Mach number, and whether each cell is inside the model. A half box
+    (a model mirrored about y0) is stored as solved, with half=True. Surface, per face: the corners and faces, the pressure
+    coefficient, the air velocity over the wind speed, face areas and outward normals. Forces: the totals over dynamic
+    pressure and area, body axes, with lift, drag and pitch. The solver gives no turbulence, so none is stored."""
+    box, q = fld.box, fld.q
+    nx, ny, nz = box.shape
+    rho, vel, p = q[0], q[1:4] / fld.mach, q[4]
+    cp = (p * G - 1) / (G / 2 * fld.mach ** 2)
+    a = np.sqrt(np.maximum(G * p / np.maximum(rho, 1e-12), 1e-12))
+    mach = np.linalg.norm(q[1:4], axis=0) / a
+    c, n, area = W.geometry(body.V, body.F)
+    shaped = lambda v: np.asarray(v, np.float32).reshape(nz, ny, nx)     # noqa: E731
+    np.savez_compressed(
+        path, version=1, x=box.c[0], y=box.c[1], z=box.c[2], half=fld.half, y0=fld.y0, mach_free=fld.mach,
+        density=shaped(rho), velocity=np.stack([shaped(v) for v in vel]), cp=shaped(cp), mach=shaped(mach),
+        inside=(box.link == -2).reshape(nz, ny, nx),
+        surface_points=body.V.astype(np.float32), surface_faces=body.F.astype(np.int32), surface_cp=np.asarray(result.cp, np.float32),
+        surface_flow=np.asarray(result.flow, np.float32), surface_area=area.astype(np.float32), surface_normal=n.astype(np.float32),
+        force=np.asarray(result.force, float), moment=np.asarray(result.moment, float),
+        lift=result.lift, drag=result.drag, pitch=result.pitch, alpha=result.alpha, beta=result.beta)
+
+
+def load_npz(path):
+    """What save_npz wrote, as a dict of arrays."""
+    with np.load(path) as f:
+        out = {k: f[k] for k in f.files}
+    if int(out.get("version", 0)) != 1:
+        raise ValueError(f"{path} is not an airflow file this program wrote")
+    return out

@@ -201,3 +201,79 @@ def test_air_through_passages_is_a_setting_with_its_own_results(wind):
     assert wind.opt["through"]
     wind.set_state(state)
     assert not wind.opt["through"]
+
+
+def test_fine_detail_says_what_the_fine_solver_needs(wind, win, monkeypatch):  # noqa: F811
+    """At Fine detail the window says whether PyFR in WSL is ready, offers to set it up when only that is missing, and
+    names what the user must install otherwise."""
+    from rcsrange import wslpyfr
+    calls = []
+    missing = wslpyfr.Status("Ubuntu-24.04", "/home/u", "3.12", "", "hip", "Card", ["PyFR 3.1 is not set up in Ubuntu-24.04 yet"])
+    monkeypatch.setattr(wslpyfr, "status", lambda *a, **k: missing)
+    monkeypatch.setattr(wslpyfr, "setup", lambda *a, **k: calls.append(a) or missing)
+    wind.opt.update(mach=.8, method="Detailed", detail="Fine")
+    wind._cost.pop("fine", None)
+    wind.build()
+    assert "not set up" in words(wind) and any(b.text() == "Set up the fine solver" for b in wind.findChildren(QPushButton))
+    next(b for b in wind.findChildren(QPushButton) if b.text() == "Set up the fine solver").click()
+    wait(win)
+    assert calls and calls[0][0] == "Ubuntu-24.04"
+    driver = wslpyfr.Status("Ubuntu-24.04", "/home/u", "3.12", "", None, "", ["Inside WSL there is no graphics card driver and no "
+                                                                               "C compiler, so PyFR cannot run. Install ROCm for WSL"])
+    monkeypatch.setattr(wslpyfr, "status", lambda *a, **k: driver)
+    wind._cost.pop("fine", None)
+    wind.build()
+    assert "Install ROCm for WSL" in words(wind)
+    assert not any(b.text() == "Set up the fine solver" for b in wind.findChildren(QPushButton) if b.isVisibleTo(wind))
+    ready = wslpyfr.Status("Ubuntu-24.04", "/home/u", "3.12", "3.1", "hip", "AMD Radeon RX 7900 XTX")
+    monkeypatch.setattr(wslpyfr, "status", lambda *a, **k: ready)
+    wind._cost.pop("fine", None)
+    wind.build()
+    assert "PyFR solves the air touching the model in WSL on the AMD Radeon RX 7900 XTX" in words(wind)
+
+
+def test_airflow_export_copies_the_detailed_runs_file(wind, win, tmp_path, monkeypatch):  # noqa: F811
+    src = tmp_path / "air.npz"
+    src.write_bytes(b"npz")
+    monkeypatch.setattr(wind, "result", lambda *a, **k: ({"volume_file": str(src)}, True))
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(tmp_path / "out.npz"), ""))
+    wind.export_volume()
+    assert (tmp_path / "out.npz").read_bytes() == b"npz"
+    monkeypatch.setattr(wind, "result", lambda *a, **k: ({}, True))
+    wind.export_volume()
+    assert "detailed runs only" in win.msg.text()
+
+
+def test_shock_sheets_and_mach_lines_from_the_airflow_file(wind, win, tmp_path, monkeypatch):  # noqa: F811
+    from tests.test_airview import _normal_shock
+    wind.go.click()
+    wait(win)
+    r, _ = wind.result("wind", wind.wind_key())
+    path = tmp_path / "air.npz"
+    np.savez(path, version=1, **_normal_shock())
+    r = {**r, "volume_file": str(path), "shocks": np.zeros((1, 3))}
+    monkeypatch.setattr(wind, "result", lambda *a, **k: (r, True))
+    wind.opt.update(shocks=True, contours=True)
+    wind.draw()
+    assert "w_shock" in wind.view.actors and "w_contour" in wind.view.actors
+    assert "Grey sheets: shock waves" in wind.key_text.text() and "Mach number, middle plane" in wind.key_text.text()
+    wind.opt.update(contours=False)
+    wind.draw()
+    assert "w_contour" not in wind.view.actors
+
+
+def test_colour_by_lift_or_drag_and_lift_along_the_span(wind, win):  # noqa: F811
+    from rcsrange.ui.plots import XYPlot
+    wind.go.click()
+    wait(win)
+    assert "Lift along the span" in words(wind.out) and wind.out.findChildren(XYPlot)
+    before = wind.scale.texts
+    wind.put("colour", False)("lift")
+    spin(.1)
+    assert "lifts" in wind.scale.texts[-1] and wind.scale.texts != before and "lift on each part" in wind.key_text.text()
+    wind.put("colour", False)("drag")
+    spin(.1)
+    assert "pulls forward" in wind.scale.texts[-1] and "holds back" in wind.scale.texts[0]
+    wind.put("colour", False)("pressure")
+    spin(.1)
+    assert "pressure" in wind.scale.texts[-1]

@@ -9,6 +9,8 @@ import hashlib
 import json
 from dataclasses import replace
 
+import re
+
 import numpy as np
 
 from . import ducts, flight, flow, hot, openings, section, thrust
@@ -207,6 +209,34 @@ def dressed(m, body, mach, height, warmer=0.0, mats=None):
     return hot.dress(body, m, mats or library(), mach, W.atmosphere(height, warmer))
 
 
+def _fine_layer(b, r, f, folder, o, mach, stop):
+    """PyFR next to the craft on top of the OpenCL solution (fine.run): its forces and skin pressure replace the coarse
+    ones for the chosen angle. Without WSL set up, the OpenCL result stands, and the note says what is missing."""
+    from . import fine, wslpyfr
+    st = wslpyfr.status()
+    if not st.ready:
+        return r, "Fine: the solver next to the craft (PyFR in WSL) is not set up, so the OpenCL result is shown. " + "; ".join(st.problems)
+    try:
+        x = fine.run(b, r, f, folder, o["alpha"], o["beta"], max(mach, flow.LOW), status=st, stop=stop)
+    except fine.LayerFailed as e:                                 # the OpenCL result stands, and the note says why
+        return r, f"Fine: the layer next to the craft could not be meshed, so the OpenCL result is shown. {e}"
+    ax = W.wind_axes(o["alpha"], o["beta"])
+    r = replace(r, cp=x.cp.astype(r.cp.dtype), force=x.force, lift=x.lift, drag=x.drag, side=float(ax[1] @ x.force),
+                pitch=float(-x.moment[1]), method="Detailed + PyFR")
+    return r, (f"Fine: PyFR solved the air touching the craft ({x.cells:,} cells, on {x.backend.upper()}), inside the OpenCL solution "
+               f"for the rest of the tunnel. Its forces include no friction. Lift moved by {x.sway:.0%} over its last {fine.LAST} steps, "
+               "and is their mean. Pressure at a round nose reads high where the skin is faceted")
+
+
+def airflow_file(name, o):
+    """Where a detailed run keeps its air and surface data (flow.save_npz), in the program's own folder."""
+    from .const import user_dir
+    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", name)[:60] or "model"
+    folder = user_dir() / "airflow"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder / f"{safe}_M{o['mach']:g}_a{o['alpha']:g}_b{o['beta']:g}_{o['detail']}.npz"
+
+
 def run(m, o, progress=None, stop=None, gpu=True, mats=None):
     """Airflow over a model. o: mach, alpha, beta, height, warmer, method, detail, curve (True for a range of angles)."""
     air = W.atmosphere(o["height"], o.get("warmer", 0.0))
@@ -248,28 +278,40 @@ def run(m, o, progress=None, stop=None, gpu=True, mats=None):
         b = dressed(m, b, mach, o["height"], o.get("warmer", 0.0), mats)
         b, duct_notes = through(b, pas, air, mach)
         re = max(W.reynolds(air, mach, b.chord), 1e4)
-        angles += [a for a in CURVE if a != o["alpha"]] if o["curve"] else []
         rows = []
         solve_at = max(mach, flow.LOW)                            # slower air: the same pressure coefficients as at the lowest Mach number
+        if o["curve"]:                                           # one angle at a time, each from the air of the nearest one done
+            angles = [o["alpha"]] + sorted((a for a in CURVE if a != o["alpha"]), key=lambda a: abs(a - o["alpha"]))
+        done, extra_notes = [], []
         for i, a in enumerate(angles):
             cells = flow.CELLS[o["detail"]] / (1 if gpu else flow.SLOW)
-            r, f = flow.solve(b, a, solve_at, o["beta"], o["detail"], re, lambda x, _: tick((i + x) / len(angles) * .97), stop, cells=cells, card=gpu)
+            warm = min(done, key=lambda d: abs(d[0] - a))[1] if done else None
+            r, f = flow.solve(b, a, solve_at, o["beta"], o["detail"], re, lambda x, _: tick((i + x) / len(angles) * .97), stop, cells=cells, card=gpu,
+                              warm=warm)
+            done.append((a, r.state))
             r.mach = mach
             rows.append(r)
             if i == 0:
                 main, air_lines, jumps = r, field_lines(b, f, o["alpha"], o["beta"]), shocks(f, b)
+                volume = airflow_file(m.name, o)
+                if o["detail"] == "Fine" and o.get("fine_layer", True):
+                    r, fine_note = _fine_layer(b, r, f, volume.with_suffix(""), o, mach, stop)
+                    extra_notes.append(fine_note)
+                flow.save_npz(volume, b, r, f)
         rows = sorted(rows, key=lambda r: r.alpha) if o["curve"] else []
     tick(1.0)
     top, how = flight.stall_angle(b, mach, o["height"])
     notes = list(dict.fromkeys(([why] if why else []) + ([smooth_note] if smooth_note else []) + main.note + [n for r in rows for n in r.note]))
     if method == "Detailed":
         notes.append("The detailed method counts friction as drag only, so its lift is a few percent too high")
-    notes += duct_notes + W.gas_notes(air, mach)
+    notes += duct_notes + W.gas_notes(air, mach) + (extra_notes if method == "Detailed" else [])
     if shut:
         notes.append("The passages are closed over for this run, as asked")
     if o["alpha"] > top:
         notes.append(f"This angle is past the estimated stall at {top:.0f}°, so the lift shown is too high")
     d = _plain(main)
+    if method == "Detailed":
+        d["volume_file"] = str(volume)
     d["friction"] = hot.friction_table(m, b, mats or library(), max(mach, .01), air)
     d.update(model=m.name, height=o["height"], speed=mach * air.a, q=float(d_q(air, mach)), re=float(re), area=b.area, span=b.span,
              chord=b.chord, centre=b.centre.tolist(), V=b.V.astype(np.float32), F=b.F.astype(np.int32), cp=main.cp.astype(np.float32),

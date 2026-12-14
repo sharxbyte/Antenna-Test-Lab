@@ -30,5 +30,5 @@ Example: `grep -i "oak" -r data docs`
 - Check table values against the page image. Text extracted from PDFs scrambles columns.
 - Do not copy code from Open RCS: it has no license. See `docs/PROGRAM_NOTES.md`.
 - Run tests, checks and built programs through `quiet.py` (`python quiet.py -m pytest`), so no window takes the foreground.
-- Our own GPU code is OpenCL, one code path for AMD and NVIDIA. CUDA only inside outside solvers (SU2), chosen by the backend detector. See ROADMAP.md section 15.
+- Our own GPU code is OpenCL, one code path for AMD and NVIDIA. CUDA or HIP only inside outside solvers (PyFR), chosen by the backend detector. See ROADMAP.md section 15.
 - Follow the System Resource Guardrails in `AGENTS.md` for every test, check, build and GPU run. `quiet.py` and `.claude/run_tests.py` apply them through `.claude/guardrails.py`; pass them to subagents.

@@ -25,7 +25,9 @@ def test_open_space_between_parts_is_not_filled_in():
     assert abs(b.wet - 2 * one.wet) < .02 * b.wet
     lo = W._volume(V, F)
     assert W._volume(b.V, b.F) < 2.1 * lo                               # the space between them stays open
-    assert len(b.tails) >= 2 * 10
+    span = np.ptp(V[:, 1])
+    along = np.linalg.norm(b.V[b.tails[:, 0]] - b.V[b.tails[:, 1]], axis=1).sum()
+    assert abs(along / (2 * span) - 1) < .05                         # the wake leaves the whole span of both wings
     single = W.Quick(one, .2).run(4, re=np.inf).lift
     both = W.Quick(b, .2).run(4, re=np.inf).lift
     assert 1.1 * single < both < 2.0 * single                          # two wings over one area lift more, but less than twice

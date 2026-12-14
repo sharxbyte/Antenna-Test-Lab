@@ -51,6 +51,8 @@ Primary sources first, with a few standard textbooks and reports. Every DOI was 
 - Deygout (1966), Multiple knife-edge diffraction of microwaves. [doi](https://doi.org/10.1109/TAP.1966.1138719), [1991 correction](https://doi.org/10.1109/8.97368)
 - Billingsley and Larrabee (1991), radar ground clutter at 42 sites, vol. 2. [doi](https://doi.org/10.21236/ADA246711)
 - Chen et al. (2006), Micro-Doppler effect in radar. [doi](https://doi.org/10.1109/TAES.2006.1603402)
+- Maicke, Kelley and Yilmaz (2025), Performance benchmarking with the Austin RCS Benchmark Suite, IEEE Antennas and Propagation Magazine, April 2025, p. 95 on. [doi](https://doi.org/10.1109/MAP.2025.3537557) Data and meshes: [AustinCEMBenchmarks](https://github.com/UTAustinCEMGroup/AustinCEMBenchmarks) (kept outside the repository; see PROGRAM_NOTES, "Radar validation").
+- Martin, Alves, Peixoto and Rezende (2009), Radar cross section measurements and simulations of a model airplane in the X-band, PIERS Online 5(4):377. Metal 0.64 m airliner model at 9.4 GHz in an anechoic chamber; results as figures only, no mesh.
 - ITU-R: [P.525](https://www.itu.int/rec/R-REC-P.525/en) free space, [P.676](https://www.itu.int/rec/R-REC-P.676/en) gases, [P.838](https://www.itu.int/rec/R-REC-P.838/en) rain, [P.453](https://www.itu.int/rec/R-REC-P.453/en) refraction, [P.526](https://www.itu.int/rec/R-REC-P.526/en) diffraction over the horizon
 
 ## Ufimtsev and edge diffraction

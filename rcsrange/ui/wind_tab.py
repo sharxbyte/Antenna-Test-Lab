@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import json
+import shutil
 import time
 from dataclasses import asdict, replace
+from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QFileDialog, QHeaderView, QLineEdit, QSplitter, QVBoxLayout, QWidget
 
-from .. import ducts, flight, flow, gpu, hot, native, openings, section, surfaces, thrust, tunnel
+from .. import airview, ducts, flight, flow, gpu, hot, native, openings, section, surfaces, thrust, tunnel
 from .. import wind as W
 from ..rcs import dbsm
 from . import theme
@@ -31,7 +33,7 @@ RECALL = 12                                        # recent runs kept in memory
 
 class WindTab(QWidget):
     OPT = dict(what="model", model=None, method="Quick", detail="Normal", mach=.23, unit="Mach", alpha=4.0, beta=0.0, height=0.0, warmer=0.0, curve=True,
-               flight="aerodynamics", ground=5.0, lines=True, shocks=True, edges=False, arrows=True, animate=False, freq=10e9, pol="V", seen=45.0,
+               flight="aerodynamics", ground=5.0, lines=True, shocks=True, contours=False, vortices=False, colour="pressure", edges=False, arrows=True, animate=False, freq=10e9, pol="V", seen=45.0,
                source="cut", at=.25, code="0012", chord=1.0, smach=.2, through=True, **tunnel.SMOOTH)
 
     def __init__(self, win):
@@ -262,6 +264,8 @@ class WindTab(QWidget):
                 self.tl.addWidget(label(why + ".", "muted"))
             if real == "Detailed":
                 self.tl.addWidget(label(self.expected(), "muted"))
+                if o["detail"] == "Fine":
+                    self.tl.addWidget(self.fine_row())
         P, at = self.panel, self.panel.verticalScrollBar().value()
         P.reset()
         self.side.setVisible(o["what"] == "model")
@@ -276,6 +280,31 @@ class WindTab(QWidget):
             self.view_controls(P)
         QTimer.singleShot(0, lambda: P.verticalScrollBar().setValue(at))
         self.show_result()
+
+    def fine_row(self):
+        """Where the solver next to the craft (PyFR in WSL) stands, with a button to set it up when only that is missing."""
+        from .. import wslpyfr
+        if "fine" not in self._cost:
+            self._cost["fine"] = wslpyfr.status()
+        st = self._cost["fine"]
+        if st.ready:
+            return label(f"Fine: PyFR solves the air touching the model in WSL on the {st.card}. " + st.note, "muted")
+        can = st.distro and st.python and not any("driver" in p or "no Linux" in p for p in st.problems)
+        parts = [label("Fine: the solver next to the craft is not ready. " + "; ".join(st.problems) + ".", "muted")]
+        if can:
+            parts.append(button("Set up the fine solver", self.setup_fine, "Makes a Python environment for PyFR inside WSL from the wheels "
+                                                                          "the program came with. Takes a minute or two"))
+        return row(*parts, stretch=True)
+
+    def setup_fine(self):
+        from .. import wslpyfr
+        from ..const import user_dir
+        st = self._cost["fine"]
+
+        def done(_):
+            self._cost.pop("fine", None)
+            self.build()
+        self.win.start(lambda prog, stop: wslpyfr.setup(st.distro, user_dir() / "fine-setup", prog, stop), done, "Setting up the fine solver")
 
     def expected(self):
         """Time and memory a detailed run will take."""
@@ -517,9 +546,16 @@ class WindTab(QWidget):
     def view_controls(self, P):
         o = self.opt
         P.head("Shown on the model")
+        P.field("Colour", Choice([("Pressure", "pressure"), ("Lift", "lift"), ("Forward force and drag", "drag")], o["colour"],
+                                 self.put("colour", False)))
         P.add(check("Airflow lines", o["lines"], self.put("lines", False)))
         if tunnel.method_for(o["mach"], o["method"])[0] == "Detailed":
-            P.add(check("Shock waves", o["shocks"], self.put("shocks", False)))
+            P.add(check("Shock waves", o["shocks"], self.put("shocks", False),
+                        "Drawn as surfaces where the detailed run kept its airflow data, else as dots"))
+            P.add(check("Mach number on the middle plane", o["contours"], self.put("contours", False),
+                        "Lines of equal Mach number on the plane through the middle of the model, from the detailed run's airflow data"))
+            P.add(check("Vortices", o["vortices"], self.put("vortices", False),
+                        "Where the air spins faster than it is sheared (Q-criterion), from the detailed run's airflow data"))
         P.add(check("Forces, lift and centre of gravity", o["arrows"], self.put("arrows", False)))
         P.add(check("Radar echo of sharp edges", o["edges"], self.put("edges")))
         if o["edges"]:
@@ -633,10 +669,19 @@ class WindTab(QWidget):
                 g = XYPlot(190)
                 g.set(a, [(name, np.asarray(c[y], float), "s1", False)], "Angle of attack, degrees", name)
                 P.add(g)
+        y, per = airview.span_loading(r["V"], r["F"], r["cp"], r["alpha"], r["beta"])
+        if np.ptp(y) > 0:
+            g = XYPlot(190)
+            g.set(y, [("Lift per metre of span", per * r["q"], "s1", False)], "Across the span, m (left is positive)", "Lift, N/m")
+            P.add(label("Lift along the span, from the pressure only." + (" Parts below zero push the model down." if (per < 0).any() else ""),
+                        "muted"))
+            P.add(g)
         self.friction(P, r.get("friction") or [])
         P.add(label(f"Estimated stall at {r['stall']:.0f}°. {r['stall_how']}.", "muted"))
         self.notes(P, r["notes"])
-        P.add(row(button("Keep for comparison", self.keep, "Show this design beside later ones"), button("Export CSV…", self.export), stretch=True))
+        P.add(row(button("Keep for comparison", self.keep, "Show this design beside later ones"), button("Export CSV…", self.export),
+                  button("Export airflow data…", self.export_volume, "The air around the model and on its skin, from the detailed method, as one NPZ file (numpy)"),
+                  stretch=True))
 
     @staticmethod
     def friction(P, rows):
@@ -771,6 +816,40 @@ class WindTab(QWidget):
             h.write("\n".join(rows) + "\n")
         self.win.message(f"Saved {f}")
 
+    def colour_model(self, r, kind):
+        """The model coloured by pressure, by the lift on each part, or by the forward force and drag on each part."""
+        if kind == "pressure":
+            val, words = np.asarray(r["cp"], float), ("suction", "pressure")
+        else:
+            lift, drag = airview.surface_loads(r["V"], r["F"], r["cp"], r["alpha"], r["beta"])
+            val, words = (lift, ("pushes down", "lifts")) if kind == "lift" else (-drag, ("holds back", "pulls forward"))
+        lo, hi = (float(np.quantile(val, q)) for q in (.05, .98))
+        lo, hi = float(np.clip(lo, -3, -.02)), float(np.clip(hi, .02, 3))
+        t = np.where(val < 0, -val / lo, val / hi)
+        self.view.mesh("w_model", r["V"], r["F"], rgb=two_sided(np.clip(t, -1, 1)))
+        self.scale.set(list(POLES[theme.name()]), [f"{lo:.2g} or lower, {words[0]}", "0", f"{words[1]}, {hi:.2g} or higher"])
+
+    def airflow(self, r):
+        """The detailed run's airflow file (flow.load_npz), kept while it is shown, or None."""
+        path = r.get("volume_file") if r else None
+        if not path or not Path(path).exists():
+            return None
+        if getattr(self, "_air", (None,))[0] != path:
+            self._air = (path, flow.load_npz(path))
+        return self._air[1]
+
+    def export_volume(self):
+        r, _ = self.result("wind", self.wind_key())
+        src = Path(r.get("volume_file") or "")
+        if not r.get("volume_file") or not src.exists():
+            self.win.message("Airflow data are kept for detailed runs only, until the program's folder is cleared. Run the detailed method first")
+            return
+        f, _ = QFileDialog.getSaveFileName(self, "Export airflow data", documents(f"{self.m.name} airflow.npz"), "NumPy data (*.npz)")
+        if not f:
+            return
+        shutil.copyfile(src, f)
+        self.win.message(f"Saved {f}")
+
     # ------------------------------------------------------------ 3D
     def draw(self):
         v, o = self.view, self.opt
@@ -781,19 +860,31 @@ class WindTab(QWidget):
         m = self.m
         size = m.size() or 1.0
         if r:
-            lo, hi = (float(np.quantile(r["cp"], q)) for q in (.05, .98))
-            lo, hi = float(np.clip(lo, -3, -.1)), float(np.clip(hi, .1, 2))
-            t = np.where(r["cp"] < 0, -r["cp"] / lo, r["cp"] / hi)
-            v.mesh("w_model", r["V"], r["F"], rgb=two_sided(np.clip(t, -1, 1)))
-            self.scale.set(list(POLES[theme.name()]), [f"{lo:.2g} or lower, suction", "0", f"pressure, {hi:.2g} or higher"])
-            self.key_text.setText("Colour: pressure coefficient." + (" Dots: shock waves." if o["shocks"] and len(r["shocks"]) else ""))
+            self.colour_model(r, o["colour"])
+            shock_words = (" Grey sheets: shock waves." if self.airflow(r) is not None else " Dots: shock waves.") if o["shocks"] and len(r["shocks"]) else ""
+            what = {"pressure": "pressure coefficient", "lift": "lift on each part, per area", "drag": "forward force and drag on each part, per area"}
+            self.key_text.setText(f"Colour: {what[o['colour']]}." + shock_words
+                                  + (" Lines across the air: Mach number, middle plane." if o["contours"] and self.airflow(r) is not None else ""))
             if o["lines"] and len(r["lines"]["points"]):
                 k = np.cumsum(r["lines"]["count"])
                 i = np.setdiff1d(np.arange(len(r["lines"]["points"]) - 1), k - 1)
                 v.lines("w_air", r["lines"]["points"], np.c_[i, i + 1], "text", 1.2, .55, front="near")
                 self.prepare_animation(r["lines"])
-            if o["shocks"] and len(r["shocks"]):
+            air = self.airflow(r)
+            if o["shocks"] and air is not None:
+                S = airview.shock_surfaces(air)
+                if len(S[1]):
+                    v.mesh("w_shock", *S, "weak", opacity=.35, light=False)
+            elif o["shocks"] and len(r["shocks"]):
                 v.points("w_shock", r["shocks"], "weak", 2, False)
+            if o["vortices"] and air is not None:
+                Vx, Fx = airview.vortices(air, size)
+                if len(Fx):
+                    v.mesh("w_vortex", Vx, Fx, "s3", opacity=.45, light=True)
+            if o["contours"] and air is not None:
+                C, segs, _ = airview.contours(air)
+                if len(segs):
+                    v.lines("w_contour", C, segs, "accent", 1.0, .8)
             if o["arrows"]:
                 F = np.asarray(r["force"])
                 at = np.asarray(r["centre"], float)
@@ -820,6 +911,7 @@ class WindTab(QWidget):
                 v.mesh("w_cg_plane", np.array([[cg[0], y0, z0], [cg[0], y1, z0], [cg[0], y1, z1], [cg[0], y0, z1]]), np.array([[0, 1, 2], [0, 2, 3]]),
                        "accent", opacity=.12, light=False)                 # the station of the centre of gravity, across the span
                 v.label("w_cg_text", top, "Centre of gravity")
+        if not r:
             self.key_text.setText("No airflow for these settings yet.")
         self.scale.setVisible(r is not None)
         if o["edges"]:

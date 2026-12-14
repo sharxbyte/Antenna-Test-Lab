@@ -44,7 +44,17 @@ jobs:
       - name: Install Inno Setup
         run: choco install innosetup --no-progress -y
 
+      # The runner has no OpenGL beyond 1.1, so the self-check's window (VTK inside Qt) crashed the program (v0.1.4).
+      # Mesa's software OpenGL (llvmpipe), installed system-wide, stands in for a graphics card.
+      - name: Install software OpenGL
+        uses: pyvista/setup-headless-display-action@v5
+        with:
+          pyvista: "false"
+          install-mesa3d-offscreen: "false"
+
       - name: Build the Rust module, the program, self-check and the installer
+        env:
+          LP_NUM_THREADS: "0"
         run: python build.py
 
       - name: Package

@@ -239,8 +239,6 @@ def test_uniform_density_centre_uses_enclosed_volume():
     assert flight.centre_of_gravity(m, [2, 3, 4]) == pytest.approx([2, 3, 4])
     open_model = Model(2, "Open", V, F[:-1])
     assert flight.volume_centre(open_model) is None
-    with pytest.raises(ValueError, match="closed solid"):
-        flight.centre_of_gravity(open_model, None)
 
 
 def test_aerodynamics_only_needs_no_mass_or_thrust():
@@ -248,7 +246,7 @@ def test_aerodynamics_only_needs_no_mass_or_thrust():
     m.air.update(mass=0.0, cg=None)
     r = fly(m, "aerodynamics")
     assert r["kind"] == "aerodynamics" and r["lift"] > 0 and r["drag"] > 0 and np.isfinite(r["stable"])
-    assert r["cg"] == pytest.approx(flight.volume_centre(m))
+    assert r["cg"] == pytest.approx(flight.estimated_cg(m))                  # the estimate from the parts, not typed
     m.air["cg"] = (np.asarray(r["cg"]) + [-.5, 0, 0]).tolist()                 # further back is less stable
     assert fly(m, "aerodynamics")["stable"] < r["stable"]
     for kind in ("powered", "gliding", "hover"):

@@ -30,3 +30,6 @@ desktop.ini
 
 # Third-party papers (copyrighted; kept locally only)
 sources/
+
+# Benchmark papers kept for test validation only, not distributed
+docs/*.pdf

@@ -248,6 +248,7 @@ class Project:
         """Cheap copy for undo: arrays are shared because they are never changed in place."""
         return replace(self, site=replace(self.site, strokes=list(self.site.strokes), layers=[list(q) for q in self.site.layers],
                                                 cover_strokes=list(self.site.cover_strokes), cover_import=list(self.site.cover_import),
+                                                weather_zones=list(self.site.weather_zones),
                                                 weather=dict(self.site.weather)),
                        items=[replace(i, pos=list(i.pos), path=json.loads(json.dumps(i.path)), sens=dict(i.sens),
                                       listens=list(i.listens), spin=dict(i.spin)) for i in self.items],

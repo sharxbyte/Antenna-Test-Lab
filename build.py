@@ -1,7 +1,8 @@
 """Compiles the program with Nuitka into dist/RCSTestRange, runs its self-check, then makes the Windows installer.
 
 The installer needs Inno Setup 6 (ISCC.exe); without it the step is skipped with a message. `build.py installer` makes only
-the installer, from an existing dist/RCSTestRange.
+the installer, from an existing dist/RCSTestRange. `build.py wsl-wheels` downloads only the Linux wheels for the fine
+solver's venv inside WSL (requirements-wsl.txt) into build/wsl_wheels, which a run from source then uses offline.
 
 Needs requirements-dev.txt, a C compiler (Visual Studio Build Tools) and Rust (rustup, stable), for the compiled
 drawing module in native/, which is built and installed first so the program carries it.
@@ -19,9 +20,9 @@ import quiet
 
 ROOT = Path(__file__).parent
 OUT = ROOT / "dist" / "RCSTestRange"
-VERSION = "0.1.4"
+VERSION = "0.1.5"
 LICENSE_DISTRIBUTIONS = {
-    "embreex", "imagecodecs", "lxml", "manifold3d", "networkx", "numpy",
+    "embreex", "gmsh", "imagecodecs", "lxml", "manifold3d", "networkx", "numpy",
     "platformdirs", "pyopencl", "pytools", "pyside6essentials", "scipy",
     "shiboken6", "tifffile", "trimesh", "typingextensions", "vtk",
 }
@@ -94,6 +95,53 @@ def copy_rust_licenses():
         raise RuntimeError("Rust crates without a license file: " + ", ".join(missing))
 
 
+WSL_WHEELS = ROOT / "build" / "wsl_wheels"
+
+
+def wsl_wheels():
+    """Linux wheels for the fine solver's venv inside WSL (requirements-wsl.txt), so the program can set it up offline."""
+    shutil.rmtree(WSL_WHEELS, ignore_errors=True)
+    platforms = [x for p in ("manylinux_2_28_x86_64", "manylinux_2_17_x86_64", "manylinux2014_x86_64") for x in ("--platform", p)]
+    subprocess.run([sys.executable, "-m", "pip", "download", "--quiet", "--only-binary=:all:", *platforms, "--python-version", "3.12",
+                    "--implementation", "cp", "--abi", "cp312", "--abi", "abi3", "--abi", "none", "--no-deps",
+                    "-r", str(ROOT / "requirements-wsl.txt"), "-d", str(WSL_WHEELS)], check=True)
+    names = {w.name.split("-")[0].lower().replace("_", "-") for w in WSL_WHEELS.glob("*.whl")}
+    want = {l.split("==")[0].strip().lower().replace("_", "-") for l in (ROOT / "requirements-wsl.txt").read_text(encoding="utf-8").splitlines()
+            if l.strip() and not l.startswith("#")}
+    if want - names:
+        raise RuntimeError("No Linux wheel downloaded for: " + ", ".join(sorted(want - names)))
+    return WSL_WHEELS
+
+
+def copy_wsl_wheels():
+    """The WSL wheels and their licence texts, taken from inside each wheel."""
+    import zipfile
+    target = OUT / "wsl_wheels"
+    shutil.copytree(wsl_wheels(), target)
+    shutil.copy2(ROOT / "requirements-wsl.txt", OUT / "requirements-wsl.txt")
+    missing = []
+    for w in sorted(target.glob("*.whl")):
+        with zipfile.ZipFile(w) as z:
+            texts = [n for n in z.namelist() if ".dist-info/" in n and Path(n).name.casefold().startswith(("license", "licence", "copying", "notice"))
+                     or ".dist-info/licenses/" in n and not n.endswith("/")]
+            if not texts:
+                missing.append(w.name)
+            for n in texts:
+                dest = OUT / "third-party-licenses" / "wsl" / w.name.split("-")[0] / Path(n).name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(z.read(n))
+    if missing:
+        raise RuntimeError("WSL wheels without a licence text: " + ", ".join(missing))
+
+
+def copy_gmsh():
+    """gmsh.py looks for its DLL beside itself, which in the compiled program is the program's own folder."""
+    import gmsh
+    if not gmsh.libpath or not Path(gmsh.libpath).is_file():
+        raise RuntimeError("gmsh's library was not found; install requirements.txt")
+    shutil.copy2(gmsh.libpath, OUT / Path(gmsh.libpath).name)
+
+
 def iscc():
     """Path of Inno Setup's compiler, or None."""
     found = shutil.which("ISCC")
@@ -125,7 +173,7 @@ def main():
     cmd = [sys.executable, "-m", "nuitka", "--standalone", "--assume-yes-for-downloads", "--enable-plugin=pyside6",
            "--msvc=latest", "--windows-console-mode=attach", "--output-dir=build", "--output-filename=RCSTestRange.exe", "--windows-icon-from-ico=data/icon.ico",
            "--include-data-dir=data=data", "--include-package=rcsrange", "--include-package=embreex",
-           "--include-package=OCP", "--include-module=rcsrange_native", "--include-package=pyopencl", "--include-package-data=pyopencl",
+           "--include-package=OCP", "--include-module=rcsrange_native", "--include-module=gmsh", "--include-package=pyopencl", "--include-package-data=pyopencl",
            "--include-module=vtkmodules.vtkRenderingOpenGL2", "--include-module=vtkmodules.vtkRenderingFreeType",
            "--include-module=vtkmodules.util.numpy_support", "--include-data-files=LICENSE=LICENSE",
            "--product-name=Radar Cross Section Test Program", "--file-description=Radar Cross Section Test Program",
@@ -138,6 +186,8 @@ def main():
     shutil.move(ROOT / "build" / "main.dist", OUT)
     copy_third_party_licenses()
     copy_rust_licenses()
+    copy_gmsh()
+    copy_wsl_wheels()
     licenses = OUT / "third-party-licenses"
     if not licenses.is_dir() or not any(path.is_file() for path in licenses.rglob("*")):
         raise RuntimeError("The compiled distribution is missing third-party license texts")
@@ -148,4 +198,9 @@ def main():
 
 
 if __name__ == "__main__":
-    installer() if sys.argv[1:] == ["installer"] else main()
+    if sys.argv[1:] == ["installer"]:
+        installer()
+    elif sys.argv[1:] == ["wsl-wheels"]:
+        print("Linux wheels for WSL in", wsl_wheels())
+    else:
+        main()

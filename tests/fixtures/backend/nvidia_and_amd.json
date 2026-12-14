@@ -1,0 +1,22 @@
+{
+  "system": "win32",
+  "opencl": [
+    {
+      "vendor": "Advanced Micro Devices, Inc.",
+      "name": "gfx1100",
+      "memory": 25753026560
+    },
+    {
+      "vendor": "NVIDIA Corporation",
+      "name": "NVIDIA GeForce RTX 3070",
+      "memory": 8589934592
+    }
+  ],
+  "opencl_error": null,
+  "nvidia_smi": "NVIDIA GeForce RTX 3070, 8192\n",
+  "rocm_smi": null,
+  "hipinfo": "\n--------------------------------------------------------------------------------\ndevice#                           0\nName:                             AMD Radeon RX 7900 XTX\npciBusID:                         3\npciDeviceID:                      0\npciDomainID:                      0\nmultiProcessorCount:              48\nmaxThreadsPerMultiProcessor:      2048\nisMultiGpuBoard:                  0\nclockRate:                        2482 Mhz\nmemoryClockRate:                  1250 Mhz\nmemoryBusWidth:                   384\ntotalGlobalMem:                   23.98 GB\ntotalConstMem:                    2147483647\nsharedMemPerBlock:                64.00 KB\ncanMapHostMemory:                 1\nregsPerBlock:                     196608\nwarpSize:                         32\nl2CacheSize:                      6291456\ncomputeMode:                      0\nmaxThreadsPerBlock:               1024\nmaxThreadsDim.x:                  1024\nmaxThreadsDim.y:                  1024\nmaxThreadsDim.z:                  1024\nmaxGridSize.x:                    2147483647\nmaxGridSize.y:                    65536\nmaxGridSize.z:                    65536\nmajor:                            11\nminor:                            0\nconcurrentKernels:                1\ncooperativeLaunch:                0\ncooperativeMultiDeviceLaunch:     0\nisIntegrated:                     0\nmaxTexture1D:                     16384\nmaxTexture2D.width:               16384\nmaxTexture2D.height:              16384\nmaxTexture3D.width:               2048\nmaxTexture3D.height:              2048\nmaxTexture3D.depth:               2048\nhostNativeAtomicSupported:        1\nisLargeBar:                       0\nasicRevision:                     0\nmaxSharedMemoryPerMultiProcessor: 64.00 KB\nclockInstructionRate:             1000.00 Mhz\narch.hasGlobalInt32Atomics:       1\narch.hasGlobalFloatAtomicExch:    1\narch.hasSharedInt32Atomics:       1\narch.hasSharedFloatAtomicExch:    1\narch.hasFloatAtomicAdd:           1\narch.hasGlobalInt64Atomics:       1\narch.hasSharedInt64Atomics:       1\narch.hasDoubles:                  1\narch.hasWarpVote:                 1\narch.hasWarpBallot:               1\narch.hasWarpShuffle:              1\narch.hasFunnelShift:              0\narch.hasThreadFenceSystem:        1\narch.hasSyncThreadsExt:           0\narch.hasSurfaceFuncs:             0\narch.has3dGrid:                   1\narch.hasDynamicParallelism:       0\ngcnArchName:                      gfx1100\npeers:                            \nnon-peers:                        device#0 \n\nmemInfo.total:                    23.98 GB\nmemInfo.free:                     23.84 GB (99%)\n\n",
+  "kfd": false,
+  "dri": false,
+  "errors": []
+}

@@ -1,17 +1,15 @@
 # Roadmap
 
-Everything listed here is unfinished. Finished features are removed, so what the program does today is in the [User Guide](docs/USER_GUIDE.md). Where a feature already works in part, its line says what works now. Where each unfinished feature will go in the window is in [UI.md](UI.md), and the equations are in [docs/PROGRAM_NOTES.md](docs/PROGRAM_NOTES.md).
+This file is the source of truth for what is planned. It lists unfinished work only: a feature is removed once it works and its tests pass, and what the program does today is in the [User Guide](docs/USER_GUIDE.md). Where a feature already works in part, its line says what works now. Where each unfinished feature will go in the window is in [UI.md](UI.md), and the equations are in [docs/PROGRAM_NOTES.md](docs/PROGRAM_NOTES.md).
 
-Where part of a feature exists, the line says what works now. The current priorities are:
+The current priorities are:
 
 1. Airflow accuracy, including the effect of open intake and exhaust passages ([section 9](#9-wind-tunnel)).
 2. Radar accuracy and the virtual chamber ([section 4](#4-radar-calculation)).
-3. Outside solvers: SU2 for the wind tunnel ([section 15](#15-outside-solvers-and-compute-backends)).
+3. Wind tunnel fine runs: PyFR next to the craft, its accuracy at round noses ([section 15](#15-outside-solvers-and-compute-backends)).
 4. Ground types, rivers, local weather and rough wind on the range ([section 14](#14-range-ground-water-and-weather)).
 
 Aircraft geometry stays static. Control surfaces, engine operation and thrust calculation are out of scope.
-
-**Next version: 0.1.5.** Everything unfinished below, including the wind-tunnel profiling and turbulence items carried over from 0.1.2 and 0.1.4, is planned for 0.1.5 (decided 2026-12-14). What is finished is described in the [User Guide](docs/USER_GUIDE.md).
 
 **Contents**
 
@@ -30,14 +28,14 @@ Aircraft geometry stays static. Control surfaces, engine operation and thrust ca
 - [13. Libraries for this work](#13-libraries-for-this-work)
 - [14. Range ground, water and weather](#14-range-ground-water-and-weather)
 - [15. Outside solvers and compute backends](#15-outside-solvers-and-compute-backends)
-- [16. Section 15 implementation milestones](#16-section-15-implementation-milestones)
+- [16. Order of work for section 15](#16-order-of-work-for-section-15)
 
 ## 1. Shape editing and import
 
 **Import**
 
 - [ ] Wrap a mesh that has large missing areas. *Now: every hole gets a flat or a pointed lid, whatever its size, and the widest one is shown.*
-- [ ] Name an aircraft's front after an import. *Now: a level, mirror-symmetric, roughly delta-shaped model is turned nose-first on import, with a note (user, 2026-12-14; built, test queued). Other models keep +x as the front until you choose another.*
+- [ ] Find the front of models that are not level, mirror-symmetric deltas. *Now: those are turned nose-first on import, with a note. Other models keep +x as the front until you choose another.*
 - [ ] Colours and materials of 3MF files. *Now: only the shape and its size are read.*
 - [ ] Distinguish rounded profiles (smooth) from faceted profiles (flat) on imported meshes—including raw STL / 3D-printable triangle meshes that lack CAD topology or smooth normals—by using dihedral/crease-angle thresholds to detect sharp edges/facets while smoothing low-angle curved regions, with a user override/tolerance setting.
 - [ ] Choose the edge-wave method from radius ÷ wavelength. Sharp-edge theory stops being valid as the radius approaches a wavelength. *Now: a warning when a curve's radius is below a wavelength.*
@@ -128,7 +126,7 @@ Air only, with no sonar, from a stationary condition to Mach 2.3. Aircraft geome
 **Performance and visualization**
 
 - [ ] Add turbulence to the wind-tunnel animation when the solver provides a defensible turbulence field. *Now: the solver does not provide one.*
-- [ ] Profile Quick and Fine runs, model and tile loading, viewport rendering, tile-stack preview and propagation, GPU use, and terrain responsiveness; optimize measured bottlenecks. Add a compiled backend (including Rust) where benchmarks show it is worthwhile (user approved, 2026-12-12). *Now: `native/` (Rust, on by default, numpy fallback, View menu switch) builds turned parts, clouds, airflow dashes and terrain brush strokes. Range animation frame 46 → 2 ms (batching; Rust and numpy equal); 2,000 brush strokes on 10,000 points 130 → 2 ms. Still to profile: Quick/Fine runs, tile-stack preview, GPU use. Model import (2.2 s for 0.7 M faces) is spent in trimesh.*
+- [ ] Profile Quick and Fine runs, model and tile loading, viewport rendering, tile-stack preview and propagation, GPU use, and terrain responsiveness; optimize measured bottlenecks. Add a compiled backend (including Rust) where benchmarks show it is worthwhile. *Now: `native/` (Rust, on by default, numpy fallback, View menu switch) builds turned parts, clouds, airflow dashes and terrain brush strokes. Range animation frame 46 → 2 ms (batching; Rust and numpy equal); 2,000 brush strokes on 10,000 points 130 → 2 ms. Still to profile: Quick/Fine runs, tile-stack preview, GPU use. Model import (2.2 s for 0.7 M faces) is spent in trimesh.*
 
 **Accuracy.** How our methods differ from other programs, with the tests behind each item, is in [PROGRAM_NOTES.md](docs/PROGRAM_NOTES.md#wind-tunnel-how-other-programs-differ). Largest effect first.
 
@@ -140,19 +138,12 @@ Air only, with no sonar, from a stationary condition to Mach 2.3. Aircraft geome
 - [ ] Tunnel turbulence as an input that moves the point where smooth flow ends. *Now: one fixed formula (Michel), or a rough strip.*
 - [ ] Finer cells only where the air changes fast. *Now: fine cells fill a whole box around the model.*
 - [ ] Use the normal force printed in NASA TM-4645 (Appendix D, run 84) in place of the figures read from its graph. They agree within 0.003.
-- [ ] Upright fins and open space between parts in the quick method (user, 2026-12-14). *Now: built, test queued. When filling in would add more than 3% to the volume, the quick method panels the model's own surface and finds trailing edges at any sweep. On testplane the drag from lift is still too high and needs checking.*
-- [ ] Centre of gravity estimated from the model's parts (user, 2026-12-14). Wings and fins are hollow, skin and ribs: Raymer's mass per m² of exposed area, wing 49 and tails 27 kg/m². The fuselage takes 24 kg/m² of wetted area, centred at 0.42 to 0.45 of its length. Both from Scholz, lecture 10, Table 10.2 p. 10-8 and Fig. 10.8 p. 10-19. Parts are told apart by their thickness. *Now: built, tests queued. It replaces the uniform-density volume centre. Engines, landing gear, systems, fuel and load are left out; you can move the centre.*
+- [ ] Centre of gravity: engines, landing gear, systems, fuel and load. *Now: hollow wings and fins and a weighted fuselage, from Scholz lecture 10; you can move the centre.*
 - [ ] Runs on the graphics card first, falling back to the processor only when no supported GPU path is available or when memory/backend limits require it; keep cell resolution high rather than dropping to a coarse grid by default. *Now: processor runs have 25 times fewer cells, which is too coarse for thin wings.*
 
-**Surface airflow and vortices.** *Now: pressure in colour, airflow lines, and arrows for the whole air force and lift.*
+**Surface airflow and vortices.** *Now: pressure, lift or forward force in colour, lift along the span, airflow lines (drawn on the graphics card), shock sheets, Mach lines and vortices, and arrows for the whole air force and lift.*
 
-- [ ] Quick method: lines of the air that start ahead of the model and run on behind it, from the panel solution (user, 2026-12-14). *Now: built, test queued. It matches the exact panel potential within 2%. The run time on testplane is not measured yet.*
-- [ ] Centre of gravity drawn with its label above the model, a line down through the centre and a faint plane across the span (user, 2026-12-14). *Now: built, test queued.*
-
-- [ ] **Lift** in colour: the upward force on each part of the surface, with a curve of lift along the span. Parts that push down are marked.
-- [ ] **Forward force and drag** in colour: which parts of the surface pull the model forward and which hold it back
 - [ ] **Turbulence** in colour: smooth, turbulent, or broken away from the surface, each with its own pattern. The wing-section boundary layer supplies this first, and the turbulence model replaces it later.
-- [ ] **Vortices** in the air around the model, found with the Q-criterion (Hunt, Wray and Moin 1988). Detailed method only
 
 **Done when:**
 
@@ -164,7 +155,7 @@ Air only, with no sonar, from a stationary condition to Mach 2.3. Aircraft geome
 
 ## 10. Measurement and release
 
-- [ ] Windows installer: try an install and uninstall on a clean PC. *Now: GitHub builds the setup on each `v*` tag ([release.yml](.github/workflows/release.yml)); it uninstalls the previous version first and installs per-user into the same folder. 0.1.4 to be installed over a fresh machine state here; a clean second PC is still untried.*
+- [ ] Windows installer: try an install and uninstall on a clean PC. *Now: GitHub builds the setup on each `v*` tag ([release.yml](.github/workflows/release.yml)); it uninstalls the previous version first and installs per-user into the same folder. A clean second PC is still untried.*
 
 ## 11. Missing material data
 
@@ -227,7 +218,8 @@ Never fill a gap with a guess. Sources to try are in [coverage.csv](data/materia
 | Flat plate at wide angles | Full-wave solution in Bempp-cl |
 | Wedge | Sommerfeld and Macdonald exact solutions |
 | Corner reflectors | Baldauf 1991 measurements. *Now: peak formulas only* |
-| NASA almond, ogive, double ogive, cone-sphere | Woo 1993 measurements |
+| NASA almond, ogive, double ogive, cone-sphere | Woo 1993 measurements. *Almond done against the Austin RCS Benchmark Suite (set IIIA, 3.5 to 10.25 GHz): within 4 to 5 dB average in VV and 7 to 10 dB in HH; the tip-on travelling wave and the lobes from the tip are missing ([§4](#4-radar-calculation))* |
+| Austin RCS Benchmark Suite: PRIME aircraft (closed and open ducts), camera boxes with ducts, plates | The suite's integral-equation references and measurements, with `tests/bench_austin.py`. The data stay outside the repository |
 | Simple shapes | Open RCS and POFACETS, same inputs |
 | Textured tiles | openEMS |
 | Landy absorber | Landy 2008 |
@@ -254,13 +246,14 @@ Never fill a gap with a guess. Sources to try are in [coverage.csv](data/materia
 | Solid shapes, sketches and outlines | [OCP](https://github.com/CadQuery/OCP), already in use | Apache-2.0 |
 | Wing-section reference | [XFOIL](https://web.mit.edu/drela/Public/web/xfoil/) | GPL |
 | Full-wave volume reference | [openEMS](https://github.com/thliebig/openEMS) | GPL-3.0 |
-| Compressible & viscous wind-tunnel CFD solver | [SU2](https://github.com/su2code/SU2) | LGPL-2.1 |
-| Unstructured volume meshing for SU2 | [gmsh](https://gmsh.info/) (via Python API) | GPL-2.0+ |
+| Fine wind-tunnel solver next to the craft, on the graphics card (HIP or CUDA) in WSL | [PyFR](https://www.pyfr.org/) 3.1, pinned in `requirements-wsl.txt` | BSD-3-Clause |
+| MPI for PyFR in WSL | `mpi4py` 4.1 with the `mpich` 5.0 wheel | BSD-3-Clause; MPICH licence |
+| Volume meshes for PyFR | [gmsh](https://gmsh.info/) 4.15 (Python API, in `requirements.txt`) | GPL-2.0+ |
 | Sound in elastic solids, reference | Not chosen | |
 
 ## 14. Range ground, water and weather
 
-Requested 2026-12-14. A rough simulation, far coarser than the wind tunnel: seconds, not minutes. Imported and hand-made features share one data layer, so nothing is held twice.
+A rough simulation, far coarser than the wind tunnel: seconds, not minutes. Imported and hand-made features share one data layer, so nothing is held twice.
 
 **What exists now.** Ground types (`ground.py`, `data/terrain/ground_types.csv`, roughness from WMO-No. 8 p. I.5-13): an imported WorldCover grid, imported OpenStreetMap areas, areas drawn with the lasso and rivers cut into the heights, each on top of the one before. Trees and town block sight up to 10 m (estimated as ten times their roughness length) outside a 30 m clearing round each sensor. Radar bounces use each place's ground. Map latitude and longitude are kept and saved, or typed. "Get the weather here" fills the weather and the wind from Open-Meteo. The wind at 10 m and the air temperature are drawn over the ground, by the hill rule of Taylor and Lee (1984, eqs. 10 and 14) or by that wind made mass-consistent (`rangewind.py`). Lasers, optical and infrared weapons lose range in haze, fog, cloud and rain (`defence._sees`, `air.light_loss`).
 
@@ -278,7 +271,7 @@ Requested 2026-12-14. A rough simulation, far coarser than the wind tunnel: seco
 
 ## 15. Outside solvers and compute backends
 
-Decided with the user on 2026-12-14. Heavy calculations run outside the window's drawing loop. Each writes its result to one compact file (NPZ containing explicit **volume** data—points, cells, velocity, pressure, density, Mach number, turbulence—and **surface** data—surface face/boundary tags, surface vertex/cell indices, wall pressure / Cp, wall shear / skin friction, and integrated forces), and the window draws lines, shocks, surface maps, and colours from that file.
+Heavy calculations run outside the window's drawing loop. Each writes its result to one compact file (NPZ containing explicit **volume** data—points, cells, velocity, pressure, density, Mach number, turbulence—and **surface** data—surface face/boundary tags, surface vertex/cell indices, wall pressure / Cp, wall shear / skin friction, and integrated forces), and the window draws lines, shocks, surface maps, and colours from that file.
 
 **Rules**
 
@@ -287,47 +280,22 @@ Decided with the user on 2026-12-14. Heavy calculations run outside the window's
 - Every solver run follows the resource limits in `AGENTS.md` (`.claude/guardrails.py`): below-normal priority, at most min(logical cores − 4, physical cores − 2) threads, a free-memory check before starting, one heavy job at a time, and less than 90% of the card's memory.
 - Enforce mesh size and memory guards before and during meshing/solving: cap target cell count per quality preset, estimate RAM/VRAM before launch, and warn or downscale if a mesh would exceed memory limits or risk desktop lockups.
 
-**Compute backends**
+**Fine solver: PyFR in WSL.** PyFR does not run on Windows (it needs `fcntl`), so it runs in a Python 3.12 venv inside WSL (Ubuntu 24.04), on the graphics card through HIP (AMD, ROCm for WSL) or CUDA (NVIDIA, CUDA for WSL), or on the processor (OpenMP) as a last resort. The program itself stays on Windows. The installer carries the pinned Linux wheels (`wsl_wheels/`, from `build.py wsl-wheels`), so setting up the venv needs no network. *Now: `wslpyfr.py` checks a distribution, sets up the venv and builds PyFR commands; `backend.py` picks the card, and `solvers.py` runs jobs within the limits above. A PyFR run on the RX 7900 XTX through HIP works.*
 
-- [ ] A detector that reports `Cuda`, `Rocm` or `Cpu` without assuming a maker. It probes the OpenCL platforms, `nvidia-smi`, and `rocm-smi` or `hipInfo`; on Linux it also checks `/dev/kfd` and `/dev/dri`. It prefers GPU builds first, falling back to CPU only as a last resort. Tests use recorded probe outputs, so they pass on a computer with no graphics card. *Now: `gpu.device()` picks the OpenCL card with the most compute units.*
-- [ ] One interface for outside solvers (prepare the case, run, follow progress, stop, read results), with three runners: a native process (the default), WSL2 and a container (optional). *Now: none.*
+**Wind tunnel: the fine solver next to the craft**
 
-**Wind tunnel: SU2 replaces the detailed method**
+*Now: one angle per run, each starting from the air of the nearest angle done; even cells in the OpenCL solver (grading was measured worse, see PROGRAM_NOTES); Fine runs mesh the layer touching the craft with gmsh and solve it with PyFR, its outer sides set from the OpenCL solution; the air and the skin are written to an NPZ file, from which the window draws shock sheets, Mach lines and vortices. Map weather is animated on the graphics card with weather-zone brushes, and the range uses multipath by ground type at each bounce.*
 
-- [ ] Default to downloading the most recent GPU-enabled SU2 build from `su2code/SU2` on GitHub on first use (with automatic fallback to a compatible CPU/MPI build only if no GPU-enabled build is available for the detected platform/backend). The program asks first, checks its hash, keeps it in the user's application data and shows its licence (LGPL-2.1). Not bundled in the installer.
-- [ ] Mesh the air around the model with gmsh (`pip`, GPL-2.0 or later, in `requirements.txt`): tetrahedra, finer near the surface and in the wake, with the far field at least 20 body lengths away, respecting smooth vs. faceted surface regions (including STL/3D-printable inputs) and enforcing max cell-count and RAM/VRAM guards.
-- [ ] Write the SU2 case and run it: Euler for shocks, and Spalart–Allmaras for friction and stall. Export both volume fields and surface boundary/wall quantities + force history into the NPZ interchange file.
-- [ ] Draw from that file: lines of the air ahead of, past and behind the model, shock surfaces, surface pressure/forces/boundary state, and contours.
-- [ ] Angle sweeps: each angle starts from the solution of the angle before it.
-- [ ] Measure time and accuracy against the current detailed method on the NACA 0012, the 65° delta wing and testplane. *Now: the detailed method takes up to 21 minutes for 5 angles at 12 million cells on an RX 7900 XTX.*
-- [ ] Then remove the detailed method from the Wind Tunnel. The "Detailed method" accuracy items in section 9 close, or move to SU2's settings. *Until SU2 passes section 9's checks, both stay.*
-
-**Range: simple weather for the eye**
-
-The large map's critical features are the radar heatmap, flight paths with detection, and ground editing or coordinate import. The Wind Tunnel is the only place airflow is calculated in detail; weather on the map is drawn for the eye and no flight result depends on it (user, 2026-12-14).
-
-- [ ] A basic weather animation over the large map on our OpenCL code: clouds and rain carried along by the wind, from grid inputs (Open-Meteo on a grid; weather radar where an open source exists). No airflow is solved over the terrain. Brush areas for weather zones, beside the existing brushes for height, water and ground type.
-- [ ] It runs without stopping the window, and turns off on computers without a graphics card.
-
-**Radar: chamber and range**
-
-The scaled test in the anechoic room is the program's high-detail simulation. The large map uses the range's own, lighter radar calculation.
-
-*Now: the chamber is a 20 m cube by default (1 to 100 m), with one emitter and the model on a turntable. On the range, rain, fog and cloud loss, ground bounce by ground type, line of sight with ground cover, and detection already work.*
-
-- [ ] Optional OpenCL kernels for scatter over the range, wherever profiling shows the processor is the bottleneck.
-- [ ] Multipath over the range from the ground type at each bounce, beyond the one flat-earth bounce used now.
+- [ ] Fine runs: pressure at a round nose on a faceted skin. *Now: cp about 1.7 at the nose of the 3 m test wing, where 1.06 is right (Mach 0.5); the lift is within 15% of theory. Order 2 in PyFR, which would cure it, diverges after a few steps on these meshes.*
+- [ ] Fine runs on testplane: gmsh cannot mesh the layer (overlapping facets, or past the time limit, at its thin trailing edges), so the OpenCL result is shown with a note. Try a surface remesh before the volume mesh, or thickening trailing edges thinner than a cell.
+- [ ] Measure time and accuracy on the NACA 0012, the 65° delta wing and testplane against today's detailed method. *Now: the 3 m test wing's Fine run takes about 70 s on an RX 7900 XTX, lift 9% under Helmbold's; testplane's Normal run takes 119 s (lift 0.30 at Mach 0.3, 4°).*
 
 **Done when:**
 
 - With no graphics card, the backend tests pass from recorded probe outputs, and the program falls back to the processor cleanly.
-- SU2 downloads, installs and runs from the Wind Tunnel with no other step, and passes section 9's checks.
+- A Fine run on testplane at one angle finishes in minutes on the RX 7900 XTX, with PyFR next to the craft and the OpenCL solver elsewhere, and passes section 9's checks.
 - The weather animation keeps the range view at its normal frame rate on the RX 7900 XTX.
 
-## 16. Section 15 implementation milestones
+## 16. Order of work for section 15
 
-Implement Section 15 in three isolated milestones so each layer is verified before building on top of it:
-
-1. **Milestone 1 — Backend Detector & Guardrailed Solver Runner:** Build the `Cuda` / `Rocm` / `Cpu` backend detector (with recorded-probe unit tests that pass with no GPU) and the unified outside-solver interface (`native` default, `WSL2`, and `container` runners) enforcing `.claude/guardrails.py` (`BelowNormal` priority, thread cap, free-RAM check, single active heavy job, and less than 90% GPU/VRAM usage).
-2. **Milestone 2 — Bounded `gmsh` Mesher, SU2 Downloader/Runner & NPZ Pipeline:** Implement hash-verified SU2 download/installation (preferring the latest GPU-enabled `su2code/SU2` release with CPU/MPI fallback), `gmsh` meshing with smooth-vs.-faceted STL handling and cell-count/memory guards, SU2 Euler + Spalart–Allmaras execution with angle warm-starts, and NPZ export containing both volume and surface data for lines, shocks, and surface rendering, verified first on the NACA 0012 baseline before running full sweeps and retiring the old detailed solver.
-3. **Milestone 3 — OpenCL Range Weather & Radar Profiling:** Add the OpenCL large-map weather animation (with weather zone brushes, non-blocking execution, and clean disable when no GPU is present) along with optional OpenCL scatter kernels and multi-bounce ground-type multipath on the range where profiling shows a CPU bottleneck.
+1. **Fine solver accuracy:** meshing testplane's layer, a cure for the high nose pressure on faceted skins (smoothing the skin before meshing, or a stable order 2), then the timing and accuracy table for the NACA 0012, the 65° delta wing and testplane.

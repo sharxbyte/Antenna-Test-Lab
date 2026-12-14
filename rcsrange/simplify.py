@@ -562,14 +562,15 @@ def auto(m, job=None, progress=lambda x: None, stop=lambda: False):
     return j.measured(_mirrored(m, j.run(0.0, flat=False)))
 
 
-def thin(V, F, most=MANY, progress=lambda x: None):
-    """A huge mesh made lighter on the way in: (V, F, distance used). Surfaces move by no more than that distance."""
+def thin(V, F, most=MANY, progress=lambda x: None, distance=None):
+    """A huge mesh made lighter on the way in: (V, F, distance used). Surfaces move by no more than that distance.
+    With `distance` given, faces are merged up to that distance whatever their number."""
     size = float(np.linalg.norm(np.ptp(V, axis=0)))
     i = _unique_faces(V, F)
     V2, F2, _, n, _ = closed_up(V, F[i], False)
     ids = np.r_[np.zeros(n, int), np.full(len(F2) - n, -1)]
     x, names = _solid(V2, F2, ids)
-    for k in (1e-5, 2e-5, 5e-5, 1e-4, 2e-4, 5e-4, 1e-3):
+    for k in ((distance / size,) if distance else (1e-5, 2e-5, 5e-5, 1e-4, 2e-4, 5e-4, 1e-3)):
         y = x.simplify(k * size)
         if y.num_tri() <= most:
             break

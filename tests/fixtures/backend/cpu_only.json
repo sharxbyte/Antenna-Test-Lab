@@ -1,0 +1,11 @@
+{
+  "system": "win32",
+  "opencl": [],
+  "opencl_error": "LogicError: clGetPlatformIDs failed: PLATFORM_NOT_FOUND_KHR",
+  "nvidia_smi": null,
+  "rocm_smi": null,
+  "hipinfo": null,
+  "kfd": false,
+  "dri": false,
+  "errors": []
+}

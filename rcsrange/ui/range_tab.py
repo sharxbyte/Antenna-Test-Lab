@@ -8,7 +8,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem,
                                QMenu, QMessageBox, QProgressBar, QPushButton, QSplitter, QToolTip, QStackedWidget, QVBoxLayout, QWidget)
 
-from .. import air, defence, route, simulate
+from .. import air, defence, route, simulate, sky
 from . import effects, markers
 from ..const import C0
 from ..model import face_geometry
@@ -309,6 +309,7 @@ class RangeTab(QWidget):
             P.field("Clouds up to", Number(w["cloud_top"], "m", 1, 0, 20_000, 0, fn=sky("cloud_top")))
             P.field("Water in the cloud", Number(w["cloud_water"], "g/m³", 1, 0, 5, 3, fn=sky("cloud_water")))
             P.field("Sky covered", Number(w["cloud_cover"], "%", 1, 0, 100, 0, fn=sky("cloud_cover", True)))
+        self.zone_tools(P, s)
         if w["fog"] or w["cloud"]:
             gaps = w["cloud"] and w["cloud_cover"] < air.CEILING
             P.add(label("Radar loses a little in fog and cloud, more at higher frequencies. Weapons that need to see the aircraft lose far more."
@@ -452,7 +453,7 @@ class RangeTab(QWidget):
     def draw_tool(self, kind, pt, left):
         """The area lasso and the river tool."""
         g = self.ground_at(pt)
-        if self.brush == "area":
+        if self.brush in ("area", "zone"):
             if kind == "press" and left and g is not None:
                 self.drawing = [g[:2]]
             elif kind == "move" and left and self.drawing and g is not None:
@@ -460,7 +461,14 @@ class RangeTab(QWidget):
                     self.drawing.append(g[:2])
             elif kind == "release" and self.drawing:
                 pts, self.drawing = self.drawing, []
-                if len(pts) >= 3:
+                if len(pts) >= 3 and self.brush == "zone":
+                    self.win.begin("Draw a weather zone")
+                    s = self.p.site
+                    s.weather_zones = s.weather_zones + [["zone", self.zone_weather(), [list(map(float, q)) for q in pts]]]
+                    self.win.touch()
+                    self.build_site()
+                    self.draw()
+                elif len(pts) >= 3:
                     self.win.begin("Draw ground type")
                     s = self.p.site
                     s.cover_strokes = s.cover_strokes + [["area", self.cover_type, [list(map(float, q)) for q in pts]]]
@@ -481,11 +489,40 @@ class RangeTab(QWidget):
             Q = np.c_[P, self.p.site.surface(P[:, 0], P[:, 1]) + 2]
             n = len(Q)
             segs = np.c_[np.arange(n - 1), np.arange(1, n)]
-            if self.brush == "area":
+            if self.brush in ("area", "zone"):
                 segs = np.r_[segs, [[n - 1, 0]]]
             self.view.lines("drawing", Q, segs, "accent", 3, front=True)
         self.view.redraw()
         return True
+
+    def zone_weather(self):
+        return {"rain": float(self.zone_rain), "cloud_cover": float(self.zone_cover)}
+
+    def zone_tools(self, P, s):
+        """Weather zones: areas drawn on the map with their own rain and cloud, for the moving weather only."""
+        if not hasattr(self, "zone_rain"):
+            self.zone_rain, self.zone_cover = 10.0, 100.0
+        b = P.add(button("Draw a weather zone", lambda: self.pick_tool("zone"), checkable=True))
+        b.setChecked(self.brush == "zone")
+        P.field("Rain in the zone", Number(self.zone_rain, "mm per hour", 1, 0, 200, 1, fn=lambda v: setattr(self, "zone_rain", v)))
+        P.field("Sky covered in the zone", Number(self.zone_cover, "%", 1, 0, 100, 0, fn=lambda v: setattr(self, "zone_cover", v)))
+        if self.brush == "zone":
+            P.add(label("Drag round the area on the ground. Its rain and cloud are set from the two values above when you let go. "
+                        "Esc puts the tool down.", "warn"))
+        if s.weather_zones:
+            n = len(s.weather_zones)
+            P.add(label(f"Drawn: {n} weather zone{'s' * (n != 1)}. Later zones lie over earlier ones.", "muted"))
+            P.add(button("Remove last zone", lambda: self.remove_zone()))
+        P.add(label("Zones change only the moving weather on the map, which needs a graphics card. Radar and weapon losses use "
+                    "the weather above." if sky.available() else
+                    "No graphics card was found, so the weather on the map stands still and zones are not shown.", "muted"))
+
+    def remove_zone(self):
+        self.win.begin("Remove a weather zone")
+        self.p.site.weather_zones = self.p.site.weather_zones[:-1]
+        self.win.touch()
+        self.build_site()
+        self.draw()
 
     def weather_tools(self, P, s):
         if not hasattr(self, "weather_when"):
@@ -1419,8 +1456,7 @@ class RangeTab(QWidget):
 
     def keep_moving(self):
         """Run the idle clock while this tab shows Site or Objects, and something on the range moves."""
-        moves = any(i.kind in ("radar", "receiver", "sonar", "defence") for i in self.p.items) or self.p.site.weather.get("rain") \
-            or self.p.site.weather.get("cloud")
+        moves = any(i.kind in ("radar", "receiver", "sonar", "defence") for i in self.p.items) or sky.any_weather(self.p.site)
         if self.anim and moves and self.tabs.index() != 2 and self.isVisible():
             self.idle.start()
         else:
@@ -1516,23 +1552,57 @@ class RangeTab(QWidget):
         return float(np.linalg.norm(np.asarray(P) - v.eye()) * np.tan(np.radians(v.camera.GetViewAngle() / 2)) * 2 / max(v.height(), 1))
 
     def draw_weather(self):
-        """Rain or snow, fog and cloud around where the camera looks."""
+        """Rain or snow, fog and cloud around where the camera looks: carried by the wind on the graphics card when there
+        is one and animation is on (sky.Sky), else standing still."""
         v = self.view
         v.remove("wx")
-        w = {**air.CLEAR, **self.p.site.weather}
+        site = self.p.site
+        w = {**air.CLEAR, **site.weather}
         c = v.focus()
         half = float(np.clip(.8 * v.distance(), 100.0, 60_000.0))
-        ground = lambda x, y: self.p.site.surface(x, y)
-        drops = effects.falling(w, c, half, ground, self.anim_time())
+        ground = lambda x, y: site.surface(x, y)
+        moving = self.anim and sky.available() and sky.any_weather(site)
+        if moving:
+            self.draw_sky(w, c, half)
+        else:
+            self.sky = None
+            self.draw_still_weather(w, c, half, ground)
+        for j, (V, F, op) in enumerate(effects.fog(w, c, half, ground)):
+            v.mesh(f"wxfog{j}", V, F, "hidden", opacity=op, light=False)
+
+    def draw_sky(self, w, c, half):
+        """The moving weather: rebuilt when the weather, its zones, the wind or the ground change."""
+        site, v, t = self.p.site, self.view, self.anim_time()
+        key = repr((site.weather, site.weather_zones, site.wind, site.wind_dir, site.strokes, id(site.map), site.kind))
+        if getattr(self, "sky", None) is None or self.sky_key != key:
+            self.sky, self.sky_key, self.sky_t = sky.Sky(site), key, t
+        dt = t - self.sky_t
+        self.sky_t = t
+        got = self.sky.frame(c[:2], half, dt if 0 <= dt <= 1 else 0.0)            # a jump of the clock moves nothing
+        P, shown = got["rain"]
+        if shown.any():
+            P = P[shown]
+            if w["temp"] <= 0:
+                v.points("wxsnow", P, "text", 3)
+            else:
+                g = site.surface(P[:, 0], P[:, 1])
+                v.lines("wxrain", *effects.streaks(P[:, 0], P[:, 1], P[:, 2], g, self.sky.top), "outside", 1, .55)
+        P, shown = got["cloud"]
+        if shown.any():
+            P = P[shown]
+            mesh = effects.puffs(P[:, 0], P[:, 1], P[:, 2], self.sky.base, self.sky.cloud_top, half)
+            v.mesh("wxcloud", *mesh, "text", opacity=.35 + .3 * float(shown.mean()), smooth=True)
+
+    def draw_still_weather(self, w, c, half, ground):
+        v = self.view
+        drops = effects.falling(w, c, half, ground, self.anim_time() if self.anim else 0.0)
         if drops:
             kind, V, S = drops
             if kind == "rain":
                 v.lines("wxrain", V, S, "outside", 1, .55)
             else:
                 v.points("wxsnow", V, "text", 3)
-        for j, (V, F, op) in enumerate(effects.fog(w, c, half, ground)):
-            v.mesh(f"wxfog{j}", V, F, "hidden", opacity=op, light=False)
-        cl = effects.clouds(w, c, half, self.anim_time())
+        cl = effects.clouds(w, c, half, self.anim_time() if self.anim else 0.0)
         if cl:
             v.mesh("wxcloud", *cl, "text", opacity=.35 + .3 * w["cloud_cover"] / 100, smooth=True)
 
@@ -1593,7 +1663,7 @@ class RangeTab(QWidget):
     def mouse(self, kind, pt, buttons, mods):
         tab = self.tabs.index()
         left = bool(buttons & Qt.MouseButton.LeftButton)
-        if tab == 0 and self.brush in ("area", "river"):
+        if tab == 0 and self.brush in ("area", "river", "zone"):
             return self.draw_tool(kind, pt, left)
         if tab == 0 and self.brush:
             if kind in ("press", "move") and left:

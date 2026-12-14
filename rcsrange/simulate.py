@@ -443,7 +443,7 @@ def _pair(p, t, o, X, R, under, e, r, body, tick, warn, warm=None, only=None):
                     b0 = np.degrees(np.arcsin(np.clip(along[i, 2], -1, 1)))
                     toward = lambda v, it=it, b0=b0: 10 ** (-float(beam_loss(np.degrees(np.arcsin(v[2])) - b0, it.beam_el)) / 20)
                 pol = e.pol if it is e or r.rx_pol == "same" else r.rx_pol
-                L -= 20 * np.log10(max(air.ground_factor(site, q[i], X[i], e.freq, pol, toward), 1e-3))
+                L -= 20 * np.log10(max(air.multipath(site, q[i], X[i], d, g, e.freq, pol, toward)[0], 1e-3))
             loss[i] += L * (2 if mono else 1)
             blocked[i] |= b
     a1, b1 = _off_beam(e, le, t)
@@ -486,7 +486,8 @@ def _pair(p, t, o, X, R, under, e, r, body, tick, warn, warm=None, only=None):
     elif sonar:
         warn.append(f"{e.name}: sound is assumed to travel in straight lines")
     if not sonar and site.reflect:
-        warn.append("Ground reflection treats the ground as level where the signal bounces")
+        warn.append("Ground reflection: every slope between the two ends that mirrors one toward the other, each with its own "
+                    "ground type; the ground across the path is taken as level")
     hit = ok & (margin >= 0)
     state[ok] = WEAK
     state[ok & outside] = OUTSIDE

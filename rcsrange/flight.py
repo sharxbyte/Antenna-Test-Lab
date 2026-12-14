@@ -51,7 +51,11 @@ def mass_parts(m):
     """A rough split of the model into hollow wings and fins and a fuselage, by the thickness under each face.
 
     Returns (face centres, face masses in kg, fuselage faces). Wings and tails are skins with ribs: each face carries half
-    the figure for exposed planform, as a wing has two skins. Upright thin faces are fins, at the tail figure."""
+    the figure for exposed planform, as a wing has two skins. The thickness under a face is the shortest of: straight in,
+    and two pairs of rays tilted 35 degrees, a pair counting only when both its rays are short (the far skin is near on
+    both sides; a corner, such as the rim of a fuselage's end, is near on one side only). A thin part is a fin, at the
+    tail figure, when it runs across sideways: the face's normal minus the far skin's normal, which points through the
+    part even at a rounded leading edge, is nearly level. Otherwise it is a wing."""
     mesh = m.mesh()
     c, n, a = mesh.triangles_center, mesh.face_normals, mesh.area_faces
     start = c - n * 1e-6 * max(m.size(), 1e-9)
@@ -59,14 +63,23 @@ def mass_parts(m):
     u /= np.linalg.norm(u, axis=1)[:, None]
     w = np.cross(n, u)
     k, s_ = np.cos(np.radians(35)), np.sin(np.radians(35))
-    deep = np.full(len(c), np.inf)
-    for d in (-n, -k * n + s_ * u, -k * n - s_ * u, -k * n + s_ * w, -k * n - s_ * w):   # the shortest way through: a wing's
-        hit, ray, _ = mesh.ray.intersects_location(start, d, multiple_hits=False)          # tip is thin, though its middle
-        deep[ray] = np.minimum(deep[ray], np.linalg.norm(hit - start[ray], axis=1))        # runs the whole span
+    rays = (-n, -k * n + s_ * u, -k * n - s_ * u, -k * n + s_ * w, -k * n - s_ * w)
+    far = np.full((5, len(c)), np.inf)
+    other = np.zeros((5, len(c)), np.int64)
+    for i, d in enumerate(rays):
+        hit, ray, tri = mesh.ray.intersects_location(start, d, multiple_hits=False)
+        far[i, ray] = np.linalg.norm(hit - start[ray], axis=1)
+        other[i, ray] = tri
+    ways = np.stack([far[0], np.maximum(far[1], far[2]), np.maximum(far[3], far[4])])
+    pick = ways.argmin(0)
+    deep = ways[pick, np.arange(len(c))]
     deep[~np.isfinite(deep)] = 0.0
     lo, hi = m.V.min(0), m.V.max(0)
     body = deep > THICK * max(hi[0] - lo[0], hi[1] - lo[1])
-    fin = ~body & (np.abs(n[:, 2]) < .3)
+    first = np.array([0, 1, 3])[pick]                                       # a pair's two rays see the same far skin
+    way = n - n[other[first, np.arange(len(c))]]
+    way /= np.maximum(np.linalg.norm(way, axis=1), 1e-12)[:, None]
+    fin = ~body & (np.abs(way[:, 2]) < .3)
     kg = a * np.where(body, FUSELAGE_KG_M2, np.where(fin, TAIL_KG_M2, WING_KG_M2) / 2)
     return c, kg, body
 

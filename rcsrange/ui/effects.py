@@ -89,11 +89,16 @@ def falling(weather, centre, half, ground, t):
     if snow:
         w = .01 * half * np.sin(2 * np.pi * (t / 3 + phase * 7))
         return "snow", np.c_[x + w, y + w * .6, z], None
-    L = .05 * H
+    return "rain", *streaks(x, y, z, g, H)
+
+
+def streaks(x, y, z, g, H):
+    """Rain drops at (x, y, z) over ground g as short slanting lines, for a column H high: (V, segs)."""
+    n, L = len(x), .05 * H
     V = np.empty((2 * n, 3))
     V[0::2] = np.c_[x, y, z]
     V[1::2] = np.c_[x - .1 * L, y, np.maximum(z - L, g)]
-    return "rain", V, np.arange(2 * n).reshape(-1, 2)
+    return V, np.arange(2 * n).reshape(-1, 2)
 
 
 def fog(weather, centre, half, ground, n=16, layers=3):
@@ -124,10 +129,17 @@ def clouds(weather, centre, half, t):
         return None
     x, y, h = _box(centre, half, n, 11)
     x = centre[0] - half + (x - centre[0] + half + t * half / 120) % (2 * half)
+    return puffs(x, y, base + (top - base) * .3 * h, base, top, half)
+
+
+def puffs(x, y, z, base, top, half):
+    """Cloud puffs of three lumps each, their bases at (x, y, z): (V, F) of one mesh, or None with none."""
+    n = len(x)
+    if not n:
+        return None
     r = min(max(top - base, half / 12), half / 5)
     a = np.linspace(0, np.pi, 7)
     lump = np.c_[np.sin(a), .7 * (1 - np.cos(a))]                 # one unit lump, scaled per copy
-    z = base + (top - base) * .3 * h
     bases = np.stack([np.c_[x, y, z], np.c_[x + .8 * r, y + .2 * r, z], np.c_[x - .7 * r, y - .3 * r, z + .1 * r]], 1)
     scales = np.tile([r, .7 * r, .6 * r], n)                       # three lumps to a puff
     return native.lathes(lump, bases.reshape(-1, 3), scales, [0, 0, 1], 10)

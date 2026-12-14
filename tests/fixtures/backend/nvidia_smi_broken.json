@@ -1,0 +1,19 @@
+{
+  "system": "win32",
+  "opencl": [
+    {
+      "vendor": "Intel(R) Corporation",
+      "name": "Intel(R) UHD Graphics 770",
+      "memory": 13421772800
+    }
+  ],
+  "opencl_error": null,
+  "nvidia_smi": null,
+  "rocm_smi": null,
+  "hipinfo": null,
+  "kfd": false,
+  "dri": false,
+  "errors": [
+    "nvidia-smi exited with 9: NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver."
+  ]
+}

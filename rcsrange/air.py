@@ -183,6 +183,88 @@ def fresnel(eps, grazing, pol):
     return (s - q) / (s + q) if pol == "H" else (eps * s - q) / (eps * s + q)
 
 
+def _surface_eps(site, f, x, y):
+    """(permittivity, RMS roughness) of the ground or water at a point."""
+    sea = bool(site.is_water(x, y))
+    kind = None if sea else site.ground_type(x, y)
+    if kind is not None and kind.radar == "water":                  # a lake or river: fresh water
+        return sea_permittivity(f, site.water_temp, 0.0), site.waves / 4
+    if sea:
+        return sea_permittivity(f, site.water_temp, site.salinity), site.waves / 4
+    return library()[kind.radar if kind else site.ground].props(f)[0], site.rough
+
+
+def multipath(site, a, b, dist, ground, f, pol="V", pattern=None):
+    """Field at b relative to free space, with every bounce off the terrain between a and b: (factor, bounces).
+
+    dist and ground are site.profile(a, b). In the plane through a and b, with the Earth's bulge added to the heights,
+    a bounce is wherever one stretch of the profile mirrors a toward b, both legs clear of the ground. Each takes the
+    reflection of the ground type there (Fresnel), lowered by its roughness and by how far the terrain within its first
+    Fresnel zone strays from a flat slope (Rayleigh: exp(-2 (k s sin g)^2), with s the two added in quadrature), and by
+    the spreading of a curved Earth. On level ground this is the single bounce of ground_factor.
+    """
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    d = np.asarray(dist, float)
+    D = float(d[-1])
+    if D < 1 or not site.reflect:
+        return 1.0, 0
+    bulge = d * (D - d) / (2 * EARTH_R_EFF)
+    h = np.asarray(ground, float) + bulge
+    lam, k = C0 / f, 2 * np.pi * f / C0
+    A, B = np.array([0.0, a[2]]), np.array([D, b[2]])
+    P0, P1 = np.c_[d[:-1], h[:-1]], np.c_[d[1:], h[1:]]
+    t = P1 - P0
+    t /= np.linalg.norm(t, axis=1)[:, None]
+    nrm = np.c_[-t[:, 1], t[:, 0]]                                  # up from each stretch
+    # mirror b in each stretch's line and meet the line from a to that image
+    Bm = B - 2 * ((B - P0) * nrm).sum(1)[:, None] * nrm
+    sa, sb = ((A - P0) * nrm).sum(1), ((Bm - P0) * nrm).sum(1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        w = sa / (sa - sb)
+    P = A + w[:, None] * (Bm - A)
+    along = ((P - P0) * t).sum(1) / np.linalg.norm(P1 - P0, axis=1)
+    hits = np.nonzero((sa > 0) & (w > 0) & (w < 1) & (along >= 0) & (along < 1))[0]
+    total, n, last = 0j, 0, -np.inf
+    for i in hits:
+        p = P[i]
+        d1, d2 = float(p[0]), D - float(p[0])
+        if d1 <= 0 or d2 <= 0:
+            continue
+        clear = True
+        for q, e in ((A, p), (p, B)):                               # both legs above the ground, a little short of the bounce
+            m = (d > min(q[0], e[0]) + 1e-6 * D) & (d < max(q[0], e[0]) - 1e-6 * D)
+            line = q[1] + (e[1] - q[1]) * (d[m] - q[0]) / (e[0] - q[0])
+            if np.any(h[m] > line + .05 * np.sqrt(lam * min(d1, d2))):
+                clear = False
+                break
+        if not clear:
+            continue
+        u = (p - A) / np.linalg.norm(p - A)
+        g = float(np.arcsin(np.clip(-(u * nrm[i]).sum(), -1, 1)))     # grazing angle on that stretch
+        if g <= 0:
+            continue
+        zone = np.sqrt(lam * d1 * d2 / D) / np.sin(g)               # half the first Fresnel zone's length along the ground
+        if p[0] - last < zone:                                      # the same bounce found on the next stretch
+            continue
+        last = p[0]
+        near = np.abs(d - p[0]) <= max(zone, d[1] - d[0])
+        z = np.asarray(ground, float)[near]
+        stray = float(np.std(z - np.polyval(np.polyfit(d[near], z, 1), d[near]))) if near.sum() > 2 else 0.0
+        x, y = a[:2] + (b - a)[:2] * p[0] / D
+        eps, rough = _surface_eps(site, f, x, y)
+        s = np.hypot(rough, stray)
+        r = complex(fresnel(eps, g, pol)) * np.exp(-2 * (k * s * np.sin(g)) ** 2)
+        r /= np.sqrt(1 + 2 * d1 * d2 / (EARTH_R_EFF * D * np.sin(g)))
+        if pattern is not None:
+            dz = p[1] - a[2]
+            ang = np.arctan2(dz, d1)
+            r *= pattern(np.r_[(b - a)[:2] / D * np.cos(ang), np.sin(ang)])
+        extra = np.linalg.norm(p - A) + np.linalg.norm(B - p) - np.linalg.norm(B - A)
+        total += r * np.exp(-1j * k * extra)
+        n += 1
+    return abs(1 + total), n
+
+
 def ground_factor(site, a, b, f, pol="V", pattern=None):
     """Field at b relative to free space, with one bounce off the ground or sea between a and b.
 
