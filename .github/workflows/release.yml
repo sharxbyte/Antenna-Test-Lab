@@ -78,6 +78,11 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+        # A rebuilt tag (the release already published) replaces the release's files instead of failing.
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/RCSTestRange-$VERSION-setup.exe dist/RCSTestRange-$VERSION-windows.zip \
-            dist/RCSTestRange-$VERSION-source.zip --title "$GITHUB_REF_NAME" --generate-notes
+          files="dist/RCSTestRange-$VERSION-setup.exe dist/RCSTestRange-$VERSION-windows.zip dist/RCSTestRange-$VERSION-source.zip"
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" $files --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" $files --title "$GITHUB_REF_NAME" --generate-notes
+          fi

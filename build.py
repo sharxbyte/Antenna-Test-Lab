@@ -8,10 +8,10 @@ Needs requirements-dev.txt, a C compiler (Visual Studio Build Tools) and Rust (r
 drawing module in native/, which is built and installed first so the program carries it.
 """
 import json
+import re
 import shutil
 import subprocess
 import sys
-from importlib.metadata import distributions
 from pathlib import Path
 
 import os
@@ -21,47 +21,186 @@ import quiet
 ROOT = Path(__file__).parent
 OUT = ROOT / "dist" / "RCSTestRange"
 VERSION = "0.1.5"
-LICENSE_DISTRIBUTIONS = {
-    "embreex", "gmsh", "imagecodecs", "lxml", "manifold3d", "networkx", "numpy",
-    "platformdirs", "pyopencl", "pytools", "pyside6essentials", "scipy",
-    "shiboken6", "tifffile", "trimesh", "typingextensions", "vtk",
-}
 # only the parts of imagecodecs that elevation maps use
 CODECS = ["_imcd", "_shared", "_shared_cython", "_zlib", "_deflate", "_lzma", "_zstd", "_lerc", "_jpeg", "_numpy"]
-SKIP = ["matplotlib", "pyvista", "pyvistaqt", "qtpy", "tkinter", "pytest", "IPython", "pymupdf", "onnxruntime", "PIL", "pooch",
+# Left out of the compile, so a build here carries what the GitHub build does: rtree (requirements-wsl.txt), yaml
+# (from pymupdf) and charset_normalizer (from requests) are installed in a development venv and trimesh imports
+# rtree only when present; the program does not need them (v0.1.5 passed its self-check without them).
+SKIP = ["rtree", "yaml", "charset_normalizer", "matplotlib", "pyvista", "pyvistaqt", "qtpy", "tkinter", "pytest", "IPython", "pymupdf", "onnxruntime", "PIL", "pooch",
         "requests", "rich", "tmm", "pytools.test", "mako", "vtkmodules.web", "vtkmodules.tk", "vtkmodules.wx", "vtkmodules.test"]
 
 
-def copy_third_party_licenses():
-    root = OUT / "third-party-licenses"
-    copied = set()
-    for dist in distributions():
-        name = dist.metadata.get("Name", "")
-        key = name.casefold().replace("-", "").replace("_", "").replace(".", "")
-        if key not in LICENSE_DISTRIBUTIONS:
+# --- licence texts -------------------------------------------------------------------------------------------------
+# Every library the program carries needs its licence text beside it (MIT, BSD, Apache, zlib, LGPL and PSF all ask for
+# it). The texts come from each package's wheel; the ones a wheel leaves out are kept in third-party-licenses/ of this
+# repository, with where each came from in its SOURCES.csv. collect_licences() runs first, before the long compile, so
+# a missing text stops the build in its first minute; audit_bundle() then checks every file the compile produced.
+EXTRA = ROOT / "third-party-licenses"
+TEXT = ("license", "licence", "copying", "notice", "copyright")
+# Bundled files that need no licence text: Microsoft's C++ runtime, which its Visual Studio terms let programs carry
+# ("Distributable Code"); SQLite, which is in the public domain.
+NO_TEXT = re.compile(r"(vcruntime140(_1)?|msvcp140(_\d)?|vcomp140|concrt140)(-[0-9a-f]+)?\.dll|sqlite3\.dll", re.I)
+# Python's own files in the compiled program, covered by Python's LICENSE.txt (which lists OpenSSL, libffi, expat,
+# bzip2 and xz too).
+PYTHON = re.compile(r"python3\d*\.dll|lib(crypto|ssl)-3(-x64)?\.dll|libffi-\d+\.dll|_[a-z0-9]+\.pyd|(select|pyexpat|unicodedata|winsound)\.pyd", re.I)
+# The program's own files, and what other steps of this build add.
+OWN = {"RCSTestRange.exe", "LICENSE", "data", "rcsrange_native", "third-party-licenses", "wsl_wheels", "requirements-wsl.txt",
+       "lib"}       # lib/ holds gmsh's library, where the compile puts it
+# Qt's libraries, which come with PySide6.
+QT = re.compile(r"(qt6\w+|pyside6\.abi3|shiboken6\.abi3)\.dll", re.I)
+# Libraries that wheels carry in <package>.libs, and the text in the build's third-party-licenses that covers each.
+VENDORED = {
+    "cadquery_ocp_novtk.libs": [
+        (r"TK\w+", "cadquery-ocp-novtk/OCCT-LICENSE_LGPL_21.txt"), (r"FreeImage", "cadquery-ocp-novtk/FreeImage-license-fi.txt"),
+        (r"freetype", "cadquery-ocp-novtk/freetype-FTL.TXT"), (r"(Iex|IlmThread|OpenEXR|OpenEXRCore)", "cadquery-ocp-novtk/openexr-LICENSE"),
+        (r"Imath", "cadquery-ocp-novtk/Imath-LICENSE.md"), (r"jpeg8", "cadquery-ocp-novtk/libjpeg-turbo-LICENSE"),
+        (r"lcms2", "cadquery-ocp-novtk/lcms2-LICENSE"), (r"Lerc", "cadquery-ocp-novtk/lerc-LICENSE"),
+        (r"liblzma", "cadquery-ocp-novtk/liblzma-LICENSE"), (r"libpng16", "cadquery-ocp-novtk/libpng-LICENSE"),
+        (r"(libsharpyuv|libwebp|libwebpmux)", "cadquery-ocp-novtk/libwebp-LICENSE"), (r"openjp2", "cadquery-ocp-novtk/openjpeg-LICENSE"),
+        (r"openjph", "cadquery-ocp-novtk/openjph-LICENSE"), (r"raw", "cadquery-ocp-novtk/LibRaw-COPYRIGHT"),
+        (r"tiff", "cadquery-ocp-novtk/libtiff-LICENSE"), (r"zlib", "cadquery-ocp-novtk/zlib-LICENSE"),
+        (r"zstd", "cadquery-ocp-novtk/zstd-LICENSE"), (r"deflate", "cadquery-ocp-novtk/libdeflate-LICENSE")],
+    "embreex.libs": [(r"embree4", "embreex/embree-LICENSE.txt"), (r"tbb12", "embreex/oneTBB-LICENSE.txt")],
+    "numpy.libs": [(r"libscipy_openblas64_", "numpy/LICENSE.txt")],
+    "scipy.libs": [(r"libscipy_openblas", "scipy/LICENSE.txt")],
+    "pyopencl.libs": [(r"opencl", "pyopencl/LICENSE")],
+    "vtk.libs": [(r"viskores", "vtk/ThirdParty/viskores/vtkviskores/viskores/LICENSE.txt"),
+                 (r"openxr_loader", "vtk/openxr_loader-LICENSE"), (r"vtk", "vtk/Copyright.txt")],
+}
+
+
+def _key(name):
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def distributions_carried():
+    """The installed distributions requirements.txt pulls in (with their own requirements), less those whose modules
+    the compile leaves out (SKIP). {key: Distribution}."""
+    from importlib.metadata import distribution
+    from packaging.requirements import Requirement
+    todo = [Requirement(l.strip()).name for l in (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()
+            if l.strip() and not l.startswith("#")]
+    seen = {}
+    while todo:
+        name = todo.pop()
+        if _key(name) in seen:
             continue
-        for entry in dist.files or ():
-            parts = list(entry.parts)
-            filename = entry.name.casefold()
-            if not any(part.casefold() == "licenses" for part in parts) and not filename.startswith(
-                ("license", "licence", "copying", "notice")
-            ):
-                continue
-            source = Path(dist.locate_file(entry))
-            if not source.is_file():
-                continue
-            info = next((i for i, part in enumerate(parts) if part.casefold().endswith(".dist-info")), None)
-            if info is not None:
-                parts = parts[info + 1:]
-            if parts and parts[0].casefold() == "licenses":
-                parts = parts[1:]
-            target = root / name / Path(*(parts or [entry.name]))
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
-            copied.add(key)
-    missing = sorted(LICENSE_DISTRIBUTIONS - copied)
+        dist = seen[_key(name)] = distribution(name)
+        todo += [r.name for r in map(Requirement, dist.requires or ()) if r.marker is None or r.marker.evaluate({"extra": ""})]
+    skip = {s.split(".")[0] for s in SKIP if "." not in s}
+    out = {}
+    for key, dist in seen.items():
+        tops = (dist.read_text("top_level.txt") or "").split() or [p.parts[0].split(".")[0] for p in dist.files or () if len(p.parts) > 1
+                                                                    and not p.parts[0].endswith((".dist-info", ".data"))]
+        if tops and all(t in skip for t in tops):
+            continue
+        out[key] = dist
+    return out
+
+
+def python_texts(dist):
+    """{relative path: source file} of a distribution's licence texts, from its wheel, else from EXTRA."""
+    found = {}
+    for entry in dist.files or ():
+        parts = list(entry.parts)
+        if not any(p.casefold() == "licenses" for p in parts) and not entry.name.casefold().startswith(TEXT):
+            continue
+        source = Path(dist.locate_file(entry))
+        if not source.is_file():
+            continue
+        info = next((i for i, p in enumerate(parts) if p.casefold().endswith(".dist-info")), None)
+        parts = parts[info + 1:] if info is not None else parts
+        if parts and parts[0].casefold() == "licenses":
+            parts = parts[1:]
+        parts = [p for p in parts if p != ".."]
+        found[Path(*(parts or [entry.name]))] = source
+    return found
+
+
+def extra_texts(name):
+    """{relative path: file} kept in this repository for a package whose wheel has none, or carries libraries more."""
+    folder = next((p for p in EXTRA.iterdir() if p.is_dir() and _key(p.name) == _key(name)), None) if EXTRA.is_dir() else None
+    return {p.relative_to(folder): p for p in folder.rglob("*") if p.is_file()} if folder else {}
+
+
+def copy_third_party_licenses(dest):
+    """Licence texts of every carried distribution, and Python's, into dest/<name>/. Raises naming any without one."""
+    missing = []
+    for key, dist in sorted(distributions_carried().items()):
+        name = dist.metadata["Name"]
+        texts = {**python_texts(dist), **extra_texts(name)}
+        if not texts:
+            missing.append(f"{name} {dist.version}")
+        for rel, src in texts.items():
+            (dest / name / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dest / name / rel)
+    shutil.copy2(EXTRA / "SOURCES.csv", dest / "SOURCES.csv")
+    python = Path(sys.base_prefix) / "LICENSE.txt"
+    if not python.is_file():
+        missing.append(f"Python ({python})")
+    else:
+        (dest / "Python").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(python, dest / "Python" / "LICENSE.txt")
     if missing:
-        raise RuntimeError("Missing third-party license texts for: " + ", ".join(missing))
+        raise RuntimeError("No licence text for: " + ", ".join(missing) + ". Add it to third-party-licenses/ with its source in SOURCES.csv")
+
+
+def check_vendored(dest):
+    """Every library in an installed <package>.libs folder has a rule in VENDORED, and the text it names is in dest."""
+    import site
+    carried = distributions_carried()
+    bad = []
+    for base in map(Path, site.getsitepackages()):
+        for libs in base.glob("*.libs"):
+            if _key(libs.name[:-5]) not in carried:
+                continue
+            rules = VENDORED.get(libs.name)
+            for dll in libs.glob("*.dll"):
+                if NO_TEXT.fullmatch(dll.name):
+                    continue
+                stem = dll.name[:-4]
+                text = next((t for pat, t in rules or () if re.match(pat, stem, re.I)), None)
+                if text is None:
+                    bad.append(f"{libs.name}/{dll.name} (no rule in build.VENDORED)")
+                elif not (dest / text).is_file():
+                    bad.append(f"{libs.name}/{dll.name} ({text} missing)")
+    if bad:
+        raise RuntimeError("Bundled libraries without a licence text: " + ", ".join(bad))
+
+
+def audit_bundle(out, dest):
+    """Every top-level file and folder of the compiled program is ours, Python's, Qt's, needs no text, or belongs to a
+    carried distribution whose texts are in dest."""
+    from importlib.metadata import packages_distributions
+    owners = {m: [_key(d) for d in ds] for m, ds in packages_distributions().items()}
+    carried = distributions_carried()
+    have = {_key(p.name) for p in dest.iterdir() if p.is_dir()}
+    bad = []
+    for item in sorted(out.iterdir()):
+        name = item.name
+        if name in OWN or NO_TEXT.fullmatch(name) or PYTHON.fullmatch(name):
+            continue
+        if QT.fullmatch(name):
+            if "pyside6-essentials" not in have:
+                bad.append(name)
+            continue
+        module = name[:-5] if name.endswith(".libs") else re.split(r"[.-]", name)[0]
+        keys = owners.get(module) or [_key(module)]
+        if not any(k in carried and k in have for k in keys):
+            bad.append(name)
+    if bad:
+        raise RuntimeError("Files in the compiled program with no licence text accounted for: " + ", ".join(bad) +
+                           ". Add the package to requirements.txt, or a rule to build.py (OWN, NO_TEXT, PYTHON, QT)")
+
+
+def collect_licences(dest):
+    """All licence texts the program needs, into dest; raises if any is missing."""
+    shutil.rmtree(dest, ignore_errors=True)
+    dest.mkdir(parents=True)
+    copy_third_party_licenses(dest)
+    check_vendored(dest)
+    copy_rust_licenses(dest / "rust")
+    copy_wsl_licences(dest / "wsl")
 
 
 def native_module():
@@ -74,8 +213,8 @@ def native_module():
     subprocess.run([sys.executable, "-m", "pip", "install", "--force-reinstall", "--no-deps", str(wheel)], cwd=ROOT, check=True)
 
 
-def copy_rust_licenses():
-    """License texts of every Rust crate in native/Cargo.lock, into third-party-licenses/rust/<crate>-<version>."""
+def copy_rust_licenses(dest):
+    """License texts of every Rust crate in native/Cargo.lock, into dest/<crate>-<version>."""
     meta = json.loads(subprocess.run(["cargo", "metadata", "--format-version", "1", "--locked", "--manifest-path", "native/Cargo.toml"],
                                      cwd=ROOT, check=True, capture_output=True, text=True).stdout)
     missing = []
@@ -87,7 +226,7 @@ def copy_rust_licenses():
         if not found:
             missing.append(f"{pkg['name']} {pkg['version']} ({pkg.get('license')})")
             continue
-        target = OUT / "third-party-licenses" / "rust" / f"{pkg['name']}-{pkg['version']}"
+        target = dest / f"{pkg['name']}-{pkg['version']}"
         target.mkdir(parents=True, exist_ok=True)
         for f in found:
             shutil.copy2(f, target / f.name)
@@ -113,55 +252,31 @@ def wsl_wheels():
     return WSL_WHEELS
 
 
-def sdist_licences(name, version):
-    """Licence texts from a package's source archive on PyPI, for a wheel that leaves them out (siphash24 1.9 keeps its
-    two, Apache-2.0 and LGPL-2.1-or-later, in LICENSES/ of the source only). The archive is checked against PyPI's
-    SHA-256. Returns {file name: bytes}."""
-    import hashlib
-    import io
-    import json
-    import tarfile
-    import urllib.request
-    info = json.load(urllib.request.urlopen(f"https://pypi.org/pypi/{name}/{version}/json", timeout=60))
-    src = [f for f in info["urls"] if f["packagetype"] == "sdist" and f["filename"].endswith(".tar.gz")]
-    if not src:
-        return {}
-    data = urllib.request.urlopen(src[0]["url"], timeout=120).read()
-    if hashlib.sha256(data).hexdigest() != src[0]["digests"]["sha256"]:
-        raise RuntimeError(f"The source archive of {name} {version} does not match PyPI's SHA-256")
-    out = {}
-    with tarfile.open(fileobj=io.BytesIO(data)) as t:
-        for m in t.getmembers():
-            parts = m.name.split("/")
-            if m.isfile() and len(parts) >= 2 and (parts[1].casefold() == "licenses" or len(parts) == 2 and
-                                                    parts[1].casefold().startswith(("license", "licence", "copying", "notice"))):
-                out[parts[-1]] = t.extractfile(m).read()
-    return out
-
-
 def copy_wsl_wheels():
-    """The WSL wheels and their licence texts, taken from inside each wheel."""
-    import zipfile
-    target = OUT / "wsl_wheels"
-    shutil.copytree(wsl_wheels(), target)
+    """The WSL wheels beside the program, for the fine solver's venv inside WSL."""
+    shutil.copytree(wsl_wheels(), OUT / "wsl_wheels")
     shutil.copy2(ROOT / "requirements-wsl.txt", OUT / "requirements-wsl.txt")
+
+
+def copy_wsl_licences(dest):
+    """Licence texts of the WSL wheels, from inside each wheel, else from third-party-licenses/<name>/."""
+    import zipfile
+    wheels = WSL_WHEELS if any(WSL_WHEELS.glob("*.whl")) else wsl_wheels()
     missing = []
-    for w in sorted(target.glob("*.whl")):
+    for w in sorted(wheels.glob("*.whl")):
         with zipfile.ZipFile(w) as z:
-            texts = [n for n in z.namelist() if ".dist-info/" in n and Path(n).name.casefold().startswith(("license", "licence", "copying", "notice"))
+            names = [n for n in z.namelist() if ".dist-info/" in n and Path(n).name.casefold().startswith(TEXT)
                      or ".dist-info/licenses/" in n and not n.endswith("/")]
-            found = {Path(n).name: z.read(n) for n in texts}
-        if not found:
-            name, version = w.name.split("-")[:2]
-            found = sdist_licences(name, version)
+            found = {Path(n).name: z.read(n) for n in names}
+        name = w.name.split("-")[0]
+        found = found or {str(rel): p.read_bytes() for rel, p in extra_texts(name).items()}
         if not found:
             missing.append(w.name)
         for n, data in found.items():
-            dest = OUT / "third-party-licenses" / "wsl" / w.name.split("-")[0] / n
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(data)
+            (dest / name / n).parent.mkdir(parents=True, exist_ok=True)
+            (dest / name / n).write_bytes(data)
     if missing:
-        raise RuntimeError("WSL wheels without a licence text: " + ", ".join(missing))
+        raise RuntimeError("WSL wheels without a licence text: " + ", ".join(missing) + ". Add it to third-party-licenses/")
 
 
 def copy_gmsh():
@@ -199,6 +314,7 @@ def installer():
 
 
 def main():
+    collect_licences(ROOT / "build" / "licence-check")    # a missing text stops the build here, not after the compile
     native_module()
     cmd = [sys.executable, "-m", "nuitka", "--standalone", "--assume-yes-for-downloads", "--enable-plugin=pyside6",
            "--msvc=latest", "--windows-console-mode=attach", "--output-dir=build", "--output-filename=RCSTestRange.exe", "--windows-icon-from-ico=data/icon.ico",
@@ -214,13 +330,10 @@ def main():
         shutil.rmtree(OUT)
     OUT.parent.mkdir(exist_ok=True)
     shutil.move(ROOT / "build" / "main.dist", OUT)
-    copy_third_party_licenses()
-    copy_rust_licenses()
     copy_gmsh()
     copy_wsl_wheels()
-    licenses = OUT / "third-party-licenses"
-    if not licenses.is_dir() or not any(path.is_file() for path in licenses.rglob("*")):
-        raise RuntimeError("The compiled distribution is missing third-party license texts")
+    collect_licences(OUT / "third-party-licenses")
+    audit_bundle(OUT, OUT / "third-party-licenses")
     if quiet.run([OUT / "RCSTestRange.exe", "check"], cwd=OUT.parent):       # hidden, so no window appears
         sys.exit("The self-check failed")
     print("Built", OUT)

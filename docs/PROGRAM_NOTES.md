@@ -401,6 +401,8 @@ Measured 2026-12-13 on the demo range with rain and cloud: animation frame 46.5 
 
 build.py builds the wheel with maturin, installs it, includes `rcsrange_native` in the Nuitka build and copies every crate's license text (from `cargo metadata`) to `third-party-licenses/rust/`.
 
+LICENCE TEXTS IN THE BUILD: everything the program carries is under a licence that asks for its text to go with it (MIT, BSD, Apache, zlib, LGPL, PSF), so the build checks all of it before compiling, not after. `build.collect_licences` (2 s) takes the distributions from requirements.txt and their own requirements, less those left out of the compile; texts come from each wheel, else from `third-party-licenses/` of the repository, where every file is listed in SOURCES.csv with its source and SHA-256 (tests/test_licences.py checks both). `check_vendored` needs a rule in `build.VENDORED` for every DLL a carried wheel keeps in `<package>.libs`, and `audit_bundle`, after the compile, needs every top-level file of the program to be ours, Python's, Qt's or a carried package's. The only files with no text are Microsoft's C++ runtime (Visual Studio "Distributable Code") and SQLite (public domain). After a package upgrade, a new library shows up as a failure in tests/test_licences.py; add its text to `third-party-licenses/` with a SOURCES.csv row.
+
 ## Testing
 - HIDDEN RUNS: quiet.py runs a command on a separate Windows desktop. Its windows cannot appear or take the keyboard and mouse. Use it for pytest, main.py check and built programs.
 

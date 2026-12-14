@@ -9,6 +9,7 @@ coefficient is (p - p_free) / 0.5.
 from __future__ import annotations
 
 import csv
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -151,13 +152,23 @@ def _tets_in_time(V, F, folder, lo, hi, size, gap, near, far, seconds):
     return got
 
 
+def start_gmsh():
+    """gmsh.initialize(), then PATH put back: on Windows gmsh rewrites the process's PATH shorter, with entries cut off
+    part way (2,233 characters became 315 here), which Python's os.environ does not see, so programs started
+    afterwards by name (cargo, git) were not found. Writing os.environ's copy back restores it."""
+    import gmsh
+    gmsh.initialize()
+    if "PATH" in os.environ:
+        os.environ["PATH"] = os.environ["PATH"]
+
+
 def _tets(V, F, folder, lo, hi, size, gap, near, far):
     """gmsh's tetrahedra for one skin, written to folder/layer.msh: (cells, worst gamma, smallest inner radius)."""
     import gmsh
     import trimesh
     skin = folder / "skin.stl"
     trimesh.Trimesh(V, F, process=False).export(skin)
-    gmsh.initialize()
+    start_gmsh()
     try:
         gmsh.option.setNumber("General.Terminal", 0)
         gmsh.option.setNumber("General.NumThreads", 1)            # several threads give a different mesh each run, and the

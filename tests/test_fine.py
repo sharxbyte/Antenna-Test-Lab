@@ -1,4 +1,6 @@
 """The fine solver: PyFR in WSL on a layer of air next to the craft, with the OpenCL solution outside it (ROADMAP §15)."""
+import os
+
 import numpy as np
 import pytest
 
@@ -17,12 +19,24 @@ class Even:
         return np.tile(self.U, (n, 1)), np.zeros(n), np.ones(n), np.ones(n, bool)
 
 
+def test_gmsh_leaves_the_path_programs_are_found_by():
+    import ctypes
+    import gmsh
+    fine.start_gmsh()
+    try:
+        b = ctypes.create_unicode_buffer(1 << 16)
+        ctypes.windll.kernel32.GetEnvironmentVariableW("PATH", b, 1 << 16)
+        assert b.value == os.environ["PATH"]
+    finally:
+        gmsh.finalize()
+
+
 def test_layer_mesh_names_the_skin_and_each_side(tmp_path):
     import gmsh
     V, F = wing(section.naca("0012"), 1.5, 1)
     layer = fine.mesh_layer(V, F, tmp_path, gap=.2, near=1 / 12, far=1 / 4)
     assert 1000 < layer.cells < fine.MOST
-    gmsh.initialize()
+    fine.start_gmsh()
     try:
         gmsh.option.setNumber("General.Terminal", 0)
         gmsh.open(str(tmp_path / "layer.msh"))
