@@ -113,6 +113,32 @@ def wsl_wheels():
     return WSL_WHEELS
 
 
+def sdist_licences(name, version):
+    """Licence texts from a package's source archive on PyPI, for a wheel that leaves them out (siphash24 1.9 keeps its
+    two, Apache-2.0 and LGPL-2.1-or-later, in LICENSES/ of the source only). The archive is checked against PyPI's
+    SHA-256. Returns {file name: bytes}."""
+    import hashlib
+    import io
+    import json
+    import tarfile
+    import urllib.request
+    info = json.load(urllib.request.urlopen(f"https://pypi.org/pypi/{name}/{version}/json", timeout=60))
+    src = [f for f in info["urls"] if f["packagetype"] == "sdist" and f["filename"].endswith(".tar.gz")]
+    if not src:
+        return {}
+    data = urllib.request.urlopen(src[0]["url"], timeout=120).read()
+    if hashlib.sha256(data).hexdigest() != src[0]["digests"]["sha256"]:
+        raise RuntimeError(f"The source archive of {name} {version} does not match PyPI's SHA-256")
+    out = {}
+    with tarfile.open(fileobj=io.BytesIO(data)) as t:
+        for m in t.getmembers():
+            parts = m.name.split("/")
+            if m.isfile() and len(parts) >= 2 and (parts[1].casefold() == "licenses" or len(parts) == 2 and
+                                                    parts[1].casefold().startswith(("license", "licence", "copying", "notice"))):
+                out[parts[-1]] = t.extractfile(m).read()
+    return out
+
+
 def copy_wsl_wheels():
     """The WSL wheels and their licence texts, taken from inside each wheel."""
     import zipfile
@@ -124,12 +150,16 @@ def copy_wsl_wheels():
         with zipfile.ZipFile(w) as z:
             texts = [n for n in z.namelist() if ".dist-info/" in n and Path(n).name.casefold().startswith(("license", "licence", "copying", "notice"))
                      or ".dist-info/licenses/" in n and not n.endswith("/")]
-            if not texts:
-                missing.append(w.name)
-            for n in texts:
-                dest = OUT / "third-party-licenses" / "wsl" / w.name.split("-")[0] / Path(n).name
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(z.read(n))
+            found = {Path(n).name: z.read(n) for n in texts}
+        if not found:
+            name, version = w.name.split("-")[:2]
+            found = sdist_licences(name, version)
+        if not found:
+            missing.append(w.name)
+        for n, data in found.items():
+            dest = OUT / "third-party-licenses" / "wsl" / w.name.split("-")[0] / n
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
     if missing:
         raise RuntimeError("WSL wheels without a licence text: " + ", ".join(missing))
 
