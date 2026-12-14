@@ -23,10 +23,15 @@ Results are estimates based on high-frequency methods, with calculation methods,
 py -3.12 -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
 .venv\Scripts\python main.py
+```
 
-Headless CLI mode: Load a built-in sample range via File > Open example, or run saved projects directly from the terminal without opening the window:
+**Headless CLI mode:** Load a built-in sample range via **File > Open example**, or run saved projects directly from the terminal without opening the window:
 
+```bash
 python main.py simulate project.rcsproj --out results.csv
 python main.py report project.rcsproj --out report.html
-License
-Licensed under the GNU General Public License v3.0 (GPL-3.0). See LICENSE.
+```
+
+## License
+
+Licensed under the GNU General Public License v3.0 (GPL-3.0). See [LICENSE](LICENSE).
