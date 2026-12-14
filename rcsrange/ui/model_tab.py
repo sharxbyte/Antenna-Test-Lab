@@ -1386,10 +1386,21 @@ class ModelTab(QWidget):
         P.field("Material", Choice(names, l.material, lambda v: film(v) if v in films() else self.put_layer("Change material", True, material=v)))
         if wet and outside:
             P.add(label(f"{wet} is under water, so only waterproof materials are offered for this outer layer.", "muted"))
-        P.field("Thickness", Number(l.thickness, "mm", 1000, 1e-5, 1e5, 4, fn=lambda v: self.put_layer("Change thickness", True, thickness=v)))
-        P.field("Carry-through", Number(l.carry, "%", 100, 0, 100, 0, fn=lambda v: self.put_layer("Change carry-through", carry=v))).setToolTip(
-            "100%: relief below shows through, like paint. 0%: the layer fills it and levels off")
-        if l.carry and any(x.textured() for x in self.s.layers[:self.layer_i]):
+        below = any(x.textured() for x in self.s.layers[:self.layer_i])
+        if below or l.flat:
+            P.add(check("Flat fill", l.flat, lambda on: self.put_layer("Flat fill", True, flat=on),
+                        "Fill the texture of the layers below and give this layer a flat top, the thickness below above their highest point"))
+        P.field("Thickness over the highest point" if l.flat else "Thickness",
+                Number(l.thickness, "mm", 1000, 1e-5, 1e5, 4, fn=lambda v: self.put_layer("Change thickness", True, thickness=v)))
+        if l.flat:
+            from ..tile import interfaces
+            z = interfaces(self.s)[0]
+            P.add(label(f"Thickest in the valleys: {(z[self.layer_i + 1] - z[self.layer_i]).max() * 1000:.4g} mm. "
+                        "The layer's own pattern, if any, sits on the flat top.", "muted"))
+        else:
+            P.field("Carry-through", Number(l.carry, "%", 100, 0, 100, 0, fn=lambda v: self.put_layer("Change carry-through", carry=v))).setToolTip(
+                "100%: relief below shows through, like paint. 0%: the layer fills it and levels off")
+        if l.carry and below and not l.flat:
             P.field("Measured", Choice([("Straight up", False), ("Square to the surface", True)], l.even,
                                        lambda v: self.put_layer("Change thickness", even=v))).setToolTip(
                 "Square to the surface suits an even coat, such as paint or plating, over steep relief")

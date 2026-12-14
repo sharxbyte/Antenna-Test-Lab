@@ -123,10 +123,12 @@ class View3D(QVTKRenderWindowInteractor):
         p.SetInterpolationToGouraud() if smooth else p.SetInterpolationToFlat()
         return self._put(name, act)
 
-    def lines(self, name, V, segs, color="grid", width=1.0, opacity=1.0, front=False):
-        """front: True draws over everything, "near" only over the surface the lines lie on."""
+    def lines(self, name, V, segs, color="grid", width=1.0, opacity=1.0, front=False, rgb=None):
+        """front: True draws over everything, "near" only over the surface the lines lie on. rgb: (segments, 3) uint8, a colour for each."""
         d = _poly(V)
         d.SetLines(_cells(segs))
+        if rgb is not None:
+            d.GetCellData().SetScalars(numpy_to_vtk(np.ascontiguousarray(rgb, np.uint8), deep=True))
         m = vtkPolyDataMapper()
         m.SetInputData(d)
         m.SetResolveCoincidentTopologyToPolygonOffset()

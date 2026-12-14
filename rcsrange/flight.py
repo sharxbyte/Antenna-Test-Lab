@@ -39,13 +39,66 @@ def volume_centre(m):
     return centre if np.isfinite(centre).all() else None
 
 
+# Structure mass of a metal transport aircraft, kg per m2: Scholz, Aircraft Design lecture 10 "Mass and Centre of Gravity",
+# Table 10.2 p. 10-8, from Raymer 1989 (transport column). Wings and tails per m2 of exposed planform, the fuselage per m2 wetted.
+WING_KG_M2, TAIL_KG_M2, FUSELAGE_KG_M2 = 49.0, 27.0, 24.0
+FUSELAGE_CG = .435                     # of the fuselage length from its nose: 0.42 to 0.45 for jets with engines under the
+                                       # wings, Scholz Fig. 10.8 p. 10-19 (Marckwardt 1998, from Torenbeek 1988); the middle is used
+THICK = .06                            # a part thicker than this share of the model's length or span is fuselage, not wing or fin
+
+
+def mass_parts(m):
+    """A rough split of the model into hollow wings and fins and a fuselage, by the thickness under each face.
+
+    Returns (face centres, face masses in kg, fuselage faces). Wings and tails are skins with ribs: each face carries half
+    the figure for exposed planform, as a wing has two skins. Upright thin faces are fins, at the tail figure."""
+    mesh = m.mesh()
+    c, n, a = mesh.triangles_center, mesh.face_normals, mesh.area_faces
+    start = c - n * 1e-6 * max(m.size(), 1e-9)
+    u = np.cross(n, np.where(np.abs(n[:, :1]) < .9, [[1.0, 0, 0]], [[0, 0, 1.0]]))
+    u /= np.linalg.norm(u, axis=1)[:, None]
+    w = np.cross(n, u)
+    k, s_ = np.cos(np.radians(35)), np.sin(np.radians(35))
+    deep = np.full(len(c), np.inf)
+    for d in (-n, -k * n + s_ * u, -k * n - s_ * u, -k * n + s_ * w, -k * n - s_ * w):   # the shortest way through: a wing's
+        hit, ray, _ = mesh.ray.intersects_location(start, d, multiple_hits=False)          # tip is thin, though its middle
+        deep[ray] = np.minimum(deep[ray], np.linalg.norm(hit - start[ray], axis=1))        # runs the whole span
+    deep[~np.isfinite(deep)] = 0.0
+    lo, hi = m.V.min(0), m.V.max(0)
+    body = deep > THICK * max(hi[0] - lo[0], hi[1] - lo[1])
+    fin = ~body & (np.abs(n[:, 2]) < .3)
+    kg = a * np.where(body, FUSELAGE_KG_M2, np.where(fin, TAIL_KG_M2, WING_KG_M2) / 2)
+    return c, kg, body
+
+
+def estimated_cg(m):
+    """Centre of gravity of the empty structure, estimated from its parts, or None for a model with no faces.
+
+    Wings and fins are hollow, at their skin's own centre. The fuselage's mass sits at FUSELAGE_CG of its length behind its
+    nose, at the height and side of its skin's centre. Engines, landing gear, systems, fuel and load are left out."""
+    if not len(m.F):
+        return None
+    c, kg, body = mass_parts(m)
+    total = kg.sum()
+    if total <= 0:
+        return None
+    at = (kg[:, None] * c).sum(0) / total
+    if body.any():
+        nose, tail = c[body, 0].max(), c[body, 0].min()
+        fus = (kg[body, None] * c[body]).sum(0) / kg[body].sum()
+        fus[0] = nose - FUSELAGE_CG * (nose - tail)
+        thin = ~body
+        at = (kg[body].sum() * fus + (kg[thin, None] * c[thin]).sum(0)) / total
+    return at if np.isfinite(at).all() else None
+
+
 def centre_of_gravity(m, cg):
-    """Use a typed centre of gravity, or infer one from the model's enclosed volume."""
+    """Use a typed centre of gravity, or estimate one from the model's parts."""
     if cg is not None:
         return np.asarray(cg, float)
-    centre = volume_centre(m)
+    centre = estimated_cg(m)
     if centre is None:
-        raise ValueError("A uniform-density centre of gravity needs a closed solid. Repair the model or enter one manually")
+        raise ValueError("No centre of gravity could be estimated for this model. Enter one manually")
     return centre
 
 

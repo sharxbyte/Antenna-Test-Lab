@@ -149,3 +149,145 @@ def test_route_legs_are_chosen_in_the_panel_and_bent_on_the_map(win):     # noqa
     r.drag_mark(o, what, i, at, QPointF(*xy[0]))                       # bend the leg by dragging its second handle
     p.refresh_routes()
     assert o.path["legs"][0]["h2"] is not None and not np.allclose(np.array(o.path["track"])[:, :2].mean(0), before[:, :2].mean(0))
+
+
+def test_land_sensors_stand_on_level_bases_and_float_at_sea(win):         # noqa: F811
+    r, p = win.range_tab, win.p
+    from rcsrange.terrain import Site
+    old = p.site
+    p.site = Site(kind="mixed", coast=0.0, slope=np.tan(np.radians(30)), land_height=2000.0, depth=100.0)
+    land, sea = p.add_item("radar", 300.0, 0.0), p.add_item("receiver", -300.0, 0.0)
+    r.changed(True)
+    spin(.3)
+    v = r.view
+    from vtkmodules.util.numpy_support import vtk_to_numpy
+    V = vtk_to_numpy(v.actors[f"itembase{land.id}"].GetMapper().GetInput().GetPoints().GetData())
+    n = (len(V) - 1) // 2
+    assert np.ptp(V[n:, 2]) < 1e-3 and V[n:, 2].max() >= V[:n, 2].max() - 1e-3       # level top over a sloping foot
+    assert f"itembase{sea.id}" not in v.actors
+    r.tabs.set(1)
+    r.select(land.id)
+    spin()
+    assert has(r.obj_panel, "Height above its base")
+    assert abs(field(r.obj_panel, "Height above its base").value() - 15) < 1e-6
+    p.items.remove(land)
+    p.items.remove(sea)
+    p.site = old
+    r.changed(True)
+
+
+def test_fly_step_by_step_with_timeline(win):                             # noqa: F811
+    from rcsrange import simulate
+    r, p = win.range_tab, win.p
+    p.sim["samples"] = 9
+    r.tabs.set(2)
+    spin()
+    r.fly()
+    wait(win)
+    assert r.stepper is not None and r.playing
+    r.toggle_play()
+    res = r.result()
+    assert res["done"] == 0 and r.strips.done == 0
+    end = r.stepper.t[4]
+    while r.stepper.done < 5:                               # the clock asks for each step as it gets there
+        r.step_to(end)
+        wait(win)
+    res = r.result()
+    assert res["done"] >= 5 and np.isfinite(np.asarray(res["rows"][0]["sigma"])[:5]).any()
+    r.set_time(end)
+    spin()
+    assert r._flown is not None and len(r._flown[0]) == 5
+    full = simulate.run(p.snapshot())
+    for a, b in zip(full["rows"], res["rows"]):
+        assert np.array_equal(np.asarray(a["state"])[:5], np.asarray(b["state"])[:5])
+    ev = r.strips.events
+    assert all(e["t"] <= r.stepper.t[res["done"] - 1] for e in ev)
+    if ev:                                                    # clicking a marker jumps to its moment
+        from PySide6.QtCore import QPoint
+        from PySide6.QtTest import QTest
+        from PySide6.QtCore import Qt
+        x = r.strips.x_of(ev[0]["t"])
+        QTest.mouseClick(r.strips, Qt.MouseButton.LeftButton, pos=QPoint(round(x), r.strips.RULER + r.strips.MARKS // 2))
+        assert abs(r.t - ev[0]["t"]) < 1e-6
+    p.calc["bounces"] = not p.calc["bounces"]                 # a change to the scene clears it
+    r.build_sim()
+    assert r.stepper is None and r.result() is None
+    p.calc["bounces"] = not p.calc["bounces"]
+
+
+def test_ground_types_rivers_weather_and_wind(win, monkeypatch):           # noqa: F811
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from rcsrange import ground, weather
+    r, p = win.range_tab, win.p
+    r.tabs.set(0)
+    spin()
+    r.view.look([0, 0, 0], 4000, -60, 60)
+    spin()
+    # lasso: drag round an area on the ground
+    r.pick_tool("area")
+    r.cover_type = "forest"
+    c = r.view.project(np.array([[0.0, 0, float(p.site.surface(0, 0))]]))[0][0]
+    ring = [QPointF(c[0] + 80 * np.cos(a), c[1] + 80 * np.sin(a)) for a in np.linspace(0, 2 * np.pi, 16)]
+    r.mouse("press", ring[0], Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    for q in ring[1:]:
+        r.mouse("move", q, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    r.mouse("release", ring[-1], Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier)
+    spin()
+    assert len(p.site.cover_strokes) == 1 and ground.names()[int(p.site.cover(0, 0))] == "forest"
+    assert "covermarks" in r.view.actors
+    win.undo()
+    spin()
+    p = win.p
+    assert not p.site.cover_strokes
+    # river: click its course, then finish
+    r.pick_tool("river")
+    for dx in (-120, 0, 120):
+        r.mouse("press", QPointF(c[0] + dx, c[1]), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    r.finish_river()
+    spin()
+    rv = [k for k in p.site.strokes if k[0] == "river"]
+    assert len(rv) == 1 and rv[0][2] == r.river_width
+    mid = np.mean(rv[0][1], 0)
+    assert ground.names()[int(p.site.cover(*mid))] == "water"
+    # weather: the button stays off until the range has a position; the stand-in service fills it
+    p.site.lat, p.site.lon = 47.0, 8.0
+    monkeypatch.setattr(weather, "fetch", lambda *a, **k: dict(values=dict(temp=-3.0, humidity=80.0, wind=11.0, wind_dir=180.0),
+                                                                time="now UTC", notes=[weather.CREDIT]))
+    r.build_site()
+    r.get_weather()
+    wait(win)
+    assert p.site.weather["temp"] == -3.0 and (p.site.wind, p.site.wind_dir) == (11.0, 180.0)
+    # wind layer
+    r.wind_show = "wind"
+    r.draw_wind()
+    assert "windarrows" in r.view.actors and r.wind_field["u"].shape == (32, 32)
+    assert abs(r.wind_field["v"]).max() > 0 and (r.wind_field["v"] > 0).mean() > .9       # from the south: blowing north
+    r.wind_show = None
+    r.draw_wind()
+    p.site.strokes = [k for k in p.site.strokes if k[0] != "river"]
+    p.site.lat = p.site.lon = None
+    r.build_site()
+
+
+def test_fetch_ground_types_keeps_hand_edits(win, monkeypatch):           # noqa: F811
+    from rcsrange import ground, landcover
+    r, p = win.range_tab, win.p
+    r.tabs.set(0)
+    p.site.lat, p.site.lon = 47.0, 8.0
+    p.site.cover_strokes = [["area", "rock", [[-50, -50], [50, -50], [50, 50], [-50, 50]]]]
+    r.build_site()
+    grid = ground.CoverMap(np.full((5, 5), ground.index("crops"), np.uint8), 1000, 1000, -2000, -2000, "test")
+    monkeypatch.setattr(landcover, "worldcover", lambda *a, **k: grid)
+    monkeypatch.setattr(landcover, "osm", lambda *a, **k: ([["area", "water", [[500, 500], [900, 500], [900, 900], [500, 900]], "osm"]],
+                                                         [([[-1500, 1500], [1500, 1500]], 30.0, "river")]))
+    r.fetch_cover()
+    wait(win)
+    p = win.p
+    names = ground.names()
+    assert names[int(p.site.cover(0, 0))] == "rock" and names[int(p.site.cover(-1000, -1000))] == "crops"
+    assert names[int(p.site.cover(700, 700))] == "water" and names[int(p.site.cover(0, 1500))] == "water"
+    assert sum(k[0] == "river" for k in p.site.strokes) == 1
+    p.site.cover_strokes, p.site.cover_import, p.site.cover_grid = [], [], None
+    p.site.strokes = [k for k in p.site.strokes if k[0] != "river"]
+    p.site.lat = p.site.lon = None
+    r.build_site()

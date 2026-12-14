@@ -318,10 +318,10 @@ class WindTab(QWidget):
         return W.atmosphere(self.opt["height"], self.opt["warmer"])
 
     def volume_cg(self):
-        """The centre of the enclosed volume at uniform density, or None for a mesh that is not closed. Kept per shape."""
+        """The centre of gravity estimated from hollow wings and fins and a fuselage (flight.estimated_cg). Kept per shape."""
         k = ("cg", self.shape_key())
         if k not in self._cost:
-            self._cost[k] = flight.volume_centre(self.m)
+            self._cost[k] = flight.estimated_cg(self.m)
         return self._cost[k]
 
     def stability_controls(self, P):
@@ -345,11 +345,12 @@ class WindTab(QWidget):
         P.field("Centre of gravity, up", Number(cg[2], "m", 1, -1e4, 1e4, 3, .01, move(2)))
         if user_cg:
             P.add(label("User-adjusted centre of gravity.", "muted"))
-            P.add(button("Use the volume centre", lambda: self.change("cg")(None), "Uniform density by volume"))
+            P.add(button("Use the estimate", lambda: self.change("cg")(None), "Hollow wings and fins, and a fuselage weighted as in metal aircraft"))
         elif volume_cg is not None:
-            P.add(label("Default assumes uniform density by volume. Editing a value sets a user-adjusted centre.", "muted"))
+            P.add(label("Estimated: wings and fins hollow (skin and ribs), the fuselage's weight centred at 43.5% of its length, as in "
+                        "metal aircraft. Engines, landing gear, fuel and load are left out. Editing a value sets your own centre.", "muted"))
         else:
-            P.add(label("This mesh is not closed, so no volume centre can be found. Enter a centre of gravity, or repair the model.", "warn"))
+            P.add(label("No centre of gravity could be estimated for this model. Enter one.", "warn"))
         P.add(button("Calculate stability", self.run_flight, "Lift, drag and pitching moment at this angle, and the static margin"))
 
     def show_stability(self, P):
@@ -810,8 +811,15 @@ class WindTab(QWidget):
             cg = flight.settings(m)["cg"]
             cg = cg if cg is not None else self.volume_cg()
             if cg is not None:
-                v.points("w_cg", np.array([cg], float), "accent", 12)
-                v.label("w_cg_text", cg, "Centre of gravity")
+                cg = np.asarray(cg, float)
+                lo, hi = m.V.min(0), m.V.max(0)
+                top = np.array([cg[0], cg[1], hi[2] + .18 * size])          # the label above the model, a line down to the centre
+                v.points("w_cg", cg[None], "accent", 12)
+                v.lines("w_cg_drop", np.array([top, [cg[0], cg[1], lo[2] - .05 * size]]), np.array([[0, 1]]), "accent", 1.5, .9, front="near")
+                y0, y1, z0, z1 = lo[1] - .05 * size, hi[1] + .05 * size, lo[2] - .05 * size, hi[2] + .05 * size
+                v.mesh("w_cg_plane", np.array([[cg[0], y0, z0], [cg[0], y1, z0], [cg[0], y1, z1], [cg[0], y0, z1]]), np.array([[0, 1, 2], [0, 2, 3]]),
+                       "accent", opacity=.12, light=False)                 # the station of the centre of gravity, across the span
+                v.label("w_cg_text", top, "Centre of gravity")
             self.key_text.setText("No airflow for these settings yet.")
         self.scale.setVisible(r is not None)
         if o["edges"]:

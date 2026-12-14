@@ -48,7 +48,7 @@ def _up(deg):
 
 
 def radar():
-    """A dish tilted up on a four-legged tower."""
+    """A radar on land: a dish tilted up on a four-legged tower."""
     legs = [tube([sx * .22, sy * .22, 0], [sx * .08, sy * .08, .62], .025, 4) for sx in (-1, 1) for sy in (-1, 1)]
     braces = [tube([sx * .15, -.15, .3], [sx * .15, .15, .3], .015, 4) for sx in (-1, 1)]
     deck = box([0, 0, .64], [.26, .26, .04])
@@ -108,12 +108,87 @@ def flak():
     return join(*parts)
 
 
-def passive():
-    """A dome with a pointed aerial on top: a receiver that only listens."""
-    t = np.linspace(0, np.pi / 2, 6)
-    dome = [(0, 0), (.42, 0), (.42, .08)] + [(.42 * np.cos(a), .08 + .42 * np.sin(a)) for a in t[1:]]
-    return join(lathe(dome, [0, 0, 0], [0, 0, 1], 16),
-                lathe([(0, 0), (.03, 0), (.012, .48), (0, .5)], [0, 0, .49], [0, 0, 1], 6))
+def antenna():
+    """A receiving aerial on land: a mast with three crossed rods (a Yagi) at the top and a small box at its foot."""
+    parts = [box([0, 0, .1], [.3, .24, .2]), tube([0, 0, .2], [0, 0, .95], .025, 6),
+             tube([-.3, 0, .9], [.3, 0, .9], .015, 4)]                       # boom, facing +x
+    for x, w in ((-.25, .32), (-.05, .26), (.15, .22), (.28, .2)):
+        parts.append(tube([x, -w, .9], [x, w, .9], .01, 4))
+    return join(*parts)
+
+
+def hull(length=1.0, beam=.38, depth=.16):
+    """A small open boat, bow toward +x, its waterline at z = 0."""
+    xs = np.linspace(-.5, .5, 7) * length
+    w = beam / 2 * np.clip(1.25 * np.cos(np.pi / 2 * np.clip((xs / length - .05) / .5, -1, 1)) ** .5, 0, 1)
+    w[0] = beam * .42
+    V, F = [], []
+    for x, b in zip(xs, w):                                           # each station: keel, two chines, two gunwales
+        V += [[x, 0, -depth * .6], [x, -b * .8, -depth * .3], [x, b * .8, -depth * .3], [x, -b, depth * .4], [x, b, depth * .4]]
+    ring = [0, 1, 3, 4, 2]
+    for i in range(len(xs) - 1):
+        a, c = 5 * i, 5 * i + 5
+        for k in range(5):
+            p, q = ring[k], ring[(k + 1) % 5]
+            if {p, q} == {3, 4}:
+                continue                                             # open on top
+            F += [[a + p, c + p, c + q], [a + p, c + q, a + q]]
+    V, F = np.array(V, float), np.array(F)
+    deck = box([-.05 * length, 0, depth * .25], [.6 * length, beam * .8, .04])
+    return join((V, F), deck)
+
+
+def boat_radar():
+    """A radar at sea: a small dish on a short mast on a boat."""
+    d = _up(20)
+    dish = lathe([(0, -.03), (.2, .04), (.18, .055), (0, 0)], np.array([0, 0, .62]) - .04 * d, d)
+    return join(hull(), box([-.1, 0, .2], [.3, .26, .18]), tube([-.1, 0, .29], [-.1, 0, .6], .03, 6),
+                dish, tube([0, 0, .62], np.array([0, 0, .62]) + .12 * d, .01, 4))
+
+
+def buoy():
+    """A receiver at sea: a float with a cage and an aerial on top, its waterline at z = 0."""
+    t = np.linspace(0, np.pi, 7)
+    ball = [(0, -.22)] + [(.26 * np.sin(a), -.08 - .14 * np.cos(a)) for a in t[1:-1]] + [(.26, .08), (.2, .12), (0, .12)]
+    cage = [tube([.16 * np.cos(a), .16 * np.sin(a), .12], [.05 * np.cos(a), .05 * np.sin(a), .5], .015, 4) for a in np.linspace(0, 2 * np.pi, 4, endpoint=False)]
+    return join(lathe(ball, [0, 0, 0], [0, 0, 1], 14), *cage, tube([0, 0, .5], [0, 0, 1.0], .012, 4),
+                lathe([(0, 0), (.06, 0), (.06, .05), (0, .05)], [0, 0, .5], [0, 0, 1], 8))
+
+
+def footing(height, x, y, side, n=8):
+    """A level square base on the ground, in world units: its sides rise from the ground until the top is a full level square.
+    height(x, y) gives the ground. Returns V, F and the height of the top."""
+    s = np.linspace(-side / 2, side / 2, n + 1)
+    edge = np.concatenate([np.c_[s[:-1], np.full(n, -side / 2)], np.c_[np.full(n, side / 2), s[:-1]],
+                           np.c_[s[:0:-1], np.full(n, side / 2)], np.c_[np.full(n, -side / 2), s[:0:-1]]]) + [x, y]
+    X, Y = np.meshgrid(s + x, s + y)
+    top = float(max(np.max(height(X, Y)), np.max(height(edge[:, 0], edge[:, 1]))))
+    g = np.asarray(height(edge[:, 0], edge[:, 1]), float)
+    m = len(edge)
+    V = np.concatenate([np.c_[edge, g], np.c_[edge, np.full(m, top)], [[x, y, top]]])
+    i = np.arange(m)
+    j = (i + 1) % m
+    F = np.concatenate([np.c_[i, j, m + j], np.c_[i, m + j, m + i], np.c_[m + i, m + j, np.full(m, 2 * m)]])
+    return V, F, top
+
+
+def tree(height=1.0):
+    """A low-poly conifer, `height` tall: a trunk and two cones. About 40 triangles."""
+    h = height
+    return join(tube([0, 0, 0], [0, 0, .25 * h], .04 * h, 5),
+                lathe([(0, .2 * h), (.28 * h, .2 * h), (0, .7 * h)], [0, 0, 0], [0, 0, 1], 6),
+                lathe([(0, .5 * h), (.2 * h, .5 * h), (0, h)], [0, 0, 0], [0, 0, 1], 6))
+
+
+def rock(size=1.0, seed=0):
+    """A lumpy low-poly rock about `size` across, sitting on z = 0: a squashed octahedron with jittered corners."""
+    r = np.random.default_rng(seed)
+    V = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -.2]], float)
+    V *= (.4 + .2 * r.random((6, 1))) * size
+    V[:, 2] *= .6
+    V[:, 2] -= V[:, 2].min()
+    F = np.array([[0, 2, 4], [2, 1, 4], [1, 3, 4], [3, 0, 4], [2, 0, 5], [1, 2, 5], [3, 1, 5], [0, 3, 5]])
+    return V, F
 
 
 def sonar():
@@ -121,15 +196,18 @@ def sonar():
     return lathe([(0, -.12), (.22, -.06), (.36, .2), (.3, .42), (.04, .55), (.04, .9), (0, .9)], [0, 0, 0], [0, 0, 1], 16)
 
 
-SHAPES = dict(radar=radar, sam=sam, cannon=cannon, flak=flak, passive=passive, sonar=sonar)
+SHAPES = dict(radar=radar, sam=sam, cannon=cannon, flak=flak, sonar=sonar, antenna=antenna, boat_radar=boat_radar, buoy=buoy)
 
 
-def shape_for(kind, system=None):
-    """The marker for an item kind; for a defence, by its weapon: missiles, guns or heavy flak."""
+def shape_for(kind, system=None, water=False):
+    """The marker for an item kind; for a defence, by its weapon: missiles, guns or heavy flak.
+    On water a radar is a dish on a boat and a receiver an aerial on a buoy."""
     if kind == "receiver":
-        return "passive"
+        return "buoy" if water else "antenna"
+    if kind == "radar":
+        return "boat_radar" if water else "radar"
     if kind != "defence":
-        return kind if kind in SHAPES else "passive"
+        return kind if kind in SHAPES else "antenna"
     if system is None:
         return "sam"
     name = system.name.lower()

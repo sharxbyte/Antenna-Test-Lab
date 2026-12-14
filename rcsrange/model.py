@@ -324,6 +324,41 @@ def facing(front, up=None):
     return np.stack([x, np.cross(z, x), z])
 
 
+def pointed_end(V, sample=3000):
+    """For a roughly delta-shaped craft lying level: the level direction its point faces, or None.
+
+    The craft must be a mirror image of itself across one level axis, and the end of the other level axis that is less than half
+    as wide as the opposite end is its point, the nose. Models that are not clearly like that are left as they came."""
+    from scipy.spatial import cKDTree
+    V = np.asarray(V, float)
+    lo, hi = V.min(0), V.max(0)
+    c, size = (lo + hi) / 2, float(np.linalg.norm(hi - lo))
+    if size <= 0 or hi[2] - lo[2] > .6 * min(hi[:2] - lo[:2]):     # not lying level: flatter from above than from the side
+        return None
+    P = V[np.random.default_rng(0).choice(len(V), min(sample, len(V)), replace=False)]
+    tree = cKDTree(V)
+
+    def mirror(k):
+        Q = P.copy()
+        Q[:, k] = 2 * c[k] - Q[:, k]
+        return float(np.median(tree.query(Q)[0])) < .005 * size
+    same = [k for k in (0, 1) if mirror(k)]
+    if len(same) != 1:
+        return None
+    side, along = same[0], 1 - same[0]                    # the craft is mirrored across `side`; the nose lies along `along`
+    L = hi[along] - lo[along]
+    ends = []
+    for top in (True, False):
+        near = V[:, along] > hi[along] - .1 * L if top else V[:, along] < lo[along] + .1 * L
+        ends.append(np.ptp(V[near, side]))
+    wide = hi[side] - lo[side]
+    if min(ends) > .5 * max(ends) or min(ends) > .5 * wide:
+        return None
+    d = np.zeros(3)
+    d[along] = 1.0 if ends[0] < ends[1] else -1.0
+    return d
+
+
 def turned(m: Model, R):
     """The model turned about the middle of its place. R: rows are the new axes in the old ones."""
     R = np.asarray(R, float)
@@ -642,7 +677,12 @@ def import_model(mid, path, unit="m", progress=lambda x: None):
     trimesh.repair.fix_normals(m, multibody=True)
     V = np.asarray(m.vertices) * UNITS[unit]
     c = (V.min(0) + V.max(0)) / 2
-    return Model(mid, path.stem, V - c, np.asarray(m.faces)), warn
+    out = Model(mid, path.stem, V - c, np.asarray(m.faces))
+    nose = pointed_end(out.V)
+    if nose is not None and nose[0] < .5:
+        out = turned(out, facing(nose))
+        warn.append("Turned so the pointed end is the nose, at the front. If that is wrong, choose another front under Front and size in the Model tab")
+    return out, warn
 
 
 def _import_cad(mid, path, scale):

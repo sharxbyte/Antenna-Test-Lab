@@ -34,6 +34,7 @@ class Layer:
     hole: float = 0.0                     # m, radius of round holes sealed inside the layer (sonar)
     hole_gap: float = 0.0                 # m, distance between the centres of those holes
     even: bool = False                    # thickness measured square to the surface below, not straight up
+    flat: bool = False                    # flat fill: top level at the highest point below + thickness
     material_on: bool = True              # switched off only when sharing out mitigation
     geometry_on: bool = True
 

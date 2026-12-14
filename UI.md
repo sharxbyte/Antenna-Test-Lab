@@ -16,16 +16,8 @@ Only controls and views that do not exist yet. Each belongs to an unfinished fea
 | Place | To add |
 |---|---|
 | Site | Type of seabed and ground, for their echoes |
-| Site | Ground-type lasso: draw a shape, pick grass, forest, rock, sand, town, water ...; trees and rocks drawn in (ROADMAP §15) |
-| Site | River tool: draw a path, set width and depth below its lowest point (ROADMAP §15) |
-| Site | "Get the weather here" button, with now, forecast hour or past date; says the coordinates are sent out (ROADMAP §15) |
-| Site | Wind speed and direction, and a wind and air-temperature layer drawn over the ground (ROADMAP §15) |
 | Objects, object | Spinning parts, such as rotor blades |
-| Objects, object | Connected line and spline paths with editable handles, per-segment speed/altitude modes, and tangent continuation |
 | Objects, object | Default heading, altitude and velocity when no path is drawn |
-| 3D view | Sensor models on their bases, buoys and boats |
-| 3D view | Flown path coloured by echo, with the values under the pointer |
-| Simulate | Time-of-flight timeline with a handle and markers. It replaces the present slider and strips |
 
 ## Model tab
 

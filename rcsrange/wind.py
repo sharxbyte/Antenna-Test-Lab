@@ -246,6 +246,97 @@ def grid(V, F, want):
     return P, faces[ok], np.unique(group[ok], return_inverse=True)[1], np.array(tails, np.int64).reshape(-1, 4), np.array(noses), float(base), note
 
 
+FILLED = .03                           # the grid may add this share of the model's volume before its own surface is used instead
+
+
+def _volume(V, F):
+    T = V[F]
+    return abs(np.einsum("ij,ij->i", T[:, 0], np.cross(T[:, 1], T[:, 2])).sum()) / 6
+
+
+def split_long(V, F, h):
+    """Edges longer than h cut in half, the faces around them cut to match, until none is longer. The surface stays closed."""
+    V, F = np.asarray(V, float), np.asarray(F, np.int64)
+    for _ in range(12):
+        e = np.sort(F[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 3, 2), axis=2)
+        key = e[..., 0] * len(V) + e[..., 1]
+        u, inv = np.unique(key, return_inverse=True)
+        inv = inv.reshape(-1, 3)
+        a, b = u // len(V), u % len(V)
+        L = np.linalg.norm(V[a] - V[b], axis=1)
+        cut = np.zeros(len(u), bool)
+        cut[inv[np.arange(len(F)), L[inv].argmax(1)]] = L[inv].max(1) > h        # the longest edge of each face that is too long
+        if not cut.any():
+            break
+        while True:                                               # a face with two cut edges has all three cut
+            k = cut[inv].sum(1)
+            more = k == 2
+            if not more.any():
+                break
+            cut[inv[more].ravel()] = True
+        mid = np.full(len(u), -1)
+        mid[cut] = len(V) + np.arange(cut.sum())
+        V = np.vstack([V, (V[a[cut]] + V[b[cut]]) / 2])
+        k, out = cut[inv].sum(1), [F[cut[inv].sum(1) == 0]]
+        one = np.flatnonzero(k == 1)
+        j = cut[inv[one]].argmax(1)                                 # edge j runs from corner j to corner j + 1
+        p, q, r = (F[one, (j + s) % 3] for s in range(3))
+        m = mid[inv[one, j]]
+        out += [np.c_[p, m, r], np.c_[m, q, r]]
+        three = np.flatnonzero(k == 3)
+        m0, m1, m2 = (mid[inv[three, s]] for s in range(3))
+        p, q, r = F[three].T
+        out += [np.c_[p, m0, m2], np.c_[m0, q, m1], np.c_[m2, m1, r], np.c_[m0, m1, m2]]
+        F = np.concatenate(out)
+    return V, F
+
+
+def own_surface(V, F, want):
+    """The model's own surface as panels, made lighter to about `want` faces, for models that grid() would fill in: parts with
+    open space between them, fins above a wing. Each face is one panel. Returns what grid() returns."""
+    import manifold3d as mf
+    from .simplify import weld
+    size = float(np.linalg.norm(np.ptp(V, axis=0)))
+    solid = mf.Manifold(mf.Mesh(vert_properties=np.asarray(V, np.float32), tri_verts=np.asarray(F, np.uint32)))
+    if solid.status() != mf.Error.NoError:
+        raise ValueError(f"The model's surface could not be read as a closed solid ({solid.status().name}). Repair it in the Model tab first")
+    light, few = solid, max(want // 2, 200)
+    if solid.num_tri() > few:                                     # the smallest tolerance that gives few enough faces
+        lo, hi = 1e-6, .05
+        light = solid.simplify(hi * size)
+        while hi / lo > 1.15:
+            mid = np.sqrt(lo * hi)
+            x = solid.simplify(mid * size)
+            if x.num_tri() > few:
+                lo = mid
+            else:
+                hi, light = mid, x
+    m = light.to_mesh()
+    P, T = weld(np.asarray(m.vert_properties[:, :3], float), np.asarray(m.tri_verts, np.int64), 1e-9 * size)
+    used, T = np.unique(T, return_inverse=True)
+    P, T = P[used], T.reshape(-1, 3)
+    area = geometry(P, T)[2].sum()
+    P, T = split_long(P, T, 1.5 * np.sqrt(4 * area / np.sqrt(3) / want))     # panels of an even size, about `want` of them
+    if (np.cross(P[T[:, 0]], P[T[:, 1]]) * P[T[:, 2]]).sum() < 0:
+        T = T[:, ::-1]
+    _, n, a = geometry(P, T)
+    ok = a > 1e-12 * size * size
+    T, n = T[ok], n[ok]
+    E = edges_of(P, T)
+    fold = (n[E[:, 2]] * n[E[:, 3]]).sum(1) < -.3                 # faces that meet at a wedge sharper than about 70 degrees
+    s = n[E[:, 2]] + n[E[:, 3]]
+    s /= np.maximum(np.linalg.norm(s, axis=1), 1e-12)[:, None]
+    back = np.array([-1.0, 0, 0])
+    tails = []
+    for a_, b_, f, g in E[fold & (s[:, 0] < -.3)]:                 # trailing edges, swept ones too: the wedge points back.
+        w = np.cross(P[b_] - P[a_], back)                         # the wake leaves them, facing the face above
+        tails.append((a_, b_, f, g) if n[f] @ w >= n[g] @ w else (a_, b_, g, f))
+    noses = E[fold & (s[:, 0] > .3)][:, :2]
+    note = [f"There is open space between parts of this model. The quick method used the model's own surface ({len(T)} panels) "
+            "rather than filling the space in. It is less exact on thin wings than the usual grid"]
+    return P, T, np.arange(len(T)), np.array(tails, np.int64).reshape(-1, 4), noses.reshape(-1, 2), 0.0, note
+
+
 def edges_of(V, F):
     """(node a, node b, face left of a->b, face right) for every edge shared by two faces."""
     E = F[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2)
@@ -311,7 +402,15 @@ def prepare(V, F, want=2400, centre=None):
     if (np.cross(V[F[:, 0]], V[F[:, 1]]) * V[F[:, 2]]).sum() < 0:
         F = F[:, ::-1]
     s, b, mac, ref = reference(V, F)
-    Q, T, group, tails, front, base, note = grid(V, F, want)
+    try:
+        Q, T, group, tails, front, base, note = grid(V, F, want)
+        own = _volume(Q, T) > (1 + FILLED) * _volume(V, F)       # the grid closed over open space between parts
+    except ValueError as e:
+        if "one connected model" not in str(e):
+            raise
+        own = True
+    if own:
+        Q, T, group, tails, front, base, note = own_surface(V, F, want)
     c, n, a = geometry(Q, T)
     # leading edges: sharp where the faces of the model itself meet at less than 60 degrees there
     E = edges_of(V, F)
@@ -561,8 +660,8 @@ class Quick:
             k = len(p)
             i = np.arange(k)
             T = np.concatenate([np.c_[i, i + k, i + 3 * k], np.c_[i, i + 3 * k, i + 2 * k]])
-            up = np.cross(q - p, back)[:, 2]
-            T = np.where(np.tile(up < 0, 2)[:, None], T[:, ::-1], T)             # facing up
+            up = (np.cross(q - p, back) * self.fn[body.tails[:, 2]]).sum(1)
+            T = np.where(np.tile(up < 0, 2)[:, None], T[:, ::-1], T)             # facing the face above, also behind upright fins
             self.W = _influence(np.concatenate([p, q, p + back, q + back]), T, X, np.tile(i, 2), False)[0]
             np.add.at(A.T, self.tails[:, 2], self.W.T)
             np.add.at(A.T, self.tails[:, 3], -self.W.T)
@@ -681,9 +780,7 @@ class Quick:
         b = self.body
         if not len(gam):
             return 0.0
-        p, q = b.V[b.tails[:, 0]][:, 1:], b.V[b.tails[:, 1]][:, 1:]
-        flip = (q - p)[:, 0] < 0
-        p, q = np.where(flip[:, None], q, p), np.where(flip[:, None], p, q)
+        p, q = b.V[b.tails[:, 0]][:, 1:], b.V[b.tails[:, 1]][:, 1:]     # an edge run the other way has its jump the other way too
         m = (p + q) / 2
         t = q - p
         nn = np.stack([-t[:, 1], t[:, 0]], 1)                     # strip length times its normal
@@ -725,6 +822,67 @@ class Quick:
         dF = dl * ax[2] + (want - s * induced) * ax[0]
         arm = at - b.centre
         return float(s * vor), dF, np.cross(arm, s * vor * ax[2]) / b.chord
+
+
+class QuickField:
+    """The air around the model from the quick method's panels, for drawing paths of the air ahead of, past and behind it.
+
+    Each panel acts as a point source and point doublet at its middle, softened over its own size so a path that passes close
+    is not thrown off; each strip of the wake is a ring of vortex lines. That is the panel solution itself away from the skin,
+    and a smoothed version of it within about a panel's width."""
+
+    def __init__(self, q: Quick, alpha, beta=0.0):
+        U = wind_vector(alpha, beta)
+        phi, gam = q.potential(U)
+        self.mach, self.U, self.sq = q.mach, U, np.array([1 / q.beta, 1, 1])
+        b = q.body
+        c, n, fa = geometry(b.V * self.sq, b.F)                   # in the squeezed space the panels were solved in, one point a panel
+        g, m = q.group, len(q.a)
+        a = np.bincount(g, fa, m)
+        self.c = np.stack([np.bincount(g, c[:, k] * fa, m) for k in range(3)], 1) / a[:, None]
+        self.an = np.stack([np.bincount(g, n[:, k] * fa, m) for k in range(3)], 1) / (4 * np.pi)
+        self.mu, self.sig = phi, (q.n @ U - q.blow) / q.k
+        self.a4 = a / (4 * np.pi)
+        self.core2 = .25 * a
+        if len(b.tails):
+            p, r = b.V[b.tails[:, 0]] * self.sq, b.V[b.tails[:, 1]] * self.sq
+            back = np.array([-60 * max(b.chord, b.span), 0, 0])
+            ring = np.stack([p, r, r + back, p + back], 1)
+            self.A, self.B = ring.reshape(-1, 3), np.roll(ring, -1, 1).reshape(-1, 3)
+            self.gam = np.repeat(gam, 4)
+        else:
+            self.A = self.B = np.zeros((0, 3))
+            self.gam = np.zeros(0)
+        self.wcore2 = (.02 * b.chord) ** 2
+
+    def at(self, X, block=64):
+        """(velocity over the wind speed, pressure coefficient, density over the wind's, whether the point is outside the model)."""
+        X = np.asarray(X, float).reshape(-1, 3) * self.sq
+        grad, inside = np.zeros_like(X), np.zeros(len(X))
+        for s in range(0, len(X), block):
+            r = X[s:s + block, None] - self.c[None]
+            R2 = (r ** 2).sum(-1) + self.core2
+            R3 = R2 ** 1.5
+            nr = (r * self.an).sum(-1)
+            d = self.an / R3[..., None] - 3 * (nr / (R2 * R3))[..., None] * r     # gradient of a(n.r)/(4 pi R^3)
+            grad[s:s + block] = -(self.mu[None, :, None] * d).sum(1) + ((self.sig * self.a4)[None, :, None] * r / R3[..., None]).sum(1)
+            inside[s:s + block] = -(nr / R3).sum(1)
+        if len(self.gam):
+            grad += self._rings(X)
+        v = self.U + grad * self.sq
+        return v, isentropic((v ** 2).sum(1), self.mach), np.ones(len(X)), np.abs(inside) < .5
+
+    def _rings(self, X):
+        r1, r2 = X[:, None] - self.A[None], X[:, None] - self.B[None]
+        r0 = self.B - self.A
+        cr = np.cross(r1, r2)
+        l1, l2 = np.linalg.norm(r1, axis=-1), np.linalg.norm(r2, axis=-1)
+        k = ((r0[None] * (r1 / np.maximum(l1, 1e-12)[..., None] - r2 / np.maximum(l2, 1e-12)[..., None])).sum(-1)
+             / ((cr ** 2).sum(-1) + self.wcore2 * (r0 ** 2).sum(-1)))
+        return WAKE_SIGN * (self.gam[None, :, None] * k[..., None] * cr).sum(1) / (4 * np.pi)
+
+
+WAKE_SIGN = 1.0
 
 
 def stagnation_cp(mach, g=GAMMA):

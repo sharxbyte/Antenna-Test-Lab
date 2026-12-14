@@ -23,13 +23,13 @@ def test_parts_are_closed_and_wound_outward():
     assert volume(*markers.box([1, 2, 3], [.2, .4, .6], 30, 40)) == pytest.approx(.048)
     V, F = markers.tube([0, 0, 0], [1, 1, 1], .1, 64)
     assert volume(V, F) == pytest.approx(np.pi * .01 * np.sqrt(3), rel=.01)
-    for shape in ("passive", "sonar"):
+    for shape in ("buoy", "antenna", "sonar"):
         assert volume(*markers.mesh(shape)) > 0
 
 
 def test_each_weapon_gets_its_own_shape():
     S = defence.systems()
-    assert markers.shape_for("radar") == "radar" and markers.shape_for("receiver") == "passive" and markers.shape_for("sonar") == "sonar"
+    assert markers.shape_for("radar") == "radar" and markers.shape_for("receiver") == "antenna" and markers.shape_for("sonar") == "sonar"
     assert markers.shape_for("defence", S["Patriot (PAC-2 GEM)"]) == "sam" and markers.shape_for("defence", S["Stinger"]) == "sam"
     assert markers.shape_for("defence", S["Phalanx and C-RAM (gun)"]) == "cannon" and markers.shape_for("defence", S["ZSU-23-4 Shilka"]) == "cannon"
     assert markers.shape_for("defence", S["SeaRAM (Block 2 missile)"]) == "sam"

@@ -4,6 +4,8 @@ import subprocess
 import sys
 from datetime import datetime
 
+import guardrails
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 CLAUDE_DIR = ROOT / ".claude"
 QUEUE_FILE = CLAUDE_DIR / "test_queue.json"
@@ -53,6 +55,8 @@ def save_queue(tasks: list[dict]) -> None:
 
 def main() -> int:
     CLAUDE_DIR.mkdir(exist_ok=True)
+    guardrails.lower_priority()
+    guardrails.apply_env()
     failures: list[str] = []
 
     py_files = [
@@ -97,7 +101,14 @@ def main() -> int:
                 remaining_tasks.append(task)
                 continue
 
-            rc, out = run_cmd(cmd, shell=True)
+            try:
+                guardrails.check_ram()
+            except MemoryError as exc:
+                failures.append(f"[RESOURCES] {task.get('id', cmd)}: {exc}")
+                remaining_tasks.append(task)
+                continue
+            with guardrails.heavy_lock():
+                rc, out = run_cmd(cmd, shell=True)
             if rc == 0:
                 task["status"] = "passed"
                 task["checked_at"] = datetime.now().isoformat(timespec="seconds")

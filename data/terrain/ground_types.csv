@@ -1,0 +1,11 @@
+type,z0_m,z0_class,z0_source,radar_ground,cover_m,cover_method,worldcover
+grass,0.03,"Open flat terrain; grass, few isolated obstacles","WMO-No. 8, Guide to Meteorological Instruments and Methods of Observation, p. I.5-13 (Davenport classes as revised by Wieringa); read through Wikipedia 'Roughness length', which quotes the table",Medium dry ground (ITU),0,,30;100
+crops,0.10,"Low crops; occasional large obstacles","WMO-No. 8 p. I.5-13 (as above)",Medium dry ground (ITU),0,,40
+shrub,0.5,"Parkland, bushes; numerous obstacles","WMO-No. 8 p. I.5-13 (as above)",Medium dry ground (ITU),0,,20
+forest,1.0,"Regular large obstacle coverage (suburb, forest)","WMO-No. 8 p. I.5-13 (as above)",Medium dry ground (ITU),10,"Estimated: 10 times z0 (roughness length is about a tenth of the obstacle height, Counehan 1971, Atmospheric Environment 5(8) 637-642)",10;95
+rock,0.005,"Mud flats, snow; no vegetation, no obstacles (closest class; bare rock with boulders is rougher)","WMO-No. 8 p. I.5-13 (as above)",Very dry ground (ITU),0,,60
+sand,0.005,"Mud flats, snow; no vegetation, no obstacles (closest class)","WMO-No. 8 p. I.5-13 (as above)",Very dry ground (ITU),0,,
+snow and ice,0.005,"Mud flats, snow; no vegetation, no obstacles","WMO-No. 8 p. I.5-13 (as above)",Very dry ground (ITU),0,,70
+town,1.0,"Regular large obstacle coverage (suburb, forest); city centres are 2 or more","WMO-No. 8 p. I.5-13 (as above)",Concrete (ITU),10,"Estimated: 10 times z0, as for forest",50
+wetland,0.03,"Open flat terrain (closest class; reeds make it rougher)","WMO-No. 8 p. I.5-13 (as above)",Wet ground (ITU),0,,90
+water,0.0002,"Open sea, fetch at least 5 km (lakes and rivers with a shorter fetch are rougher)","WMO-No. 8 p. I.5-13 (as above)",water,0,,80

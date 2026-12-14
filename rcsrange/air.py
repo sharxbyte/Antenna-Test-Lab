@@ -206,7 +206,11 @@ def ground_factor(site, a, b, f, pol="V", pattern=None):
         d1 = .5 * (d1 + new)
     g, k = np.arctan2(h1 + h2, D), 2 * np.pi * f / C0
     sea = bool(site.is_water(*p))
-    eps = sea_permittivity(f, site.water_temp, site.salinity) if sea else library()[site.ground].props(f)[0]
+    kind = None if sea else site.ground_type(*p)
+    if kind is not None and kind.radar == "water":                  # a lake or river: fresh water
+        eps = sea_permittivity(f, site.water_temp, 0.0)
+    else:
+        eps = sea_permittivity(f, site.water_temp, site.salinity) if sea else library()[kind.radar if kind else site.ground].props(f)[0]
     rough = site.waves / 4 if sea else site.rough     # significant wave height is four times the RMS height
     r = complex(fresnel(eps, g, pol)) * np.exp(-2 * (k * rough * np.sin(g)) ** 2)
     r /= np.sqrt(1 + 2 * d1 * (D - d1) / (EARTH_R_EFF * D * np.sin(g)))

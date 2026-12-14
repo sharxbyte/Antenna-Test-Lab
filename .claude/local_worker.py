@@ -148,4 +148,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    import guardrails
+
+    guardrails.lower_priority()
+    guardrails.apply_env()
     raise SystemExit(main())

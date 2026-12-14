@@ -176,8 +176,11 @@ def interfaces(stack: Stack, n=N):
             out.append(z)
             continue
         t = l.thickness
-        under = l.carry * z + (1 - l.carry) * z.mean()
-        top = (even_coat(under, t, stack.tile) if l.even and stack.tile and np.ptp(under) > 0 else under + t) + pattern_heights(l, n)
+        if l.flat:                                     # fills the relief below; thinnest, at t, over its highest point
+            top = np.full_like(z, z.max() + t) + pattern_heights(l, n)
+        else:
+            under = l.carry * z + (1 - l.carry) * z.mean()
+            top = (even_coat(under, t, stack.tile) if l.even and stack.tile and np.ptp(under) > 0 else under + t) + pattern_heights(l, n)
         low = top - z < 0.02 * t
         if low.any():
             warn.append(f"Layer {i + 1} ({l.label()}) is too thin for its relief over "
@@ -370,7 +373,7 @@ def _key(stack, f, mats, extra):
     for l in stack.layers:
         m = lib.get(l.material)
         h.update(repr((l.material, l.thickness, l.carry, l.pattern, l.depth, l.repeats, l.sheet_ohm, l.sheet_react,
-                       l.material_on, l.geometry_on, l.formula, l.offset, l.corr, l.even, l.top, l.foot, l.hole, l.hole_gap,
+                       l.material_on, l.geometry_on, l.formula, l.offset, l.corr, l.even, l.top, l.foot, l.hole, l.hole_gap, l.flat,
                        m and (m.points, m.fits, m.density, m.sound_speed, m.sound_loss, m.shear_speed, m.shear_loss))).encode())
         for a in (l.sculpt, l.image):
             h.update(b"-" if a is None else np.asarray(a, np.float32).tobytes())
@@ -392,6 +395,8 @@ def _rough_table(stack, f, mats, water, theta, az, lam):
             warn.append(f"{l.label()}: the rough surface is steep for this method, so its scattering is approximate")
         if l.depth > .4 * l.thickness:
             warn.append(f"{l.label()}: the rough surface is deep for the layer's thickness, so some places were thickened")
+    if any(l.flat for l in stack.layers):
+        warn.append("A flat fill over random relief takes its highest point as 3 RMS heights above the mean")
     if len(rough) == 1:
         x, w = np.polynomial.hermite_e.hermegauss(21)
         x, w = x[:, None], w / w.sum()
@@ -405,6 +410,13 @@ def _rough_table(stack, f, mats, water, theta, az, lam):
         own = np.zeros(len(rough))
         if i in rough:
             own[rough.index(i)] = l.depth
+        if l.flat and not l.sheet_ohm:                 # highest point of random relief taken as 3 RMS above its mean
+            high = zm + 3 * float(np.sqrt(rms @ rms))
+            top = np.maximum(high + t + x @ own, z + .02 * t)
+            rms = own
+            th.append(top - z)
+            z, zm = top, high + t
+            continue
         if not l.sheet_ohm:
             rms = rms * l.carry + own
         top = z if l.sheet_ohm else np.maximum(zm + l.carry * (z - zm) + t + x @ own, z + .02 * t)

@@ -54,9 +54,9 @@ def relief(stack):
     z = 0.0
     for l in stack.layers:                                       # a random surface is known by its RMS height only
         if l.rough():
-            z = np.hypot(l.carry * z, l.depth)
+            z = np.hypot(0.0 if l.flat else l.carry * z, l.depth)
         elif not l.sheet_ohm:
-            z = l.carry * z
+            z = 0.0 if l.flat else l.carry * z
     from .tile import interfaces
     out = interfaces(stack, 64)[0][-1]
     out = out - out.mean()

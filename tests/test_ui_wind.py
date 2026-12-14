@@ -82,19 +82,19 @@ def test_wind_tab_hides_thrust_and_control_surface_panels(wind):
     assert not any(k.startswith(("w_jet", "w_hinge", "w_turned")) for k in wind.view.actors)
 
 
-def test_stability_uses_the_volume_centre_until_one_is_typed(wind, win):  # noqa: F811
+def test_stability_uses_the_estimate_until_one_is_typed(wind, win):  # noqa: F811
     wind.change("cg")(None)                            # the test jet comes with a typed centre
     spin(.1)
     panel = words(wind.panel)
-    assert "Stability" in panel and "Default assumes uniform density by volume" in panel
+    assert "Stability" in panel and "wings and fins hollow" in panel
     assert any(b.text() == "Calculate stability" for b in wind.panel.findChildren(QPushButton))
-    assert "w_cg" in wind.view.actors
+    assert {"w_cg", "w_cg_drop", "w_cg_plane", "w_cg_text"} <= set(wind.view.actors)
     wind.change("cg", make=lambda v: {"cg": v})([.1, 0, 0])
     spin(.1)
     assert "User-adjusted centre of gravity" in words(wind.panel)
-    next(b for b in wind.panel.findChildren(QPushButton) if b.text() == "Use the volume centre").click()
+    next(b for b in wind.panel.findChildren(QPushButton) if b.text() == "Use the estimate").click()
     spin(.1)
-    assert wind.m.air["cg"] is None and "Default assumes" in words(wind.panel)
+    assert wind.m.air["cg"] is None and "wings and fins hollow" in words(wind.panel)
     wind.run_flight()
     wait(win)
     r, fresh = wind.result("wind_flight", wind.fly_key())

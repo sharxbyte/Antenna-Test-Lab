@@ -122,3 +122,28 @@ def test_menus_open(win):  # noqa: F811
         assert m.actions()
     next(a for a in m.actions() if "bounces" in a.text()).trigger()
     assert win.p.calc["bounces"] is False or win.p.calc["bounces"] is True
+
+
+def test_save_goes_to_rcs_projects(win, tmp_path, monkeypatch):  # noqa: F811
+    """A project never saved goes to Documents\\RCS Projects without a dialog and never replaces another project;
+    Save as opens the dialog there."""
+    import os
+    from pathlib import Path
+    monkeypatch.setitem(os.environ, "RCSRANGE_DOCUMENTS", str(tmp_path / "docs"))
+    folder = tmp_path / "docs" / "RCS Projects"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: pytest.fail("Save must not ask where"))
+    win.path = None
+    assert win.save()
+    assert win.path == folder / "Test range.rcsproj" and win.path.exists()
+    win.path = None
+    assert win.save()
+    assert win.path == folder / "Test range 2.rcsproj"
+    seen = []
+
+    def ask(_w, _t, start, _f):
+        seen.append(start)
+        return "", ""
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", ask)
+    win.path = None
+    assert not win.save_as()
+    assert Path(seen[0]).parent == folder

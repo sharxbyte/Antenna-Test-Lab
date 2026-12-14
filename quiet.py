@@ -10,6 +10,16 @@ from ctypes import wintypes as w
 from pathlib import Path
 
 ALL, INHERIT = 0x10000000, 0x100                         # GENERIC_ALL, STARTF_USESTDHANDLES
+BELOW_NORMAL = 0x4000                                    # BELOW_NORMAL_PRIORITY_CLASS: keeps two cores' worth of headroom for the desktop
+
+
+def _guardrails():
+    """The shared resource limits in .claude/guardrails.py (thread caps, RAM check, one heavy job at a time)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("guardrails", Path(__file__).parent / ".claude" / "guardrails.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 class _Start(ctypes.Structure):
@@ -23,7 +33,15 @@ class _Proc(ctypes.Structure):
 
 
 def run(cmd, cwd=None):
-    """Run cmd to its end and return its exit code."""
+    """Run cmd to its end, at BelowNormal priority with capped threads, and return its exit code."""
+    g = _guardrails()
+    g.apply_env()                                        # the child inherits this environment
+    g.check_ram()
+    with g.heavy_lock():
+        return _run(cmd, cwd)
+
+
+def _run(cmd, cwd):
     user, k = ctypes.WinDLL("user32", use_last_error=True), ctypes.WinDLL("kernel32", use_last_error=True)
     user.CreateDesktopW.argtypes = [w.LPCWSTR, w.LPCWSTR, ctypes.c_void_p, w.DWORD, w.DWORD, ctypes.c_void_p]
     user.CreateDesktopW.restype, user.CloseDesktop.argtypes = w.HANDLE, [w.HANDLE]
@@ -45,7 +63,7 @@ def run(cmd, cwd=None):
             k.SetHandleInformation(h, 1, 1)
     try:
         line = ctypes.create_unicode_buffer(subprocess.list2cmdline([str(x) for x in cmd]))
-        if not k.CreateProcessW(None, line, None, None, True, 0, None, str(cwd) if cwd else None, ctypes.byref(s), ctypes.byref(p)):
+        if not k.CreateProcessW(None, line, None, None, True, BELOW_NORMAL, None, str(cwd) if cwd else None, ctypes.byref(s), ctypes.byref(p)):
             raise ctypes.WinError(ctypes.get_last_error())
         while k.WaitForSingleObject(p.process, 500) == 258:             # wakes twice a second so Ctrl+C works
             pass

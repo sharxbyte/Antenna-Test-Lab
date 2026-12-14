@@ -13,6 +13,7 @@ DETECTED, WEAK, HIDDEN, OUTSIDE, NO_PATH = range(5)
 STATES = ["Detected", "Too weak", "Hidden", "Outside beam", "No path"]
 SIM_RAYS = 20_000
 BENT = 41                        # points kept of each bent sound path
+SPIKE_WINDOW = 5.0               # degrees of aspect angle over which the median signal is taken (timeline spikes)
 
 
 def pairs(p: Project):
@@ -55,9 +56,8 @@ def _bent(site, a, x, f):
             -np.r_[h * np.cos(back), np.sin(back)], pts.astype(np.float32))
 
 
-def run(p: Project, progress=None, stop=None):
-    """Returns a dict of plain values and arrays, ready to save with the project."""
-    t = np.linspace(0, p.sim["duration"], int(p.sim["samples"]))
+def _prepare(p: Project, t):
+    """What every sample needs: objects, pairs, bodies, and the heat soaked in along the whole planned path."""
     p.refresh_routes()
     objs = [o for o in p.items if o.kind == "object" and p.model(o.model)]
     prs = pairs(p)
@@ -65,10 +65,9 @@ def run(p: Project, progress=None, stop=None):
         need_waterproof(p, *(p.model(o.model) for o in objs if (o.position(t)[:, 2] < 0).any()))
     flown = {o.model: p.flown(o.model) for o in objs}
     bodies = {k: Body.of(m) for k, m in flown.items()}
-    rows, warn, heat = [], [], []
-    total = max(1, len(objs) * len(prs))
-    for a, o in enumerate(objs):
-        X, R = o.position(t), o.rotations(t)
+    warn, heat, warm = [], [], {}
+    for o in objs:
+        X = o.position(t)
         under = p.site.has_water() & (X[:, 2] < 0)
         m, soaks = flown[o.model], None
         if hot.flies(o) and p.calc.get("heat", True) and not under.all():
@@ -80,7 +79,19 @@ def run(p: Project, progress=None, stop=None):
             if max((np.abs(s.hottest - hot.ROOM).max() for s in soaks.values() if s.plies), default=0) > hot.SMALL or any("Choose what" in n for n in notes):
                 warn += [f"{o.name}: {n}" for n in notes]
             warn += [f"{o.name}: {f.text()}" for f in fails]
-        warmed = {}
+        warm[o.id] = (m, soaks, {}) if soaks else None
+    return objs, prs, bodies, heat, warn, warm
+
+
+def run(p: Project, progress=None, stop=None):
+    """Returns a dict of plain values and arrays, ready to save with the project."""
+    t = np.linspace(0, p.sim["duration"], int(p.sim["samples"]))
+    objs, prs, bodies, heat, warn, warm = _prepare(p, t)
+    rows = []
+    total = max(1, len(objs) * len(prs))
+    for a, o in enumerate(objs):
+        X, R = o.position(t), o.rotations(t)
+        under = p.site.has_water() & (X[:, 2] < 0)
         for b, (e, r) in enumerate(prs):
             done = a * len(prs) + b
 
@@ -90,7 +101,7 @@ def run(p: Project, progress=None, stop=None):
                 if progress:
                     progress((done + x) / total)
             tick(0)
-            rows.append(_pair(p, t, o, X, R, under, e, r, bodies[o.model], tick, warn, (m, soaks, warmed) if soaks else None))
+            rows.append(_pair(p, t, o, X, R, under, e, r, bodies[o.model], tick, warn, warm[o.id]))
     if not objs:
         warn.append("There is no object on the range to look at")
     if not prs:
@@ -214,9 +225,163 @@ def strength(p, e, rt, rr, ze, zo, zr, s10, tl=None, r=None, warn=None):
                      S["noise_fig_db"], S["loss_db"], S["pulses"]) - need - lost
 
 
-def _pair(p, t, o, X, R, under, e, r, body, tick, warn, warm=None):
+def _aspect(R, d):
+    """Aspect angle swept so far, degrees: how far the direction d (toward the sensors, world axes) has turned in body axes."""
+    b = unit(np.einsum("nji,nj->ni", R, d))
+    turn = np.degrees(np.arccos(np.clip(np.einsum("ij,ij->i", b[1:], b[:-1]), -1, 1)))
+    return np.r_[0.0, np.cumsum(turn)]
+
+
+def spikes(margin, aspect, window=SPIKE_WINDOW):
+    """Glints that cause a detection, as radar cross-section measurements are summarised: the signal is over the detection level
+    while its median over a sliding window of aspect angle (window degrees wide) stays below it. Returns a boolean per sample."""
+    m, a = np.asarray(margin, float), np.asarray(aspect, float)
+    lo, hi = np.searchsorted(a, a - window / 2, "left"), np.searchsorted(a, a + window / 2, "right")
+    med = np.array([np.nanmedian(m[i:j]) if np.isfinite(m[i:j]).any() else np.nan for i, j in zip(lo, hi)])
+    return (m >= 0) & (med < 0)
+
+
+def events(p: Project, result, upto=None):
+    """Moments to mark on the timeline, in time order: entering and leaving each ring, detected and lost, and spikes.
+    Each is dict(t, kind, item, object, text). upto: the samples calculated so far (all when None)."""
+    t = np.asarray(result["t"], float)
+    n = len(t) if upto is None else int(upto)
+    t = t[:n]
+    out = []
+
+    def edges(flag, k_in, k_out, item, obj, what):
+        f = np.asarray(flag[:n], bool)
+        for i in np.flatnonzero(f[1:] != f[:-1]) + 1:
+            out.append(dict(t=float(t[i]), kind=k_in if f[i] else k_out, item=item.id, object=obj.id,
+                            text=f"{obj.name} {'enters' if f[i] else 'leaves'} {item.name}'s {what}"))
+    objs = {x["object"] for x in result["rows"]}
+    for oid in objs:
+        o = p.item(oid)
+        if o is None or not len(t):
+            continue
+        X = o.position(t)
+        for a in p.items:
+            if a.kind not in ("radar", "sonar", "receiver", "defence"):
+                continue
+            d = np.hypot(*(X - a.position(t))[:, :2].T)
+            if a.emitter():
+                edges(d <= a.limit, "enter", "leave", a, o, "detection range")
+            R = defence.reach_of(a)[0]
+            if R is not None:
+                edges(d <= R, "enter", "leave", a, o, "weapon reach")
+    for x in result["rows"]:
+        o, e, r = (p.item(x[k]) for k in ("object", "emitter", "receiver"))
+        if None in (o, e, r):
+            continue
+        who = e.name + (f" → {r.name}" if r is not e else "")
+        s = np.asarray(x["state"])[:n] == DETECTED
+        for i in np.flatnonzero(s[1:] != s[:-1]) + 1:
+            out.append(dict(t=float(t[i]), kind="detected" if s[i] else "lost", item=r.id, object=o.id,
+                            text=f"{who}: {o.name} {'detected' if s[i] else 'lost'}"))
+        if "aspect" in x and n:
+            g = spikes(np.asarray(x["margin"])[:n], np.asarray(x["aspect"])[:n])
+            for i in np.flatnonzero(g & ~np.r_[False, g[:-1]]):
+                out.append(dict(t=float(t[i]), kind="spike", item=r.id, object=o.id,
+                                text=f"{who}: a glint from {o.name} lifts the echo over the detection level"))
+    return sorted(out, key=lambda v: v["t"])
+
+
+class Stepper:
+    """A range run calculated one moment at a time as the aircraft flies. Finished steps are kept.
+
+    Changing the path ahead keeps the part already flown (replan); changing the model, its layers or a sensor clears it (scene)."""
+
+    def __init__(self, p: Project):
+        self.p = p.snapshot()
+        self.t = np.linspace(0, self.p.sim["duration"], int(self.p.sim["samples"]))
+        self.key = scene(self.p)
+        self.done = 0
+        self.rows = None
+        self.flown = {}                                  # object id -> positions and headings of the steps finished
+        self._ready()
+
+    def _ready(self):
+        p, t = self.p, self.t
+        self.objs, self.prs, self.bodies, self.heat, self.warn, self.warm = _prepare(p, t)
+        old = {(x["object"], x["emitter"], x["receiver"]): x for x in self.rows or []}
+        rows = []
+        for o in self.objs:
+            X, R = o.position(t), o.rotations(t)
+            under = p.site.has_water() & (X[:, 2] < 0)
+            for e, r in self.prs:
+                x = _pair(p, t, o, X, R, under, e, r, self.bodies[o.model], lambda _: None, [], self.warm[o.id], np.zeros(len(t), bool))
+                was = old.get((o.id, e.id, r.id))
+                if was is not None and self.done:
+                    _merge(x, was, np.arange(len(t)) < self.done)
+                rows.append(x)
+        self.rows = rows
+
+    def replan(self, p: Project):
+        """Take a changed path. The steps already flown keep their results and positions."""
+        if scene(p) != self.key or int(p.sim["samples"]) != len(self.t) or p.sim["duration"] != self.t[-1]:
+            raise ValueError("The scene changed: start the run again")
+        self.p = p.snapshot()
+        self._ready()
+
+    def step(self, upto, progress=None, stop=None):
+        """Calculate the samples up to index upto (not included)."""
+        upto = int(min(max(upto, self.done), len(self.t)))
+        if upto == self.done:
+            return
+        p, t = self.p, self.t
+        only = (np.arange(len(t)) >= self.done) & (np.arange(len(t)) < upto)
+        total, k = max(1, len(self.objs) * len(self.prs)), 0
+        for o in self.objs:
+            X, R = o.position(t), o.rotations(t)
+            under = p.site.has_water() & (X[:, 2] < 0)
+            for e, r in self.prs:
+                def tick(x, k=k):
+                    if stop and stop():
+                        raise Cancelled
+                    if progress:
+                        progress((k + x) / total)
+                x = _pair(p, t, o, X, R, under, e, r, self.bodies[o.model], tick, self.warn, self.warm[o.id], only)
+                i = next(j for j, y in enumerate(self.rows) if (y["object"], y["emitter"], y["receiver"]) == (o.id, e.id, r.id))
+                _merge(self.rows[i], x, only)
+                k += 1
+            f = self.flown.setdefault(o.id, dict(pos=np.full((len(t), 3), np.nan), heading=np.full(len(t), np.nan)))
+            f["pos"][only], f["heading"][only] = X[only], o.headings(t)[only]
+        self.done = upto
+
+    def result(self):
+        """Like run(), with done: how many samples are calculated. Answers cover only those."""
+        warn = list(self.warn)
+        n = self.done
+        cut = [{k: (v[:n] if isinstance(v, np.ndarray) and v.shape[:1] == self.t.shape else v) for k, v in x.items()} for x in self.rows]
+        answers = _answers(self.p, self.t[:n], self.objs, cut, warn) if self.objs and n else []
+        flown = {k: dict(pos=v["pos"].tolist(), heading=v["heading"].tolist()) for k, v in self.flown.items()}
+        return dict(t=self.t, rows=self.rows, warnings=sorted(set(warn)), heat=self.heat, answers=answers, done=n, flown=flown)
+
+
+def _merge(into, new, mask):
+    """Copy the masked samples of one result row into another."""
+    for k, v in new.items():
+        if isinstance(v, np.ndarray) and v.shape[:1] == mask.shape:
+            into[k][mask] = v[mask]
+        elif k == "legs":
+            for a, b in zip(into[k], v):
+                a[mask] = b[mask]
+
+
+def scene(p: Project):
+    """Fingerprint of everything but the objects' paths: a change here clears a step-by-step run."""
+    q = p.snapshot()
+    for it in q.items:
+        if it.kind == "object":
+            it.pos, it.path = [0.0, 0.0, 0.0], dict(kind="still", speed=0.0, course=0.0, climb=0.0, points=[])
+            it.heading = it.pitch = it.roll = 0.0
+    q.sim = {k: v for k, v in q.sim.items() if k not in ("duration", "samples")}
+    return q.fingerprint()
+
+
+def _pair(p, t, o, X, R, under, e, r, body, tick, warn, warm=None, only=None):
     """One emitter, receiver and object. Times t are when the signal reaches the object. warm: the model, its temperatures, and
-    a store of the warm bodies made so far."""
+    a store of the warm bodies made so far. only: the samples to calculate (all when None); the others are left with no path."""
     n, sonar, site = len(t), e.kind == "sonar", p.site
     mono = r is e
     c = p.sound_speed(max(0.0, -float(np.mean(X[:, 2])))) if sonar else C0
@@ -236,6 +401,8 @@ def _pair(p, t, o, X, R, under, e, r, body, tick, warn, warm=None):
     wet = (lambda P: site.is_water(P[:, 0], P[:, 1]) & (P[:, 2] <= 0)) if site.has_water() else (lambda P: np.zeros(len(P), bool))
     dry = lambda P: ~wet(P) | (P[:, 2] >= 0)
     ok = (wet(X) & wet(Te) & wet(Tr)) if sonar else (dry(X) & dry(Te) & dry(Tr)) & ~under
+    if only is not None:
+        ok = ok & only
     placed = e.path["kind"] == r.path["kind"] == o.path["kind"] == "still"
     still = placed and not o.spinning()
     bent = sonar and site.rays
@@ -332,7 +499,7 @@ def _pair(p, t, o, X, R, under, e, r, body, tick, warn, warm=None):
     shift = sent / heard - 1                        # how much faster or slower the echo arrives than it was sent
     out = dict(object=o.id, emitter=e.id, receiver=r.id, sonar=sonar, state=state, rt=rt, rr=rr, sigma=sigma,
                margin=np.where(ok, margin, np.nan), chance=np.where(ok, detection_chance(margin + snr_needed()), 0.0),
-               doppler=shift * e.freq, delay=te + tr)
+               doppler=shift * e.freq, delay=te + tr, aspect=_aspect(R, ds + dr))
     if o.spinning():
         V = body.hull()
         v = np.cross(o.spin_axis(), V)                         # speed of each outer point, in body axes

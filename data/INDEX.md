@@ -33,7 +33,9 @@ An empty cell means unknown, never zero. Known problems are in [DATA_NOTES.md](.
 |---|---|---|---|
 | [presets.csv](sensors/presets.csv) | Radar and sonar types, with range limits | 20 | preset, mode, f_min_khz, f_max_khz, limit_range_m, target_m2, source_url |
 | [reference_values.csv](seawater/reference_values.csv) | Calculated sound speed and absorption, for testing | see file | temperature_c, salinity, depth_m, frequency_khz |
-| [sources.csv](terrain/sources.csv) | Where terrain may be taken from, and on what terms | 4 | source, covers, spacing, license, required_credit |
+| [sources.csv](terrain/sources.csv) | Where terrain, land cover and map features may be taken from, and on what terms | 6 | source, covers, spacing, license, required_credit |
+| [ground_types.csv](terrain/ground_types.csv) | Ground types of the range: roughness length for wind, radar ground, cover height that blocks sight, WorldCover class | 10 | type, z0_m, z0_source, radar_ground, cover_m, cover_method, worldcover |
+| [sources.csv](weather/sources.csv) | Where local weather is fetched from, and on what terms | 2 | source, covers, license, required_credit |
 
 ## Aircraft
 

@@ -1,20 +1,17 @@
 # Roadmap
 
-Everything listed here is unfinished. Finished features are removed, so what the program does today is in [README.md](README.md). Where each unfinished feature will go in the window is in [UI.md](UI.md), and the equations are in [docs/PROGRAM_NOTES.md](docs/PROGRAM_NOTES.md).
+Everything listed here is unfinished. Finished features are removed, so what the program does today is in the [User Guide](docs/USER_GUIDE.md). Where a feature already works in part, its line says what works now. Where each unfinished feature will go in the window is in [UI.md](UI.md), and the equations are in [docs/PROGRAM_NOTES.md](docs/PROGRAM_NOTES.md).
 
 Where part of a feature exists, the line says what works now. The current priorities are:
 
-1. Airflow accuracy, including the effect of open intake and exhaust passages ([section 10](#10-wind-tunnel)).
+1. Airflow accuracy, including the effect of open intake and exhaust passages ([section 9](#9-wind-tunnel)).
 2. Radar accuracy and the virtual chamber ([section 4](#4-radar-calculation)).
-3. Kinematic line/spline paths and step-by-step range simulation ([section 6](#6-flight-path-and-timeline)).
-4. Sensor models ([section 5](#5-radar-range-and-sensors)).
-5. Ground types, rivers, local weather and rough wind on the range ([section 15](#15-range-ground-water-and-weather)).
+3. Outside solvers: SU2 for the wind tunnel ([section 15](#15-outside-solvers-and-compute-backends)).
+4. Ground types, rivers, local weather and rough wind on the range ([section 14](#14-range-ground-water-and-weather)).
 
 Aircraft geometry stays static. Control surfaces, engine operation and thrust calculation are out of scope.
 
-**Remaining 0.1.2 focus:** wind-tunnel profiling and turbulence, marked **0.1.2** below. The other 0.1.2 requests are finished and listed in [README.md](README.md).
-
-**Next version: 0.1.4.** The window rework requested on 2026-12-13 is finished and listed in [README.md](README.md); the 0.1.2 wind-tunnel items carry over.
+**Next version: 0.1.5.** Everything unfinished below, including the wind-tunnel profiling and turbulence items carried over from 0.1.2 and 0.1.4, is planned for 0.1.5 (decided 2026-12-13). What is finished is described in the [User Guide](docs/USER_GUIDE.md).
 
 **Contents**
 
@@ -23,16 +20,16 @@ Aircraft geometry stays static. Control surfaces, engine operation and thrust ca
 - [3. Layers and textures](#3-layers-and-textures)
 - [4. Radar calculation](#4-radar-calculation)
 - [5. Radar range and sensors](#5-radar-range-and-sensors)
-- [6. Flight path and timeline](#6-flight-path-and-timeline)
-- [7. Sonar](#7-sonar)
-- [8. Heat and infrared](#8-heat-and-infrared)
-- [9. Metamaterials and design search](#9-metamaterials-and-design-search)
-- [10. Wind tunnel](#10-wind-tunnel)
-- [11. Measurement and release](#11-measurement-and-release)
-- [12. Missing material data](#12-missing-material-data)
-- [13. Checks not yet done](#13-checks-not-yet-done)
-- [14. Libraries for this work](#14-libraries-for-this-work)
-- [15. Range ground, water and weather](#15-range-ground-water-and-weather)
+- [6. Sonar](#6-sonar)
+- [7. Heat and infrared](#7-heat-and-infrared)
+- [8. Metamaterials and design search](#8-metamaterials-and-design-search)
+- [9. Wind tunnel](#9-wind-tunnel)
+- [10. Measurement and release](#10-measurement-and-release)
+- [11. Missing material data](#11-missing-material-data)
+- [12. Checks not yet done](#12-checks-not-yet-done)
+- [13. Libraries for this work](#13-libraries-for-this-work)
+- [14. Range ground, water and weather](#14-range-ground-water-and-weather)
+- [15. Outside solvers and compute backends](#15-outside-solvers-and-compute-backends)
 
 ## 1. Shape editing and import
 
@@ -80,46 +77,12 @@ Aircraft geometry stays static. Control surfaces, engine operation and thrust ca
 
 - [ ] Spinning parts of an object, such as rotor blades. *Now: whole objects spin, with their Doppler spread.*
 - [ ] Replace the educated guesses in [systems.csv](data/defence/systems.csv) (locations starting "Estimate:") with published figures: most reaction times, the times between shots, a team's spare missiles, gun burst lengths, and the speeds of S-500, NASAMS 3, Pantsir-SM, KS-19, Buk-M3 and the Pantsir gun. Check the Buk-M3 speed and kill figure (90 to 95%) and the Patriot launcher load on the page text, since they were seen only in a summary.
-- [ ] Kill figures for more systems. Only Pantsir-S1 has one (57E6, 70 to 90%); figures that count hits, not kills, are not used. *Now: every other shot that arrives destroys the aircraft.*
+- [ ] Kill figures for more systems. Only Pantsir-S1 has one (57E6, 70 to 90%; the program uses the high end, 90%, in systems.csv); figures that count hits, not kills, are not used. *Now: every other shot that arrives destroys the aircraft.*
 - [ ] Shots that slow down (shells) or speed up (missiles), and the time a laser needs to burn through. *Now: straight flight at the top speed, and lasers act at once.*
 - [ ] Ground echo by terrain type, which can hide a target. Needs measured data: Billingsley and Larrabee 1991 for land. Open alternatives to try: Billingsley 2002, MIT Lincoln Laboratory TR-958, low-angle X-band ground clutter amplitude statistics ([DTIC ADA410042](https://apps.dtic.mil/sti/pdfs/ADA410042.pdf)), from the same measurement programme. The PDFs in `sources/` do not have these tables (one is on shorelines, one on weather radar, one a 2026 review of ground surveillance radars)
 
-**Sensor models.** *Now: one simple marker for each kind, with no base. Defences have one marker for all classes.*
 
-| Sensor | On land | On water |
-|---|---|---|
-| Radar (active) | Dish | Dish on a small boat |
-| Receiver (passive) | Antenna | Antenna on a buoy |
-
-- [ ] The four models above. The kind of site under the sensor picks the land or water version. Sonar keeps its marker.
-- [ ] A square base for land sensors. Its sides rise from the ground, whatever its slope, until the top is a full level square, and the dish or antenna stands on that. The sensor's height is measured from the top of the base.
-
-**Done when:** a base stands level on a 30 degree slope.
-
-## 6. Flight path and timeline
-
-For aircraft and radar. Sonar is left out.
-
-**Path**
-
-- [ ] A grid that grows to hold the whole path and every ring. *Now: it covers the longest range limit and the starting positions, so a long path can leave it.*
-
-**Step-by-step run**
-
-- [ ] Calculate only the present moment as the aircraft flies, and keep each finished step. *Now: the whole path is calculated before playback.*
-- [ ] Keep, for each step: position, heading, the echo toward every sensor, and the state of every sensor
-- [ ] Draw the flown part of the path coloured by echo. Holding the pointer over a point shows the echo there toward each sensor, and the time.
-- [ ] Changing the path ahead keeps the part already flown. Changing the model, its layers or a sensor clears it.
-
-**Timeline**
-
-- [ ] Time of flight on a timeline with a handle to drag. Behind the aircraft it shows the kept results. Ahead it shows the planned position, marked "not calculated yet". *Now: a slider and detection strips over a finished run.*
-- [ ] Markers for: entering and leaving each ring, detected and lost, and spikes in the echo. Each has its own shape, a name and the sensor concerned, and jumps to that moment when clicked.
-- [ ] What counts as a spike, as radar cross-section measurements are summarised: the median over a sliding window of aspect angle (5 degrees). A spike is a peak that lifts the signal over the detection threshold while that median stays below it, that is, a glint that causes a detection
-
-**Done when:** a step-by-step run gives the same echoes and detections as a full run. Line and spline routes with three height modes, draggable handles and the way on after the end are finished and tested (tests/test_route.py).
-
-## 7. Sonar
+## 6. Sonar
 
 **Target**
 - [ ] Textured layers: include scattering between neighbouring points. *Now: each point is treated as flat, which suits gentle relief only.*
@@ -134,7 +97,7 @@ For aircraft and radar. Sonar is left out.
 
 **Done when:** elastic spheres match Faran 1951, and results agree with published BeTSSi benchmark cases. Hard, soft and absorbing fluid spheres already match the exact solutions.
 
-## 8. Heat and infrared
+## 7. Heat and infrared
 
 - [ ] Heat spreading sideways along the model. *Now: heat moves through the stack only.*
 
@@ -150,21 +113,21 @@ For aircraft and radar. Sonar is left out.
 
 **Done when:** the skin temperature along a flight matches a published flight or wind-tunnel measurement within 10%.
 
-## 9. Metamaterials and design search
+## 8. Metamaterials and design search
 
 - [ ] Layers that differ by direction (4×4 matrix), for wood grain and carbon fibre
 - [ ] Calculate a metamaterial from its metal pattern. *Now: its ε and μ come from imported S-parameters or typed values.*
 
 **Done when:** the Landy absorber's published peak near 11.5 GHz is reproduced.
 
-## 10. Wind tunnel
+## 9. Wind tunnel
 
 Air only, with no sonar, from a stationary condition to Mach 2.3. Aircraft geometry stays static. Engine power, fuel and thrust are out of scope.
 
-**0.1.2 performance and visualization**
+**Performance and visualization**
 
-- [ ] **0.1.2:** Add turbulence to the wind-tunnel animation when the solver provides a defensible turbulence field. *Now: the solver does not provide one.*
-- [ ] **0.1.2:** Profile Quick and Fine runs, model and tile loading, viewport rendering, tile-stack preview and propagation, GPU use, and terrain responsiveness; optimize measured bottlenecks. Add a compiled backend (including Rust) where benchmarks show it is worthwhile (user approved, 2026-12-12). *Now: `native/` (Rust, on by default, numpy fallback, View menu switch) builds turned parts, clouds, airflow dashes and terrain brush strokes. Range animation frame 46 → 2 ms (batching; Rust and numpy equal); 2,000 brush strokes on 10,000 points 130 → 2 ms. Still to profile: Quick/Fine runs, tile-stack preview, GPU use. Model import (2.2 s for 0.7 M faces) is spent in trimesh.*
+- [ ] Add turbulence to the wind-tunnel animation when the solver provides a defensible turbulence field. *Now: the solver does not provide one.*
+- [ ] Profile Quick and Fine runs, model and tile loading, viewport rendering, tile-stack preview and propagation, GPU use, and terrain responsiveness; optimize measured bottlenecks. Add a compiled backend (including Rust) where benchmarks show it is worthwhile (user approved, 2026-12-12). *Now: `native/` (Rust, on by default, numpy fallback, View menu switch) builds turned parts, clouds, airflow dashes and terrain brush strokes. Range animation frame 46 → 2 ms (batching; Rust and numpy equal); 2,000 brush strokes on 10,000 points 130 → 2 ms. Still to profile: Quick/Fine runs, tile-stack preview, GPU use. Model import (2.2 s for 0.7 M faces) is spent in trimesh.*
 
 **Accuracy.** How our methods differ from other programs, with the tests behind each item, is in [PROGRAM_NOTES.md](docs/PROGRAM_NOTES.md#wind-tunnel-how-other-programs-differ). Largest effect first.
 
@@ -194,11 +157,11 @@ Air only, with no sonar, from a stationary condition to Mach 2.3. Aircraft geome
 - The two methods agree within 5% at Mach 0.3 to 0.6 on every wing tested.
 - The lift shown on the model adds up to the total lift.
 
-## 11. Measurement and release
+## 10. Measurement and release
 
 - [ ] Windows installer: try an install and uninstall on a clean PC. *Now: GitHub builds the setup on each `v*` tag ([release.yml](.github/workflows/release.yml)); it uninstalls the previous version first and installs per-user into the same folder. 0.1.4 to be installed over a fresh machine state here; a clean second PC is still untried.*
 
-## 12. Missing material data
+## 11. Missing material data
 
 Never fill a gap with a guess. Sources to try are in [coverage.csv](data/materials/coverage.csv), [docs/REFERENCES.md](docs/REFERENCES.md) and [docs/SOURCES.md](docs/SOURCES.md).
 
@@ -252,7 +215,7 @@ Never fill a gap with a guess. Sources to try are in [coverage.csv](data/materia
 - [ ] Pressure at which each material crushes. The program warns once a value is typed in
 - [ ] Check the water ratings against product data. They are starting assumptions, and sonar refuses to run on an outer layer that is not rated waterproof
 
-## 13. Checks not yet done
+## 12. Checks not yet done
 
 | Check | Compare with |
 |---|---|
@@ -278,7 +241,7 @@ Never fill a gap with a guess. Sources to try are in [coverage.csv](data/materia
 | Delta wing above Mach 0.4 | NASA TM-4645 |
 | Compiled program | A PC other than the development one |
 
-## 14. Libraries for this work
+## 13. Libraries for this work
 
 | Job | Library | License |
 |---|---|---|
@@ -288,38 +251,66 @@ Never fill a gap with a guess. Sources to try are in [coverage.csv](data/materia
 | Full-wave volume reference | [openEMS](https://github.com/thliebig/openEMS) | GPL-3.0 |
 | Sound in elastic solids, reference | Not chosen | |
 
-## 15. Range ground, water and weather
+## 14. Range ground, water and weather
 
 Requested 2026-12-12. A rough simulation, far coarser than the wind tunnel: seconds, not minutes. Imported and hand-made features share one data layer, so nothing is held twice.
 
-**What exists now.** `terrain.Site` holds heights (`map`, a `HeightMap`, plus brush `strokes`), one ground type for the whole range (`ground`, from `air.GROUNDS`, used for radar bounces), and one `weather` dict (`air.CLEAR` keys: temp, humidity, rain, fog, cloud ...). Defences that are not active radar already need a clear line over the terrain (`simulate._answers`, `ridge_loss`), and lasers, optical and infrared weapons already lose range in haze, fog, cloud and rain (`defence._sees`, `air.light_loss`). `HeightMap` does not keep the latitude and longitude it came from: `terrain.fetch_map(lat, lon, ...)` and the GeoTIFF reader know them but drop them. Brush strokes: `Site.stroke`, drawn in `range_tab.py`. Path drawing to reuse: `route.py` (splines) and the waypoint tools in `range_tab.py`.
+**What exists now.** Ground types (`ground.py`, `data/terrain/ground_types.csv`, roughness from WMO-No. 8 p. I.5-13): an imported WorldCover grid, imported OpenStreetMap areas, areas drawn with the lasso and rivers cut into the heights, each on top of the one before. Trees and town block sight up to 10 m (estimated as ten times their roughness length) outside a 30 m clearing round each sensor. Radar bounces use each place's ground. Map latitude and longitude are kept and saved, or typed. "Get the weather here" fills the weather and the wind from Open-Meteo. The wind at 10 m and the air temperature are drawn over the ground, by the hill rule of Taylor and Lee (1984, eqs. 10 and 14) or by that wind made mass-consistent (`rangewind.py`). Lasers, optical and infrared weapons lose range in haze, fog, cloud and rain (`defence._sees`, `air.light_loss`).
 
-**Order of work.** Each step is usable on its own.
+- [ ] Lasers and optical weapons: shimmer of the air (turbulence strength Cn², from ground heating, wind and time of day; strongest over hot ground on calm sunny days, weakest at night and over water) and water-vapour absorption by humidity, shortening their reach. Uses steps 1, 6 and 7. *Now: haze, fog, cloud and rain only.* *Blocked: the Sadot and Kopeika (1992) coefficients conflict between copies and the hour-weight table is missing; see [docs/PAGES_TO_OPEN.md](docs/PAGES_TO_OPEN.md).*
 
-1. [ ] Ground-type layer: a grid over the range (same extent as the height map, or the drawn grid when there is none) holding one ground type per cell. Types: grass, crops, shrub, forest, rock, sand, snow and ice, town, wetland, water. Each type gives: roughness length z0 (for wind), radar ground material (an `air.GROUNDS` entry or a new ITU one), and whether it blocks sight and how high (forest, town). *Now: one ground type for the whole range.* Save it in the project file with the heights.
-2. [ ] Lasso tool in the Site panel: draw a closed shape, pick a ground type, and fill the cells inside. Undo, like brush strokes. Forest and rock areas get scattered low-poly trees and rocks (built in code, as `ui/markers.py`), a few hundred at most, drawn as one mesh.
-3. [ ] Trees and town block lines of sight up to their height: add the cover height to the profile used by `ridge_loss` for defences, lasers and radar.
-4. [ ] River: draw a path (line or spline, as routes), set a width and a depth below the lowest ground point along the path. The channel is cut into the heights (a new stroke kind, so it can be undone) and marked water in the ground-type layer. No flow. Water cools the air above it by day (see step 6).
-5. [ ] Keep the latitude, longitude and extent on `HeightMap` when a map is fetched or a GeoTIFF read, and save them. Needed for steps 6 and 8.
-6. [ ] Local weather from coordinates: a button ("Get the weather here"), never automatic, because it sends the site's latitude and longitude to an outside service. Fills `Site.weather` and a new wind speed and direction. Choice of now, a forecast hour, or a past date. The project is non-commercial, so Open-Meteo's free terms apply.
-7. [ ] Rough wind and air temperature over the terrain, from one wind speed and direction at 10 m and the air temperature: wind speeds up over ridge tops and slows in their lee, grows with height by the log law over each cell's z0, and temperature falls with height at the standard lapse rate. Shown as arrows and a colour layer on the ground. Two methods (user decision, 2026-12-12): **quick**, a hill speed-up rule (Jackson and Hunt; Taylor and Lee), and **detailed**, a mass-consistent fit as WindNinja does (adjust the quick field as little as possible so that no air is created or lost; one sparse Poisson solve on a terrain-following grid), offered if it runs in seconds on the range grid. Check WindNinja's license before reading its code.
-   *Possible future:* air warmed or cooled by each ground type (water and forest cooler by day, rock, sand and town warmer). Skipped for now (user, 2026-12-12); no source found yet.
-8. [ ] Ground types and water from map imports: when a location is fetched, also fetch land cover (ESA WorldCover) and rivers, lakes, woods and buildings (OpenStreetMap), and fill the ground-type layer. Hand edits are kept on top as their own strokes, so a later import does not erase them. Rivers from OpenStreetMap become river strokes with a depth to set.
-9. [ ] Lasers and optical weapons: shimmer of the air (turbulence strength Cn², from ground heating, wind and time of day; strongest over hot ground on calm sunny days, weakest at night and over water) and water-vapour absorption by humidity, shortening their reach. Uses steps 1, 6 and 7. *Now: haze, fog, cloud and rain only.*
-
-**Data and sources.** Check each license page and record it in `data/terrain/sources.csv` (or a new `data/weather/sources.csv`) before use; the facts below are from memory and not yet checked.
+**Data and sources still to find.** The sources used so far, with their licences and pages, are in `data/terrain/sources.csv`, `data/weather/sources.csv` and [docs/REFERENCES.md](docs/REFERENCES.md).
 
 | Need | Source | Notes to check |
 |---|---|---|
-| Weather by coordinates | Open-Meteo, `https://api.open-meteo.com/v1/forecast` (now and forecast) and `https://archive-api.open-meteo.com/v1/archive` (past), parameters `latitude`, `longitude`, `current` / `hourly` = `temperature_2m, relative_humidity_2m, wind_speed_10m, wind_direction_10m, cloud_cover, visibility, precipitation` | No key. Free for non-commercial use with a daily call limit; data under CC BY 4.0 with credit. Confirm the terms and the field names |
-| Land cover, world, 10 m | ESA WorldCover 2021 v200, cloud-optimised GeoTIFFs of 3° by 3°, e.g. `https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N36W123_Map.tif` | CC BY 4.0. Classes: 10 tree cover, 20 shrub, 30 grass, 40 crops, 50 built-up, 60 bare or sparse, 70 snow and ice, 80 water, 90 wetland, 95 mangroves, 100 moss and lichen. Confirm the URL pattern and the credit text |
-| Rivers, lakes, woods, buildings | OpenStreetMap through the Overpass API, `https://overpass-api.de/api/interpreter`; tags `waterway=river/stream/canal`, `natural=water`, `landuse=forest`, `natural=wood`, `building=*` | ODbL; credit "© OpenStreetMap contributors". Keep queries small: public servers limit use |
-| Roughness length z0 per ground type | Wieringa (1993), "Representativeness of wind observations at airports", Bull. Amer. Meteor. Soc.; also the WMO Guide to Instruments (WMO-No. 8), roughness classification table | Values per type, with the table number |
-| Wind over hills | Jackson and Hunt (1975), Q. J. Roy. Meteor. Soc. 101; Taylor and Lee (1984), simple guidelines for hill speed-up, Boundary-Layer Meteorology 29; WindNinja (US Forest Service, mass-consistent solver; check its license before reading code) | Speed-up factor from hill height and half-length |
-| Air temperature by height | ICAO standard atmosphere, already in the program (`wind.atmosphere`) | |
-| Warming or cooling over each ground type (possible future, skipped for now) | To find: surface energy balance or measured air-temperature contrasts (urban heat island, lake and forest cooling) | Never invent: mark estimates with their method |
-| Optical turbulence Cn² near the ground | Sadot and Kopeika (1992), "Forecasting optical turbulence strength on the basis of macroscale meteorology and aerosols", Optical Engineering 31(2); Hufnagel-Valley profile for height | Inputs: temperature, humidity, wind, sun |
+| Optical turbulence Cn² near the ground | Sadot and Kopeika (1992), Optical Engineering 31(2), doi 10.1117/12.56059; Hufnagel-Valley profile for height | Coefficients and hour weights from the paper itself (see docs/PAGES_TO_OPEN.md) |
 | Laser absorption by water vapour | HITRAN line data, or published absorption at 1.06 µm and the lasers' real wavelengths | The lasers' wavelengths are not all published |
-| River depths | None worldwide; the user sets the depth | |
+| Warming or cooling over each ground type (possible future, skipped for now) | To find: surface energy balance or measured air-temperature contrasts (urban heat island, lake and forest cooling) | Never invent: mark estimates with their method |
 
-**Done when:** a fetched location arrives with ground types, rivers and woods; a lasso and a river can be drawn and undone; weather can be fetched for the site; wind arrows speed up over a ridge by the published hill rule within 20%; and a laser defence's reach shrinks on a hot calm afternoon compared with night, by the published Cn² model.
+**Done when:** a laser defence's reach shrinks on a hot calm afternoon compared with night, by the published Cn² model.
+
+## 15. Outside solvers and compute backends
+
+Decided with the user on 2026-12-14. Heavy calculations run outside the window's drawing loop. Each writes its result to one compact file (NPZ: points, cells, velocity, pressure, density, Mach number, turbulence), and the window draws lines, shocks and colours from that file.
+
+**Rules**
+
+- Our own graphics-card code stays OpenCL: one code path for AMD and NVIDIA cards. CUDA is allowed only inside outside solvers.
+- Every solver run follows the resource limits in `AGENTS.md` (`.claude/guardrails.py`): below-normal priority, at most min(logical cores − 4, physical cores − 2) threads, a free-memory check before starting, one heavy job at a time, and less than 90% of the card's memory.
+
+**Compute backends**
+
+- [ ] A detector that reports `Cuda`, `Rocm` or `Cpu` without assuming a maker. It probes the OpenCL platforms, `nvidia-smi`, and `rocm-smi` or `hipInfo`; on Linux it also checks `/dev/kfd` and `/dev/dri`. It chooses which build of an outside solver to run. Tests use recorded probe outputs, so they pass on a computer with no graphics card. *Now: `gpu.device()` picks the OpenCL card with the most compute units.*
+- [ ] One interface for outside solvers (prepare the case, run, follow progress, stop, read results), with three runners: a native process (the default), WSL2 and a container (optional). *Now: none.*
+
+**Wind tunnel: SU2 replaces the detailed method**
+
+- [ ] Download SU2 on first use. The program asks first, takes a pinned version from SU2's official GitHub release, checks its hash, keeps it in the user's application data and shows its licence (LGPL-2.1). Not bundled in the installer.
+- [ ] Mesh the air around the model with gmsh (`pip`, GPL-2.0 or later, in `requirements.txt`): tetrahedra, finer near the surface and in the wake, with the far field at least 20 body lengths away.
+- [ ] Write the SU2 case and run it: Euler for shocks, and Spalart–Allmaras for friction and stall. Read SU2's results and force history into the interchange file.
+- [ ] Draw from that file: lines of the air ahead of, past and behind the model, shock surfaces, pressure on the surface, and forces.
+- [ ] Angle sweeps: each angle starts from the solution of the angle before it.
+- [ ] Measure time and accuracy against the current detailed method on the NACA 0012, the 65° delta wing and testplane. *Now: the detailed method takes up to 21 minutes for 5 angles at 12 million cells on an RX 7900 XTX.*
+- [ ] Then remove the detailed method from the Wind Tunnel. The "Detailed method" accuracy items in section 9 close, or move to SU2's settings. *Until SU2 passes section 9's checks, both stay.*
+
+**Range: simple weather for the eye**
+
+The large map's critical features are the radar heatmap, flight paths with detection, and ground editing or coordinate import. The Wind Tunnel is the only place airflow is calculated in detail; weather on the map is drawn for the eye and no flight result depends on it (user, 2026-12-14).
+
+- [ ] A basic weather animation over the large map on our OpenCL code: clouds and rain carried along by the wind, from grid inputs (Open-Meteo on a grid; weather radar where an open source exists). No airflow is solved over the terrain. Brush areas for weather zones, beside the existing brushes for height, water and ground type.
+- [ ] It runs without stopping the window, and turns off on computers without a graphics card.
+
+**Radar: chamber and range**
+
+The scaled test in the anechoic room is the program's high-detail simulation. The large map uses the range's own, lighter radar calculation.
+
+*Now: the chamber is a 20 m cube by default (1 to 100 m), with one emitter and the model on a turntable. On the range, rain, fog and cloud loss, ground bounce by ground type, line of sight with ground cover, and detection already work.*
+
+- [ ] Optional OpenCL kernels for scatter over the range, wherever profiling shows the processor is the bottleneck.
+- [ ] Multipath over the range from the ground type at each bounce, beyond the one flat-earth bounce used now.
+
+**Done when:**
+
+- With no graphics card, the backend tests pass from recorded probe outputs, and the program runs everything on the processor.
+- SU2 downloads, installs and runs from the Wind Tunnel with no other step, and passes section 9's checks.
+- The weather animation keeps the range view at its normal frame rate on the RX 7900 XTX.

@@ -45,6 +45,8 @@ def preset(name):
     return next((p for p in presets() if p["name"] == name), None)
 
 
+GROUNDED = ("radar", "receiver", "defence")       # stand on a level base on land, or float on water
+
 @dataclass
 class Item:
     """Anything placed on the range: object, radar, sonar, receiver or defence."""
@@ -203,11 +205,15 @@ class Project:
         return float(speed_at(self.site, depth))
 
     def extent(self):
-        """Half-width of the grid in metres: the furthest edge of a detection range."""
+        """Half-width of the grid in metres: it holds every ring, every item and the whole of every path."""
         lim = [i.limit + float(np.abs(i.pos[:2]).max()) for i in self.emitters()]      # so that the whole ring lies on it
+        lim += [defence.reach_of(i)[0] + float(np.abs(i.pos[:2]).max()) for i in self.items
+                if i.kind in ("receiver", "defence") and defence.reach_of(i)[0] is not None]
         reach = max(lim) if lim else max(p["limit"] for p in presets() if p["kind"] == "radar")
         far = max([float(np.abs(i.pos[:2]).max()) for i in self.items] + [0.0])
-        return max(reach, far)
+        t = np.linspace(0, self.sim["duration"], 400)              # the whole path, so the grid grows to hold it
+        flown = max([float(np.abs(i.position(t)[:, :2]).max()) for i in self.items if i.moving()] + [0.0])
+        return max(reach, far, flown)
 
     def wavelengths(self, kind=None):
         w = [self.wavelength(i) for i in self.emitters() if kind in (None, i.kind)]
@@ -219,7 +225,7 @@ class Project:
     def add_item(self, kind, x=0.0, y=0.0, preset_name=None, model=None, name=None):
         n = 1 + sum(i.kind == kind for i in self.items)
         label = dict(object="Object", radar="Radar", sonar="Sonar", receiver="Receiver", defence="Defence")[kind]
-        ground = float(self.site.surface(x, y))
+        ground = self.site.footing(x, y) if kind in GROUNDED else float(self.site.surface(x, y))
         z = ground + dict(object=100.0, radar=15.0, sonar=0.0, receiver=15.0, defence=2.0)[kind]
         it = Item(self.new_id(), name or f"{label} {n}", kind, [float(x), float(y), z], model=model)
         if kind == "object":
@@ -241,6 +247,7 @@ class Project:
     def snapshot(self):
         """Cheap copy for undo: arrays are shared because they are never changed in place."""
         return replace(self, site=replace(self.site, strokes=list(self.site.strokes), layers=[list(q) for q in self.site.layers],
+                                                cover_strokes=list(self.site.cover_strokes), cover_import=list(self.site.cover_import),
                                                 weather=dict(self.site.weather)),
                        items=[replace(i, pos=list(i.pos), path=json.loads(json.dumps(i.path)), sens=dict(i.sens),
                                       listens=list(i.listens), spin=dict(i.spin)) for i in self.items],
@@ -263,11 +270,14 @@ class Project:
         def put(key, a):
             arrays[key] = a
             return key
-        site = {k: v for k, v in asdict(replace(self.site, map=None)).items() if k != "map"}
+        site = {k: v for k, v in asdict(replace(self.site, map=None, cover_grid=None)).items() if k not in ("map", "cover_grid")}
+        g = self.site.cover_grid
+        if g is not None:
+            site["cover_grid"] = dict(k=put("cover", g.k), dx=g.dx, dy=g.dy, x0=g.x0, y0=g.y0, credit=g.credit)
         m = self.site.map
         if m is not None:
             site["map"] = dict(q=put("map", m.q), low=m.low, step=m.step, dx=m.dx, dy=m.dy, x0=m.x0, y0=m.y0,
-                               name=m.name, credit=m.credit)
+                               name=m.name, credit=m.credit, lat=m.lat, lon=m.lon)
         models = []
         for o in self.models:
             k = f"model{o.id}"
@@ -326,7 +336,7 @@ class Project:
                 for j, l in enumerate(s.layers):
                     y = dict(material=l.material, thickness=l.thickness, carry=l.carry, pattern=l.pattern, depth=l.depth,
                              repeats=l.repeats, sheet_ohm=l.sheet_ohm, sheet_react=l.sheet_react, formula=l.formula,
-                             offset=list(l.offset), corr=l.corr, even=l.even, top=l.top, foot=l.foot, hole=l.hole, hole_gap=l.hole_gap)
+                             offset=list(l.offset), corr=l.corr, even=l.even, flat=l.flat, top=l.top, foot=l.foot, hole=l.hole, hole_gap=l.hole_gap)
                     for n in ("sculpt", "image"):
                         a = getattr(l, n)
                         if a is not None:
@@ -373,9 +383,14 @@ class Project:
             raise ValueError(f"{Path(path).name} is not a readable project file") from e
         s = dict(meta["site"])
         mp = s.pop("map", None)
+        cg = s.pop("cover_grid", None)
         site = Site(**s)
+        if cg:
+            from .ground import CoverMap
+            site.cover_grid = CoverMap(np.asarray(A[cg["k"]]), cg["dx"], cg["dy"], cg["x0"], cg["y0"], cg["credit"])
         if mp:
-            site.map = HeightMap(mp["low"] + A[mp["q"]] * mp["step"], mp["dx"], mp["dy"], mp["x0"], mp["y0"], mp["name"], mp["credit"])
+            site.map = HeightMap(mp["low"] + A[mp["q"]] * mp["step"], mp["dx"], mp["dy"], mp["x0"], mp["y0"], mp["name"], mp["credit"],
+                                 mp.get("lat"), mp.get("lon"))
             site.map.q, site.map.low, site.map.step = A[mp["q"]], mp["low"], mp["step"]
             site.map.z = mp["low"] + site.map.q * mp["step"]
         own = {m["name"] for m in meta["materials"]}

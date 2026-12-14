@@ -14,12 +14,37 @@ from . import theme
 
 def documents(name=""):
     """Where a file dialog starts: the user's Documents folder (with a suggested file name), never the folder the
-    program runs from, so saved files are not left inside the installed program."""
+    program runs from, so saved files are not left inside the installed program. RCSRANGE_DOCUMENTS overrides it
+    (the tests use this so they never write into the real Documents folder)."""
+    import os
     from pathlib import Path
 
     from PySide6.QtCore import QStandardPaths
-    base = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation) or Path.home())
+    base = Path(os.environ.get("RCSRANGE_DOCUMENTS")
+                or QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation) or Path.home())
     return str(base / name) if name else str(base)
+
+
+PROJECTS = "RCS Projects"
+
+
+def projects(name=""):
+    """Where projects are kept unless the user picks another place with Save as: an "RCS Projects" folder inside
+    the Documents folder Windows reports for this user. The folder is made if it is missing."""
+    from pathlib import Path
+    base = Path(documents()) / PROJECTS
+    base.mkdir(parents=True, exist_ok=True)
+    return str(base / name) if name else str(base)
+
+
+def free_name(folder, stem, suffix):
+    """The first of "stem.suffix", "stem 2.suffix", ... that does not exist in folder, so a save never replaces
+    another project."""
+    from pathlib import Path
+    folder, n = Path(folder), 1
+    while (p := folder / (f"{stem}{suffix}" if n == 1 else f"{stem} {n}{suffix}")).exists():
+        n += 1
+    return p
 
 
 def remember(splitter, settings, name):
@@ -359,53 +384,122 @@ def state_rect(p, r, s):
     p.fillRect(r, QBrush(c, PATTERN[s]))
 
 
-class Strips(QWidget):
-    """One row per emitter, receiver and object, with its state along the time axis."""
+MARKS = dict(enter=("Enters a ring", "accent"), leave=("Leaves a ring", "accent"), detected=("Detected", "detected"),
+             lost=("Lost", "weak"), spike=("Spike: a glint over the detection level", "error"))
+
+
+def mark_shape(p, kind, c, r=6):
+    """Each kind of timeline marker has its own shape, so colour is never the only clue."""
+    x, y = c.x(), c.y()
+    if kind in ("enter", "leave"):                    # a triangle pointing in, or out
+        d = 1 if kind == "enter" else -1
+        p.drawPolygon(QPolygonF([QPointF(x - d * r, y - r), QPointF(x + d * r, y), QPointF(x - d * r, y + r)]))
+    elif kind == "spike":                             # a diamond
+        p.drawPolygon(QPolygonF([QPointF(x, y - r - 1), QPointF(x + r, y), QPointF(x, y + r + 1), QPointF(x - r, y)]))
+    else:                                             # detected: a filled ring; lost: an empty one
+        p.drawEllipse(c, r - 1, r - 1)
+
+
+class Timeline(QWidget):
+    """Time of flight: a ruler with a handle to drag, the markers of what happened, and one strip per emitter, receiver and
+    object with its state. Behind the last calculated step the strips show the kept results; ahead they are hatched,
+    "not calculated yet". Clicking a marker jumps to it."""
     picked = Signal(int)
     scrubbed = Signal(float)
-    H, NAME = 24, 210
+    H, NAME, RULER, MARKS = 24, 210, 18, 24
 
     def __init__(self):
         super().__init__()
         self.rows, self.t, self.now, self.sel, self.stale = [], np.array([0, 1.]), 0.0, 0, False
+        self.done, self.events, self.span = None, [], 1.0
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setMouseTracking(True)
         self.set([], np.array([0, 1.]))
 
-    def set(self, rows, t):
-        """rows: [(name, states)]"""
-        self.rows, self.t = rows, np.asarray(t)
+    @property
+    def top(self):
+        return self.RULER + self.MARKS
+
+    def set(self, rows, t, done=None, events=(), span=None):
+        """rows: [(name, states)]; done: samples calculated (all when None); events: from simulate.events; span: the length of the run, s."""
+        self.rows, self.t, self.done, self.events = rows, np.asarray(t), done, list(events)
+        self.span = float(span if span is not None else (self.t[-1] if len(self.t) else 1.0)) or 1.0
         self.sel = min(self.sel, max(0, len(rows) - 1))
-        self.setFixedHeight(max(1, len(rows)) * self.H + 4)
+        self.setFixedHeight(self.top + max(1, len(rows)) * self.H + 4)
         self.update()
+
+    def x_of(self, t):
+        return self.NAME + (self.width() - self.NAME - 8) * min(max(t / max(self.span, 1e-9), 0), 1)
+
+    def t_of(self, x):
+        return float(np.clip((x - self.NAME) / max(self.width() - self.NAME - 8, 1), 0, 1) * self.span)
 
     def paintEvent(self, _):
         p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w = self.width() - self.NAME - 8
+        # ruler
+        p.setPen(theme.q("muted"))
+        p.drawText(QRectF(6, 0, self.NAME - 10, self.RULER), Qt.AlignmentFlag.AlignVCenter, "Time of flight")
+        step = next((s for s in (1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600) if self.span / s <= max(w / 70, 1)), 7200)
+        for k in range(int(self.span // step) + 1):
+            x = self.x_of(k * step)
+            p.drawLine(QPointF(x, self.RULER - 4), QPointF(x, self.RULER))
+            p.drawText(QRectF(x + 2, 0, 60, self.RULER - 2), Qt.AlignmentFlag.AlignVCenter, f"{int(k * step) // 60:d}:{int(k * step) % 60:02d}")
+        # markers
+        y = self.RULER + self.MARKS / 2
+        p.drawText(QRectF(6, self.RULER, self.NAME - 10, self.MARKS), Qt.AlignmentFlag.AlignVCenter, "Events" if self.events else "")
+        for ev in self.events:
+            col = theme.q(MARKS[ev["kind"]][1])
+            p.setPen(QPen(col, 2))
+            p.setBrush(col if ev["kind"] != "lost" else Qt.BrushStyle.NoBrush)
+            mark_shape(p, ev["kind"], QPointF(self.x_of(ev["t"]), y))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        top = self.top
         if not self.rows:
             p.setPen(theme.q("muted"))
-            p.drawText(self.rect(), Qt.AlignmentFlag.AlignVCenter, "Press Run to see who detects what.")
-            return
-        w = self.width() - self.NAME - 8
+            p.drawText(QRectF(0, top, self.width(), self.H), Qt.AlignmentFlag.AlignVCenter, "Press Run, or Fly step by step, to see who detects what.")
         p.setOpacity(.35 if self.stale else 1)
         for i, (n, s) in enumerate(self.rows):
-            y = i * self.H + 2
+            y0 = top + i * self.H + 2
             if i == self.sel:
-                p.fillRect(QRectF(0, y, self.width(), self.H), theme.q("hover"))
+                p.fillRect(QRectF(0, y0, self.width(), self.H), theme.q("hover"))
             p.setPen(theme.q("text"))
-            p.drawText(QRectF(6, y, self.NAME - 10, self.H), Qt.AlignmentFlag.AlignVCenter,
+            p.drawText(QRectF(6, y0, self.NAME - 10, self.H), Qt.AlignmentFlag.AlignVCenter,
                        p.fontMetrics().elidedText(n, Qt.TextElideMode.ElideRight, self.NAME - 14))
-            cut = np.r_[0, np.nonzero(np.diff(s))[0] + 1, len(s)]
+            m = len(s) if self.done is None else min(self.done, len(s))
+            cut = np.r_[0, np.nonzero(np.diff(s[:m]))[0] + 1, m] if m else np.array([0])
             for a, b in zip(cut[:-1], cut[1:]):
-                r = QRectF(self.NAME + w * a / len(s), y + 4, w * (b - a) / len(s), self.H - 8)
-                state_rect(p, r, int(s[a]))
+                state_rect(p, QRectF(self.NAME + w * a / len(s), y0 + 4, w * (b - a) / len(s), self.H - 8), int(s[a]))
         p.setOpacity(1)
-        x = self.NAME + w * min(1, self.now / max(self.t[-1], 1e-9))
+        if self.rows and self.done is not None and self.done < len(self.t):
+            x0 = self.NAME + w * self.done / len(self.t)
+            r = QRectF(x0, top, self.NAME + w - x0, len(self.rows) * self.H + 4)
+            p.fillRect(r, QBrush(theme.q("muted", 90), Qt.BrushStyle.BDiagPattern))
+            p.setPen(theme.q("muted"))
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, "not calculated yet")
+        # handle
+        x = self.x_of(self.now)
         p.setPen(QPen(theme.q("accent"), 2))
-        p.drawLine(QPointF(x, 0), QPointF(x, self.height()))
+        p.drawLine(QPointF(x, self.RULER), QPointF(x, self.height()))
+        p.setBrush(theme.q("accent"))
+        p.drawPolygon(QPolygonF([QPointF(x - 6, 0), QPointF(x + 6, 0), QPointF(x, self.RULER - 2)]))
+
+    def event_at(self, pos):
+        """The marker under a point, if any."""
+        if not (self.RULER <= pos.y() < self.top) or not self.events:
+            return None
+        d = [abs(self.x_of(ev["t"]) - pos.x()) for ev in self.events]
+        k = int(np.argmin(d))
+        return self.events[k] if d[k] <= 7 else None
 
     def mousePressEvent(self, e):
-        i = int((e.position().y() - 2) // self.H)
-        if 0 <= i < len(self.rows):
+        ev = self.event_at(e.position())
+        if ev is not None:
+            self.scrubbed.emit(float(ev["t"]))
+            return
+        i = int((e.position().y() - self.top - 2) // self.H)
+        if 0 <= i < len(self.rows) and e.position().y() >= self.top:
             self.sel = i
             self.picked.emit(i)
             self.update()
@@ -414,18 +508,23 @@ class Strips(QWidget):
     def mouseMoveEvent(self, e):
         if e.buttons():
             self._scrub(e)
-        i = int((e.position().y() - 2) // self.H)
-        if 0 <= i < len(self.rows) and e.position().x() > self.NAME:
+            return
+        ev = self.event_at(e.position())
+        if ev is not None:
+            near = [v for v in self.events if abs(self.x_of(v["t"]) - self.x_of(ev["t"])) <= 7]
+            self.setToolTip("<br>".join(f"<b>{v['t']:.1f} s</b> {MARKS[v['kind']][0]}: {v['text']}" for v in near[:8]))
+            return
+        i = int((e.position().y() - self.top - 2) // self.H)
+        if 0 <= i < len(self.rows) and e.position().x() > self.NAME and e.position().y() >= self.top:
             s = self.rows[i][1]
             k = int(np.clip((e.position().x() - self.NAME) / max(self.width() - self.NAME - 8, 1) * len(s), 0, len(s) - 1))
-            self.setToolTip(STATES[int(s[k])])
+            self.setToolTip("Not calculated yet" if self.done is not None and k >= self.done else STATES[int(s[k])])
         else:
-            self.setToolTip("")
+            self.setToolTip("Drag to move through time" if e.position().y() < self.RULER else "")
 
     def _scrub(self, e):
-        if e.position().x() >= self.NAME and self.rows:
-            f = (e.position().x() - self.NAME) / max(self.width() - self.NAME - 8, 1)
-            self.scrubbed.emit(float(np.clip(f, 0, 1) * self.t[-1]))
+        if e.position().x() >= self.NAME:
+            self.scrubbed.emit(self.t_of(e.position().x()))
 
 
 # ---------------------------------------------------------------- tile editor

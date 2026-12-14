@@ -19,7 +19,7 @@ from .range_tab import RangeTab
 from .radar_tab import RadarTestTab
 from .report_tab import ReportTab
 from .wind_tab import WindTab
-from .widgets import Job, Tabs, button, documents, label
+from .widgets import Job, Tabs, button, documents, free_name, label, projects
 
 DONATE = "https://paypal.me/sharxbyte"
 
@@ -351,7 +351,7 @@ class Window(QMainWindow):
         if not self.may_leave():
             return
         if not path:
-            path, _ = QFileDialog.getOpenFileName(self, "Open project", documents(), FILTER)
+            path, _ = QFileDialog.getOpenFileName(self, "Open project", projects(), FILTER)
         if path:
             try:
                 p = Project.load(path)
@@ -363,10 +363,13 @@ class Window(QMainWindow):
             self.message("Opened " + str(path))
 
     def save(self):
-        return self.write(self.path) if self.path else self.save_as()
+        """Save to the project's file; a project never saved goes straight into Documents\\RCS Projects under a name
+        no other project there has. Save as is the way to put it anywhere else."""
+        return self.write(self.path or free_name(projects(), "Test range", ".rcsproj"))
 
     def save_as(self):
-        f, _ = QFileDialog.getSaveFileName(self, "Save project", str(self.path or documents("Test range.rcsproj")), FILTER)
+        f, _ = QFileDialog.getSaveFileName(self, "Save project", str(self.path or free_name(projects(), "Test range", ".rcsproj")),
+                                           FILTER)
         return self.write(Path(f)) if f else False
 
     def write(self, path):

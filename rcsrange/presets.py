@@ -93,7 +93,7 @@ def notes(s: Stack, f):
 def _alike(a, b):
     """Whether two stacks have the same layers, whatever their names and bodies are."""
     key = lambda s: [(l.material, round(l.thickness, 9), l.pattern, round(l.depth, 9), l.repeats, round(l.top, 6), round(l.foot, 6), l.sheet_ohm,
-                      l.carry, l.even, l.sculpt is None) for l in s.layers]
+                      l.carry, l.even, l.flat, l.sculpt is None) for l in s.layers]
     return key(a) == key(b) and abs((a.tile or 0) - (b.tile or 0)) < 1e-9
 
 

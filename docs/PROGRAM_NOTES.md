@@ -98,6 +98,7 @@ Code in hot.py, and wind.skin. Tests in tests/test_hot.py.
 ## Textured, conforming stacks
 - RULE: z_i(x,y) = z_(i-1)(x,y) + t_i + h_i(x,y). The underside of layer i is the top of layer i-1.
 - CARRY-THROUGH: 1 = relief below shows through, like paint. 0 = layer levels off, like poured resin.
+- FLAT FILL: z_i = max(z_(i-1)) + t_i + h_i. The typed thickness is the least thickness, over the highest point below; the fill is thickest in the valleys. Over random relief the highest point is taken as 3 RMS heights above the mean (stated in the warnings).
 - VALID ONLY IF: local thickness z_i - z_(i-1) > 0 everywhere.
 - EFFECTS DO NOT ADD: waves from different interfaces interfere. Compare complete runs with and without a feature. Absorbed power does add across layers.
 - METHOD BY FEATURE SIZE (against the wavelength inside the material): much smaller = effective medium; similar and periodic = RCWA or Chandezon; random and shallow = layered rough-surface model; much larger = local flat stack; otherwise full-wave.
@@ -161,6 +162,10 @@ Code in hot.py, and wind.skin. Tests in tests/test_hot.py.
 - STORAGE: flat ground and brush strokes as settings; imported maps as compressed heights.
 - RIDGES: Deygout's method, at most three edges. v = h sqrt(2(d1+d2)/(lambda d1 d2)).
 - GOOGLE EARTH: not allowed by its terms. See data/terrain/sources.csv.
+- GROUND TYPES (ground.py): one layer, in order: imported WorldCover grid, imported OpenStreetMap areas, hand-drawn areas, rivers (strokes ["river", points, width, bed, source] in Site.strokes, cut flat at the bed across the width with banks a quarter of the width wide), sea. Later lies on top. Each type has a roughness length (WMO-No. 8 p. I.5-13), a radar ground (ITU material, or fresh water by ITU-R P.527 with salinity 0) and a cover height (forest and town 10 m = 10 z0, Counehan 1971). Cover adds to the line-of-sight profile for radar, light and defences, except within 30 m of the sensor (its clearing). WorldCover classes: 10 and 95 forest, 20 shrub, 30 and 100 grass, 40 crops, 50 town, 60 rock, 70 snow and ice, 80 water, 90 wetland. OSM: rivers 30 m, canals 15 m, streams 5 m wide unless tagged (assumptions); buildings become town.
+- RANGE WIND (rangewind.py): log law with the 10 m wind taken over open terrain (z0 = 0.03 m), meeting the local log law at an assumed blending height of 60 m. Speed-up dS = B h/L (B = 2 ridges and valleys, 1.6 hills, 0.8 escarpments; Taylor and Lee 1984 eq. 10), decaying as exp(-A dz/L) (A = 3, 4, 2.5; eq. 14), h/L capped at 0.5 and dS at 1.2. h and L are found along the upwind line within 5 km: above the lowest ground upwind for a crest, below the highest for a lee or valley (an extension of the guidelines). Ridge or hill by the crosswind half-width (3 L or more is a ridge); escarpment when the ground stays above h/2 for 3 L downwind. Detailed: u = u0 + grad(phi), div u = 0 on a block grid (open sides and top, closed ground), one conjugate-gradient solve; the ridge test keeps dS within 20% of the rule. Air temperature: 6.5 K/km from the site's temperature 2 m over the range's centre.
+- WEATHER (weather.py): Open-Meteo, wind in m/s; rain is the previous hour's total taken as a rate; fog is set from visibility under 1 km (the definition of fog); past weather has no visibility, so fog is kept. Cloud cover is used only when a kind of cloud is already chosen.
+- SENSOR BASES: radar, receivers and defences on land stand on a level square base 4 m across (terrain.BASE, a convention, not a survey figure). Its top is the highest ground under the footprint (9 by 9 samples); its height above sea is the reference for the sensor's height. On water a radar is drawn on a boat and a receiver on a buoy, measured from the sea surface. The drawn base widens with the on-screen marker so the marker never overhangs it.
 
 ## Waterproofing (sonar mode)
 - RULE: the outermost layer must be rated waterproof, on every exposed face, edge and hole.
@@ -272,7 +277,7 @@ Airflow only, over any closed shape. No engine power, fuel or thrust calculation
 | Choked flow | Within 0.1% | NASA Glenn's worked figure |
 
 ### Wind tunnel: how other programs differ
-Compared in December 2026. "Tested" means our own code was run for this table. The fixes are in ROADMAP.md, section 10.
+Compared in December 2026. "Tested" means our own code was run for this table. The fixes are in ROADMAP.md, section 9.
 
 | Subject | Ours | Others | Effect |
 |---|---|---|---|
@@ -347,11 +352,13 @@ What good agreement looks like: seven programs gave the NACA 0012 at Mach 0.15 w
 - OPENINGS: intake/exhaust features remain physical model geometry for radar; in the airflow they are lids that air passes through (PASSAGES). Holes created by face removal are closed flush using their existing boundary and inherit nearby surface layers.
 
 ## Test Range path behavior: design decisions
-Planned, not yet built. See ROADMAP.md, section 6.
 - SEGMENTS: a route is connected line and spline segments, with speed and vertical-mode settings on each segment.
 - ALTITUDE: fixed relative altitude, terrain-following clearance, or fixed altitude above sea level.
 - CONTINUATION: without a route, use the configured heading, altitude and velocity. At a route end, continue along its terminal spline tangent, or straight from a line.
-- STEP-BY-STEP RUN: simulate._pair currently evaluates arrays of times; future incremental execution must preserve the same results.
+- STEP-BY-STEP RUN: simulate.Stepper calculates only the samples the clock has reached, by calling simulate._pair with a mask of samples, so its echoes and detections equal a full run's (tests/test_steps.py). Heat soaked along the path is worked out once for the whole planned path. Each finished step keeps position, heading, the echo toward every sensor and every sensor's state. A changed path ahead keeps the flown part (replan); a change to anything else (simulate.scene: everything but the objects' paths, the length and the number of steps) clears the run. Defence answers cover the calculated steps only.
+- TIMELINE MARKERS: entering and leaving each ring (horizontal distance, as the rings are drawn: a radar's detection limit and a weapon's reach), detected and lost (state changes of each strip), and spikes. Each kind has its own shape.
+- SPIKE: a glint that causes a detection. The signal is over the detection level while its median over a sliding window of 5 degrees of aspect angle stays below it, following how RCS measurements are summarised by sliding-window statistics over aspect. Aspect angle is the turn swept so far by the direction to the sensors (the bisector for a receiver apart from the emitter) in body axes.
+- GRID: grows to hold every ring, every item and the whole of every path over the run's length.
 - RANGE CLASSES: no single military standard exists. RUSI 2019 sorts radar-guided missile systems into short (to about 15 km), medium (to about 75 km) and long (to 400 km). Example: S-300, radar range 300 km and missile range 5 to 150 km.
 
 ## Compiled drawing (Rust)

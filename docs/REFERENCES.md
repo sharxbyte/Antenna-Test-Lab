@@ -164,6 +164,12 @@ Found by search in December 2026. Titles checked in NASA's registry. Only the pa
 - Wood Handbook, chapter 4: https://research.fs.usda.gov/download/treesearch/62243.pdf, chapter 5: https://research.fs.usda.gov/download/treesearch/62244.pdf
 - Stiffness of common solids: https://www.engineeringtoolbox.com/young-modulus-d_417.html
 
+## Free to read: range ground, wind and weather (December 2026)
+- Hill speed-up, Taylor and Lee 1984, "Simple guidelines for estimating wind speed variations due to small scale topographic features", Climatological Bulletin 18(2), 3-32: https://www.cmosarchives.ca/CB/cb1802.pdf (scan with a text layer; eq. 10 on article p. 8: dS_max = 2h/L ridges and valleys, 0.8h/L escarpments, 1.6h/L axisymmetric hills, for h/L up to about 0.5, dS above 1.2 unlikely; L defined on p. 6 as the upwind distance from the top to where the height is h/2; eq. 14 on p. 20: dS(dz) = dS(0) exp(-A dz/L), A = 3 for 2D, 4 for 3D, 2.5 for escarpments)
+- Roughness lengths by terrain, WMO-No. 8 p. I.5-13 (Davenport classes revised by Wieringa), as quoted in https://en.wikipedia.org/wiki/Roughness_length (WMO page itself not opened); z0 about a tenth of obstacle height, Counehan 1971, Atmospheric Environment 5(8) 637-642, doi 10.1016/0004-6981(71)90120-X
+- Open-Meteo forecast and historical APIs: https://open-meteo.com/en/docs and https://open-meteo.com/en/docs/historical-weather-api; terms https://open-meteo.com/en/terms (free under 10,000 calls a day, non-commercial, CC BY 4.0)
+- ESA WorldCover 2021 v200 tiles: https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N36W123_Map.tif (3 by 3 degrees, named by the south-west corner)
+
 ## Access notes
 - Refused automatic downloads in December 2026: DTIC, Toray data sheets, Curbell, and copies of MIL-HDBK-5. NIST Monograph 177 timed out, and so did the whole Wood Handbook, whose single chapters work. 3M's AF 163-2 data sheet and rexolite.com also failed. Open them in a browser.
 - masterbond.com, 3M data sheets, specialchem and the BBC visual stories (bbc.co.uk/news/resources): refused automatic reading. Open in a browser.

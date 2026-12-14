@@ -241,7 +241,8 @@ def run(m, o, progress=None, stop=None, gpu=True, mats=None):
                     raise W.Stopped
                 rows.append(q.run(a, o["beta"], re=re))
                 tick(.4 + .5 * (i + 1) / len(flight.ALPHAS))
-        air_lines, jumps = surface_lines(b, main.flow), np.zeros((0, 3))
+        air_lines = _joined(field_lines(b, W.QuickField(q, o["alpha"], o["beta"]), o["alpha"], o["beta"]), surface_lines(b, main.flow, 35))
+        jumps = np.zeros((0, 3))
     else:
         b = whole(V, F)
         b = dressed(m, b, mach, o["height"], o.get("warmer", 0.0), mats)
@@ -283,6 +284,11 @@ def _pack(rows):
     """Lines of different length as one array of points and their lengths."""
     rows = [np.asarray(r, np.float32) for r in rows if len(r) > 2]
     return dict(points=np.concatenate(rows) if rows else np.zeros((0, 3), np.float32), count=[len(r) for r in rows])
+
+
+def _joined(*packs):
+    """Packed lines put together."""
+    return dict(points=np.concatenate([p["points"] for p in packs]), count=[c for p in packs for c in p["count"]])
 
 
 def surface_lines(b, speed, n=70, steps=160):
