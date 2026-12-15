@@ -9,17 +9,17 @@ from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence, QShort
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QComboBox, QFileDialog, QHBoxLayout, QLineEdit, QMainWindow, QMenu,
                                QMessageBox, QProgressBar, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
-from .. import gpu, native
+from .. import gpu, native, pattern
 from ..const import data_dir, user_dir
 from ..model import save_solid
 from ..project import Project, demo, water_problems
-from . import theme
+from . import keys, theme
 from .model_tab import ModelTab
 from .range_tab import RangeTab
 from .radar_tab import RadarTestTab
 from .report_tab import ReportTab
 from .wind_tab import WindTab
-from .widgets import Job, Tabs, button, documents, free_name, label, projects
+from .widgets import Job, Switch, Tabs, button, check, documents, free_name, label, projects
 
 DONATE = "https://paypal.me/sharxbyte"
 
@@ -35,29 +35,34 @@ class Window(QMainWindow):
         native.use(str(self.settings.value("native", "true")).lower() != "false")   # compiled drawing, on unless switched off
         self.p = project or Project()
         self.path = Path(path) if path else None
+        keys.load(self.settings)
         self.undo_, self.redo_, self._key, self._key_time = [], [], None, 0.0
         self.dirty = False
         self.job = None
 
         top = QWidget(objectName="topbar")
         h = QHBoxLayout(top)
-        h.setContentsMargins(8, 0, 8, 0)
+        h.setContentsMargins(8, 3, 8, 3)
         h.setSpacing(6)
         h.addWidget(self.menu("File", self.fill_file))
         h.addWidget(self.menu("Edit", self.fill_edit))
         h.addWidget(self.menu("View", self.fill_view))
-        h.addWidget(self.menu("Calculation", self.fill_calc))
-        self.theme_b = button("", self.flip_theme, "Switch between dark and light")
+        h.addWidget(self.menu("Options", self.fill_options))
+        h.addStretch(1)
+        self.theme_b = Switch(("☀ Light", "☾ Dark"), "Light or dark colours")
+        self.theme_b.setChecked(theme.name() == "dark")
+        self.theme_b.toggled.connect(lambda *_: self.flip_theme())
         h.addWidget(self.theme_b)
-        h.addStretch(1)
-        self.tabs = Tabs(["Test Range", "Model", "Wind Tunnel", "Radar Profile", "Small Scale Range"])
-        self.tabs.changed.connect(self.show_tab)
-        h.addWidget(self.tabs)
-        h.addStretch(1)
-        self.title = label("", "muted", wrap=False)
-        h.addWidget(self.title)
         self.donate_b = button("♥ Donate", self.donate, "Support this program through PayPal (opens " + DONATE + " in your browser)")
         h.addWidget(self.donate_b)
+
+        # the work tabs have a bar of their own under the menus. A tab keeps its number, which projects save, wherever it stands
+        self.tabs = Tabs(["Large Test Range", "Model", "Wind Tunnel", "Radar Profile", "Small Scale Range"], order=(1, 2, 4, 3, 0))
+        self.tabs.changed.connect(self.show_tab)
+        work = QWidget(objectName="topbar")
+        wl = QHBoxLayout(work)
+        wl.setContentsMargins(4, 0, 4, 0)
+        wl.addWidget(self.tabs)
 
         bottom = QWidget(objectName="bottombar")
         b = QHBoxLayout(bottom)
@@ -71,6 +76,7 @@ class Window(QMainWindow):
         b.addWidget(self.msg, 1)
         b.addWidget(self.bar)
         b.addWidget(self.stop_b)
+        self.msg.setMinimumHeight(self.stop_b.sizeHint().height())     # so that the views above keep their size while a calculation runs
         self.bar.hide()
         self.stop_b.hide()
 
@@ -86,23 +92,15 @@ class Window(QMainWindow):
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
         v.addWidget(top)
+        v.addWidget(work)
         v.addWidget(self.stack, 1)
         v.addWidget(bottom)
         self.setCentralWidget(c)
         self.setAcceptDrops(True)
 
-        for k, f in {"Ctrl+N": self.new, "Ctrl+O": self.open, "Ctrl+S": self.save, "Ctrl+Shift+S": self.save_as, "Ctrl+Z": self.undo,
-                     "Ctrl+Y": self.redo, "Ctrl+Shift+Z": self.redo, "Ctrl+1": lambda: self.show_tab(0), "Ctrl+2": lambda: self.show_tab(1),
-                     "Ctrl+3": lambda: self.show_tab(2), "Ctrl+4": lambda: self.show_tab(3), "Ctrl+5": lambda: self.show_tab(4),
-                     "Esc": lambda: self.page().escape()}.items():
-            QShortcut(QKeySequence(k), self, f)
-        # single keys must not fire while a value is being typed
-        for k, f in {"F": lambda: self.page().frame(), "Home": lambda: self.home(), "Delete": lambda: self.page().delete(),
-                     "Space": self.range_tab.toggle_play, "L": self.model_tab.toggle_lock,
-                     "Ctrl+C": lambda: self.page() is self.range_tab and self.range_tab.copy_item(),
-                     "Ctrl+V": lambda: self.page() is self.range_tab and self.range_tab.paste_item(),
-                     "Ctrl+D": lambda: self.page() is self.range_tab and self.range_tab.duplicate_item()}.items():
-            QShortcut(QKeySequence(k), self, lambda f=f: None if self.typing() else f())
+        self.shortcuts = {}
+        self.set_shortcuts()
+        QShortcut(QKeySequence("Esc"), self, lambda: self.page().escape())
         self.autosave = QTimer(self, interval=180_000)
         self.autosave.timeout.connect(self.keep_copy)
         self.autosave.start()
@@ -115,6 +113,43 @@ class Window(QMainWindow):
 
     def page(self):
         return self.pages[self.tabs.index()]
+
+    def set_shortcuts(self):
+        """Give every action its key (keys.py). A key without Ctrl or Alt, and copy and paste, must not fire while a value is being typed."""
+        def on_range(f):
+            return lambda: self.page() is self.range_tab and f()
+        r = self.range_tab
+        do = {"new": self.new, "open": self.open, "save": self.save, "save_as": self.save_as, "undo": self.undo, "redo": self.redo, "redo2": self.redo,
+              **{f"tab{k + 1}": lambda i=i: self.show_tab(i) for k, i in enumerate(self.tabs.order)},
+              "frame": lambda: self.page().frame(), "home": self.home, "delete": lambda: self.page().delete(),
+              "lock": self.model_tab.toggle_lock, "play": r.toggle_play,
+              "copy": on_range(r.copy_item), "paste": on_range(r.paste_item), "duplicate": on_range(r.duplicate_item)}
+        for s in self.shortcuts.values():
+            s.setEnabled(False)
+            s.deleteLater()
+        self.shortcuts = {}
+        for name, f in do.items():
+            k = keys.key(name)
+            if k:
+                free = ("Ctrl" in k or "Alt" in k) and name not in ("copy", "paste", "duplicate")
+                self.shortcuts[name] = QShortcut(QKeySequence(k), self, lambda f=f, free=free: f() if free or not self.typing() else None)
+        r.play_b.setToolTip("Play or pause" + (f" ({keys.key('play')})" if keys.key("play") else ""))
+
+    def options(self):
+        keys.Options(self).exec()
+
+    def apply_options(self, look, compiled):
+        """Put the settings of the Options window to use."""
+        self.set_shortcuts()
+        if native.available() and compiled != native.active():
+            self.toggle_native()
+        for w in self.findChildren(keys.Hints):
+            w.renew()
+        if look != theme.name():
+            self.flip_theme()
+        else:
+            self.page().refresh()
+        self.message("Options saved")
 
     def home(self):
         self.page().home()
@@ -146,8 +181,8 @@ class Window(QMainWindow):
         m.addAction(a)
 
     def fill_file(self, m):
-        self.act(m, "New", self.new, "Ctrl+N")
-        self.act(m, "Open…", self.open, "Ctrl+O")
+        self.act(m, "New", self.new, keys.key("new"))
+        self.act(m, "Open…", self.open, keys.key("open"))
         r = m.addMenu("Recent")
         rec = self.recent()
         r.setEnabled(bool(rec))
@@ -155,17 +190,17 @@ class Window(QMainWindow):
             self.act(r, f, lambda f=f: self.open(f))
         self.act(m, "Open example", self.example)
         m.addSeparator()
-        self.act(m, "Save", self.save, "Ctrl+S")
-        self.act(m, "Save as…", self.save_as, "Ctrl+Shift+S")
+        self.act(m, "Save", self.save, keys.key("save"))
+        self.act(m, "Save as…", self.save_as, keys.key("save_as"))
         m.addSeparator()
-        self.act(m, "Import model…", lambda: (self.show_tab(1), self.model_tab.import_file()))
+        self.act(m, "Import object/craft…", lambda: (self.show_tab(1), self.model_tab.import_file()))
         self.act(m, "Import as another craft…", lambda: (self.show_tab(1), self.model_tab.import_another()))
         self.act(m, "Export model…", self.export_model, on=self.model_tab.m is not None)
         m.addSeparator()
         self.act(m, "Quit", self.close)
 
     def fill_edit(self, m):
-        for word, fn, key, steps, back in (("Undo", self.undo, "Ctrl+Z", self.undo_, True), ("Redo", self.redo, "Ctrl+Y", self.redo_, False)):
+        for word, fn, key, steps, back in (("Undo", self.undo, keys.key("undo"), self.undo_, True), ("Redo", self.redo, keys.key("redo"), self.redo_, False)):
             own = self.page() is self.model_tab and self.model_tab.own_steps(back)
             here = bool(steps) and steps[-1][2] in (None, self.where())
             self.act(m, word + ("" if own or not steps else f": {steps[-1][0]}" + ("" if here else f" (in {steps[-1][2]})")), fn, key, bool(own or here))
@@ -177,9 +212,19 @@ class Window(QMainWindow):
         self.act(m, "Animate wind tunnel", self.wind_tab.toggle_animation, on=on, checked=self.wind_tab.opt["animate"])
         self.act(m, "Animate sensors, defences and weather", self.range_tab.toggle_animation, on=self.tabs.index() == 0,
                  checked=self.range_tab.anim)
+
+    def fill_options(self, m):
+        self.act(m, "Keys, mouse and other settings…", self.options)
         m.addSeparator()
+        self.act(m, "Mouse controls under the 3D views", self.flip_hints, checked=keys.general["hints"])
         self.act(m, "Compiled drawing (Rust)" if native.available() else "Compiled drawing (Rust): not installed", self.toggle_native,
                  on=native.available(), checked=native.active())
+
+    def flip_hints(self):
+        keys.general["hints"] = not keys.general["hints"]
+        self.settings.setValue("hints", str(keys.general["hints"]).lower())
+        for w in self.findChildren(keys.Hints):
+            w.renew()
 
     def toggle_native(self):
         """Build animated shapes with the compiled module, or with numpy. Both draw the same; the module is faster."""
@@ -187,17 +232,72 @@ class Window(QMainWindow):
         self.settings.setValue("native", "true" if native.active() else "false")
         self.message("Compiled drawing " + ("on" if native.active() else "off: numpy is used"))
 
-    def fill_calc(self, m):
-        def flip(k):
-            self.begin("Change calculation", where=None)
-            self.p.calc[k] = not self.p.calc.get(k, True)
-            self.touch()
-            self.page().refresh()
-        self.act(m, "Edge waves", lambda: flip("edges"), checked=self.p.calc["edges"])
-        self.act(m, "Multiple bounces (slower)", lambda: flip("bounces"), checked=self.p.calc["bounces"])
-        self.act(m, "Heat and growth in fast flight", lambda: flip("heat"), checked=self.p.calc.get("heat", True))
-        if gpu.device() is not None:
-            self.act(m, f"Use the graphics card for bounces ({gpu.name()})", lambda: flip("gpu"), checked=self.p.calc.get("gpu", True))
+    def flip_calc(self, k):
+        self.begin("Change calculation", where=None)
+        self.p.calc[k] = not self.p.calc.get(k, True)
+        self.touch()
+        self.page().refresh()
+
+    def calc_checks(self, *names):
+        """Tick boxes for how echoes are calculated, for the tabs that use them. They are the same settings in every tab."""
+        card = gpu.device() is not None
+        what = dict(edges=("Edge waves", "Adds the echo of sharp edges"), bounces=("Multiple bounces", "Follows the wave from face to face. Slower"),
+                    heat=("Heat and growth in fast flight", "Warms the skin, and lets hot layers grow and fail"),
+                    gpu=("Use the graphics card", f"Calculates on {gpu.name()}, which is much faster" if card else ""))
+        return [check(what[k][0], bool(self.p.calc.get(k, True)), lambda *_, k=k: QTimer.singleShot(0, lambda: self.flip_calc(k)), what[k][1])
+                for k in names if k != "gpu" or card]
+
+    # ------------------------------------------------------------ the 3D RCS pattern, one for every tab
+    def share(self, e, by=None):
+        """Keep a pattern (pattern.entry) with the project and set the other tab to it, so neither works it out again."""
+        pattern.keep(self.p, e)
+        self.dirty = True
+        for t in (self.report_tab, self.radar_tab):
+            if t is not by:
+                t.follow(e["data"])
+
+    def export_echo(self, p, e):
+        m = p.model(e["data"]["model_id"])
+        f, _ = QFileDialog.getSaveFileName(self, "Export the 3D RCS pattern", documents(f"{m.name} {e['data']['freq'] / 1e9:.4g} GHz{pattern.SUFFIX}"
+                                           if not e["data"]["sonar"] else f"{m.name} {e['data']['freq'] / 1e3:.4g} kHz{pattern.SUFFIX}"), pattern.FILTER)
+        if f:
+            f = f if f.lower().endswith(pattern.SUFFIX) else f + pattern.SUFFIX
+            try:
+                pattern.save(f, p, e)
+            except OSError as x:
+                self.message(f"Could not write {f}: {x}", "error")
+                return
+            self.message("Exported " + f)
+
+    def import_echo(self, path=None):
+        if self.job:
+            self.message("Something is being calculated. Wait for it, or press Stop", "warn")
+            return
+        f = path or QFileDialog.getOpenFileName(self, "Import a 3D RCS pattern", documents(), pattern.FILTER)[0]
+        if not f:
+            return
+        try:
+            q = pattern.load(f)
+        except (ValueError, OSError) as x:
+            self.message(str(x), "error")
+            return
+        self.begin("Import 3D RCS pattern", where=None)
+        was = dict(self.p.calc)
+        e, added = pattern.merge(self.p, q)
+        r = e["data"]
+        if not r["sonar"]:
+            self.radar_tab.mode = "layers"             # the file brings the model with its layers, so that is what is shown
+        self.share(e)
+        self.touch()
+        self.show_tab(3 if r["sonar"] and self.page() is not self.range_tab else self.tabs.index())
+        words = [f"Imported the pattern of {self.p.model(r['model_id']).name}" + (", and the model with it" if added else "")]
+        words += [f"{n} turned {'on' if self.p.calc[k] else 'off'} to match it" for k, n in (("edges", "Edge waves"), ("bounces", "Multiple bounces"))
+                  if bool(was.get(k, True)) != bool(self.p.calc[k])]
+        if r["sonar"]:
+            words.append("It is a sonar echo, so it shows in Radar Profile only")
+        if self.page() is self.range_tab:
+            words.append(self.range_tab.pattern_fits(e))
+        self.message(". ".join(words))
 
     # ------------------------------------------------------------ undo
     def where(self):
@@ -254,8 +354,7 @@ class Window(QMainWindow):
     # ------------------------------------------------------------ bars
     def update_title(self):
         n = self.path.stem if self.path else "New project"
-        self.title.setText(n + (" *" if self.dirty else ""))
-        self.setWindowTitle(f"{n} – Radar Cross Section Test Program")
+        self.setWindowTitle(f"{n}{' *' if self.dirty else ''} – Radar Cross Section Test Program")
 
     def message(self, text, kind=None):
         self.msg.setText(text)
@@ -312,7 +411,10 @@ class Window(QMainWindow):
             self.range_tab.toggle_play()
         self.tabs.buttons[i].setChecked(True)
         self.stack.setCurrentIndex(i)
-        self.theme_b.setText("☾ Dark" if theme.name() == "dark" else "☀ Light")
+        self.theme_b.blockSignals(True)
+        self.theme_b.setChecked(theme.name() == "dark")
+        self.theme_b.blockSignals(False)
+        self.theme_b.update()
         self.pages[i].refresh()
 
     def edit_model(self, mid):
@@ -332,7 +434,7 @@ class Window(QMainWindow):
         self.report_tab.set_state(v.get("report", dict(model=None, seen=None)))
         self.wind_tab.set_state(v.get("wind", {}))
         self.radar_tab.set_state(v.get("radar", {}))
-        tab = v.get("tab", 0)
+        tab = v.get("tab", 0 if self.p.items else 1)      # an empty project begins with its model
         self.show_tab(tab + 1 if tab == 2 and "tabs" not in v else tab)       # saved before the Wind Tunnel tab existed
         self.update_title()
         self.check()

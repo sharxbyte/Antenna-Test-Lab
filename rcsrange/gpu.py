@@ -12,6 +12,7 @@ import numpy as np
 from .stack import flat_response, sound_response
 
 LEAF, ANGLES = 4, 1024
+NOWHERE = 1e18                  # m: where empty boxes of the ray tracer's tree are put
 
 BATCH_BYTES = 256 << 20            # card memory one launch over many receivers writes before it is read back
 
@@ -20,26 +21,31 @@ SOURCE = """
 typedef struct { float3 re, im; } cvec;
 float2 cmul(float2 a, float2 b) { return (float2)(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
 
-// nearest face hit, or -1. Boxes form a complete binary tree: the children of i are 2i + 1 and 2i + 2.
+// distance along a ray at which it enters a box, or INFINITY when it misses it or enters beyond tb
+float enter(float3 o, float3 inv, float3 lo, float3 hi, float tb)
+{
+    float3 a = (lo - o) * inv, b = (hi - o) * inv, mn = fmin(a, b), mx = fmax(a, b);
+    float t0 = fmax(fmax(mn.x, mn.y), fmax(mn.z, 0.0f)), t1 = fmin(fmin(mx.x, mx.y), fmin(mx.z, tb));
+    return t0 <= t1 * 1.00001f ? t0 : INFINITY;
+}
+
+// nearest face hit, or -1. Boxes form a complete binary tree: the children of i are 2i + 1 and 2i + 2. The nearer child is
+// followed first, and boxes entered beyond the nearest hit so far are passed over.
 int trace(float3 o, float3 d, __global const float4 *lo, __global const float4 *hi, __global const float4 *tri,
           __global const int *id, int first_leaf, int any)
 {
-    int stack[40], top = 0, best = -1;
-    float tb = INFINITY;
+    int stack[40], top = 0, best = -1, i = 0;
+    float from[40], tb = INFINITY;
     float3 inv = 1.0f / select(d, (float3)(1e-20f), fabs(d) < 1e-20f);
-    stack[top++] = 0;
-    while (top) {
-        int i = stack[--top];
-        float3 a = (lo[i].xyz - o) * inv, b = (hi[i].xyz - o) * inv;
-        float3 mn = fmin(a, b), mx = fmax(a, b);
-        float t0 = fmax(fmax(mn.x, mn.y), fmax(mn.z, 0.0f)), t1 = fmin(fmin(mx.x, mx.y), fmin(mx.z, tb));
-        if (!(t0 <= t1 * 1.00001f)) continue;
+    if (enter(o, inv, lo[0].xyz, hi[0].xyz, tb) == INFINITY) return -1;
+    while (1) {
         if (i < first_leaf) {
-            stack[top++] = 2 * i + 1;
-            stack[top++] = 2 * i + 2;
-            continue;
-        }
-        for (int q = (i - first_leaf) * LEAF; q < (i - first_leaf + 1) * LEAF; q++) {
+            int l = 2 * i + 1, r = l + 1;
+            float a = enter(o, inv, lo[l].xyz, hi[l].xyz, tb), b = enter(o, inv, lo[r].xyz, hi[r].xyz, tb);
+            if (b < a) { int q = l; l = r; r = q; float z = a; a = b; b = z; }
+            if (b < INFINITY) { from[top] = b; stack[top++] = r; }
+            if (a < INFINITY) { i = l; continue; }
+        } else for (int q = (i - first_leaf) * LEAF; q < (i - first_leaf + 1) * LEAF; q++) {
             if (id[q] < 0) continue;
             float3 p0 = tri[3 * q].xyz, e1 = tri[3 * q + 1].xyz, e2 = tri[3 * q + 2].xyz;
             float3 h = cross(d, e2);
@@ -56,8 +62,11 @@ int trace(float3 o, float3 d, __global const float4 *lo, __global const float4 *
                 if (any) return best;
             }
         }
+        do {
+            if (!top) return best;
+            i = stack[--top];
+        } while (from[top] > tb * 1.00001f);
     }
-    return best;
 }
 
 // skin check (skin.py): whether two triangles cross, by the interval method (Moller 1997); touching within tol and
@@ -391,9 +400,11 @@ def _program():
 def _tree(t):
     """Boxes of a complete binary tree over the faces, ordered along a space-filling curve."""
     c = t.mean(1)
-    q = ((c - c.min(0)) / max(float(np.ptp(c, axis=0).max()), 1e-12) * 1023).astype(np.int64)
-    code = sum(((q[:, a] >> b) & 1) << (3 * b + a) for a in range(3) for b in range(10))
-    order = np.argsort(code, kind="stable")
+    # 21 bits a side: with 10, the hundreds of faces of a large model that shared a cell stayed in file order
+    q = ((c - c.min(0)) / max(float(np.ptp(c, axis=0).max()), 1e-12) * (2 ** 21 - 1)).astype(np.int64)
+    for s, keep in ((32, 0x1F00000000FFFF), (16, 0x1F0000FF0000FF), (8, 0x100F00F00F00F00F), (4, 0x10C30C30C30C30C3), (2, 0x1249249249249249)):
+        q = (q | (q << s)) & keep                      # two empty bits after every bit, for the other two axes
+    order = np.argsort(q[:, 0] | (q[:, 1] << 1) | (q[:, 2] << 2), kind="stable")
     leaves = 1 << max(0, int(np.ceil(np.log2(max(1, -(-len(t) // LEAF))))))
     ids = np.full(leaves * LEAF, -1, np.int32)
     ids[:len(t)] = order
@@ -406,7 +417,11 @@ def _tree(t):
         H.insert(0, H[0].reshape(-1, 2, 3).max(1))
     tri = np.stack([pad[:, 0], pad[:, 1] - pad[:, 0], pad[:, 2] - pad[:, 0]], 1).reshape(-1, 3)
     grow = 1e-6 * max(float(np.abs(t).max()), 1e-12)
-    return np.concatenate(L) - grow, np.concatenate(H) + grow, tri, ids, leaves - 1
+    L, H = np.concatenate(L) - grow, np.concatenate(H) + grow
+    # boxes that hold no face lie out of reach. With infinite sides, as they were, every ray entered every one of them:
+    # 110,000 for a model of 3.75 million faces, six seconds a direction (2026-12-14)
+    L[~np.isfinite(L)] = H[~np.isfinite(H)] = NOWHERE
+    return L, H, tri, ids, leaves - 1
 
 
 def _four(a, w=0.0):

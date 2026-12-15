@@ -84,7 +84,7 @@ def test_view_menu_switch_is_kept(app, win):        # noqa: F811
     from PySide6.QtWidgets import QMenu
     assert native.active()                                     # on by default
     m = QMenu()
-    win.fill_view(m)
+    win.fill_options(m)
     a = next(x for x in m.actions() if x.text().startswith("Compiled drawing"))
     assert a.isEnabled() and a.isChecked()
     a.trigger()

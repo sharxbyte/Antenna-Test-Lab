@@ -103,8 +103,8 @@ class Body:
 
 def closed(V, F):
     """Why this mesh cannot be put in the wind, or None."""
-    E = np.sort(F[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), axis=1)
-    _, n = np.unique(E, axis=0, return_counts=True)
+    a, b = F.ravel(), F[:, [1, 2, 0]].ravel()
+    _, n = np.unique(np.minimum(a, b) * (int(F.max(initial=0)) + 1) + np.maximum(a, b), return_counts=True)     # one number per edge: 10 times faster than pairs
     return None if (n % 2 == 0).all() else "The surface has holes in it. Repair it in the Model tab first"
 
 
@@ -140,6 +140,19 @@ def _slice(T, y):
     return np.stack(out, 1)
 
 
+def _cutter(T, at):
+    """Function i -> _slice(T, at[i]) for places `at` in rising order, each cut looking only at the triangles that reach it. Looking
+    at every triangle for every cut took 4 minutes in grid() for 3.75 million faces (2026-12-14)."""
+    y = T[..., 1]
+    first, end = np.searchsorted(at, y.min(1), "right"), np.searchsorted(at, y.max(1), "right")     # cuts with min < y <= max
+    n = np.maximum(end - first, 0)
+    tri = np.repeat(np.arange(len(T)), n)
+    cut = np.arange(len(tri)) - np.repeat(np.cumsum(n) - n, n) + np.repeat(first, n)
+    tri = tri[np.argsort(cut, kind="stable")]
+    stop = np.cumsum(np.bincount(cut, minlength=len(at)))
+    return lambda i: _slice(T[tri[stop[i - 1] if i else 0:stop[i]]], at[i])
+
+
 def _heights(seg, x):
     """Highest and lowest point of a cut at each x, nan where there is none."""
     a, b = seg[:, 0], seg[:, 1]
@@ -164,8 +177,9 @@ def grid(V, F, want):
     ns = max(6, int(round(want / 2 / nc / 2)) * 2)
     y = np.linspace(-1, 1, 601) * .9995 * b / 2 + y0
     ends = []
-    for q in y:
-        c = _slice(T, q)
+    cut = _cutter(T, y)
+    for i in range(len(y)):
+        c = cut(i)
         ends.append((c[..., 0].max(), c[..., 0].min()) if len(c) else (np.nan, np.nan))
     ends = np.array(ends)
     ok = np.isfinite(ends[:, 0])
@@ -195,8 +209,9 @@ def grid(V, F, want):
     Y = np.r_[np.concatenate(Y), y[at[-1]]]
     u = (1 - np.cos(np.linspace(0, np.pi, nc + 1))) / 2
     note, rows, tail, gap, blunt = [], [], [], False, 0.0
-    for q in Y:
-        c = _slice(T, q)
+    cut = _cutter(T, Y)
+    for i, q in enumerate(Y):
+        c = cut(i)
         f, r = c[..., 0].max(), c[..., 0].min()
         chord = max(f - r, 1e-9 * b)
         top, low = _heights(c, f - chord * u)
@@ -292,6 +307,9 @@ def split_long(V, F, h, rounds=12):
     return V, F
 
 
+HUGE, HAIRS = 200_000, (1e-4, 3e-4, 1e-3)      # own surface: models of more faces are first simplified by these shares of their size
+
+
 def own_surface(V, F, want):
     """The model's own surface as panels, made lighter to about `want` faces, for models that grid() would fill in: parts with
     open space between them, fins above a wing. Each face is one panel. Returns what grid() returns."""
@@ -301,13 +319,25 @@ def own_surface(V, F, want):
     solid = mf.Manifold(mf.Mesh(vert_properties=np.asarray(V, np.float32), tri_verts=np.asarray(F, np.uint32)))
     if solid.status() != mf.Error.NoError:
         raise ValueError(f"The model's surface could not be read as a closed solid ({solid.status().name}). Repair it in the Model tab first")
+    least = 1e-6
+    for hair in HAIRS if len(F) > HUGE else ():                   # simplified in steps by a hair, far less than so few panels
+        solid, least = solid.simplify(hair * size), hair          # need, and every try starts from that: from 3.75 million
+        if solid.num_tri() <= HUGE:                               # faces each try took over 10 s, and there are some 20
+            break
     area = float(geometry(np.asarray(V, float), np.asarray(F, np.int64))[2].sum())
     h = 1.5 * np.sqrt(4 * area / np.sqrt(3) / want)                 # panels of an even size, about `want` of them
     limit = int(1.5 * want)
 
+    made = {}
+
+    def light(tol):
+        if tol not in made:
+            made.clear()
+            made[tol] = solid.simplify(tol * size) if tol > 0 else solid
+        return made[tol]
+
     def panels(tol, h):
-        light = solid.simplify(tol * size) if tol > 0 else solid
-        m = light.to_mesh()
+        m = light(tol).to_mesh()
         P, T = weld(np.asarray(m.vert_properties[:, :3], float), np.asarray(m.tri_verts, np.int64), 1e-9 * size)
         used, T = np.unique(T, return_inverse=True)
         return split_long(P[used], T.reshape(-1, 3), h)
@@ -334,9 +364,12 @@ def own_surface(V, F, want):
             raise RuntimeError(f"The quick method cannot cut this model into fewer than {len(T)} panels, more than the "
                                f"{OWN_MOST} it can solve. Simplify the model in the Model tab, or join its small parts")
         limit = len(T)                                            # matrices can hold (the Reclaimer and Cessna, 2026-12-14)
-    lo, hi = 1e-6, top
+    lo, hi = least, top
     while hi / lo > 1.15:
         mid = np.sqrt(lo * hi)
+        if light(mid).num_tri() > limit:                          # cutting only adds to them
+            lo = mid
+            continue
         Pm, Tm = panels(mid, h)
         if fits(Tm, Pm):
             hi, P, T = mid, Pm, Tm
@@ -379,10 +412,16 @@ def nearest_face(V, F, X, n):
     c, m, a = geometry(V, F)
     P = V[F]
     w = np.array([[4, 1, 1], [1, 4, 1], [1, 1, 4], [2, 2, 2], [6, 0, 0], [0, 6, 0], [0, 0, 6]]) / 6
-    S = np.einsum("kj,fjd->kfd", w, P).reshape(-1, 3)
+    big, of = np.arange(len(F)), np.arange(len(F))
+    if len(F) > HUGE:                                             # faces too small to matter get their middle only
+        big = np.flatnonzero(np.ptp(P, axis=1).max(1) > .002 * np.ptp(V, axis=0).max())
+        of = np.r_[np.tile(big, len(w)), np.setdiff1d(of, big)]
+    else:
+        of = np.tile(of, len(w))
+    S = np.concatenate([np.einsum("kj,fjd->kfd", w, P[big]).reshape(-1, 3), c[of[len(w) * len(big):]]])
     k = min(24, len(S))
     d, i = cKDTree(S).query(X, k=k)
-    d, f = d.reshape(len(X), -1), (i % len(F)).reshape(len(X), -1)
+    d, f = d.reshape(len(X), -1), of[i].reshape(len(X), -1)
     return f[np.arange(len(X)), np.argmin(d * (1.02 - (m[f] * n[:, None]).sum(-1)), axis=1)]
 
 
@@ -411,17 +450,18 @@ def reference(V, F):
     lo, hi = V.min(0), V.max(0)
     b = hi[1] - lo[1]
     y = lo[1] + b * (np.arange(200) + .5) / 200
-    T = V[F]
     front, back = np.full(200, -np.inf), np.full(200, np.inf)
     for i in range(3):
-        A, B = T[:, i], T[:, (i + 1) % 3]
-        for k in range(200):
-            on = (A[:, 1] - y[k]) * (B[:, 1] - y[k]) <= 0
-            on &= A[:, 1] != B[:, 1]
-            if on.any():
-                w = (y[k] - A[on, 1]) / (B[on, 1] - A[on, 1])
-                x = A[on, 0] + w * (B[on, 0] - A[on, 0])
-                front[k], back[k] = max(front[k], x.max()), min(back[k], x.min())
+        for s in range(0, len(F), 500_000):                         # in parts, to keep memory down
+            A, B = V[F[s:s + 500_000, i]], V[F[s:s + 500_000, (i + 1) % 3]]
+            first = np.searchsorted(y, np.minimum(A[:, 1], B[:, 1]), "left")       # the lines each edge reaches, and only those
+            n = np.where(A[:, 1] == B[:, 1], 0, np.searchsorted(y, np.maximum(A[:, 1], B[:, 1]), "right") - first)
+            e = np.repeat(np.arange(len(A)), n)
+            k = np.arange(len(e)) - np.repeat(np.cumsum(n) - n, n) + first[e]
+            w = (y[k] - A[e, 1]) / (B[e, 1] - A[e, 1])
+            x = A[e, 0] + w * (B[e, 0] - A[e, 0])
+            np.maximum.at(front, k, x)
+            np.minimum.at(back, k, x)
     c = np.maximum(np.where(np.isfinite(front), front - back, 0), 0)
     s = c.sum() * b / 200
     if s <= 0:
@@ -431,10 +471,14 @@ def reference(V, F):
     return float(s), float(b), float(mac), np.array([x, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2])
 
 
+OWN_TAIL = .1                           # ... and this share where the panels are the model's own faces: shorter runs there are the rims
+                                      # of a fin's blunt rear edge, struts and fairings, whose wakes a few centimetres apart
+                                      # cancelled at strengths of +-590 (a wing: 1 to 3) on the Cessna 172 (user, 2026-12-14)
 SHORTEST_TAIL = .02                   # a run of trailing edge must span at least this share of the model's span to shed a wake
 
 
 LEAST_EFFICIENCY = .3                   # span efficiency below which the wake's drag due to lift is not believed
+WAKE_STEADIER = .75                   # on a model's own faces the lift is the wake's while the skin's is within this share of it
 WAKE_TRUSTED = .5                     # the wake's drag is used while skin and wake lift agree within this share
 
 
@@ -447,7 +491,7 @@ def oswald(aspect, sweep=0.0):
     return float(np.clip(e, .3, 1.0))
 
 
-def real_tails(P, tails, span):
+def real_tails(P, tails, span, least=SHORTEST_TAIL):
     """Trailing edges that shed a wake: connected runs whose extent across the stream (in y and z) is at least
     SHORTEST_TAIL of the span. On a detailed model the sharp backward wedges also include tiny fragments (steps, fairing
     ends, antennas). Nothing spans them, so the solution gives them huge circulation, and their own end vortices then
@@ -456,6 +500,17 @@ def real_tails(P, tails, span):
     tails = np.asarray(tails, np.int64).reshape(-1, 4)
     if not len(tails):
         return tails
+    lab = tail_runs(tails)
+    keep = np.zeros(len(tails), bool)
+    for j in np.unique(lab):
+        run = lab == j
+        X = P[tails[run, :2].ravel()][:, 1:]
+        keep[run] = float(np.ptp(X, axis=0).max()) >= least * span
+    return tails[keep]
+
+
+def tail_runs(tails):
+    """The number of the connected run each trailing edge belongs to."""
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
     nodes, ends = np.unique(tails[:, :2], return_inverse=True)
@@ -463,14 +518,7 @@ def real_tails(P, tails, span):
     k = len(tails)
     link = coo_matrix((np.ones(2 * k), (np.r_[np.arange(k), np.arange(k)], ends.ravel(order="F") + k)),
                          shape=(k + len(nodes), k + len(nodes)))
-    _, lab = connected_components(link, directed=False)
-    lab = lab[:k]
-    keep = np.zeros(k, bool)
-    for j in np.unique(lab):
-        run = lab == j
-        X = P[tails[run, :2].ravel()][:, 1:]
-        keep[run] = float(np.ptp(X, axis=0).max()) >= SHORTEST_TAIL * span
-    return tails[keep]
+    return connected_components(link, directed=False)[1][:k]
 
 
 MARK_NEAR = .02                       # a panel edge within this share of the chord of a marked edge takes its mark
@@ -541,7 +589,7 @@ def prepare(V, F, want=2400, centre=None, marks=None):
         # the model's own faces line up less well than the grid's strips, so twice the panels for the same accuracy
         # (two wings 0.6 chord apart: 1,700 panels gave 0.27, 3,500 gave 0.42, 7,100 gave 0.44); capped for memory
         Q, T, group, tails, front, base, note = own_surface(V, F, min(2 * want, OWN_MOST))
-    tails = real_tails(Q, tails, b)
+    tails = real_tails(Q, tails, b, OWN_TAIL if own else SHORTEST_TAIL)
     tails = marked_tails(Q, T, tails, marks, mac)
     c, n, a = geometry(Q, T)
     # leading edges: sharp where the faces of the model itself meet at less than 60 degrees there
@@ -830,6 +878,9 @@ def wake_strips(body, fn):
     return np.array(strips).reshape(-1, 2, 3), np.array(rows), np.array(flat).reshape(-1, 2, 3)
 
 
+LOOSE = 1.02                            # weight of a folded panel against its neighbours' mean: above 1, so a patch of them alone settles at 0
+
+
 class Quick:
     """The panel method for one body at one speed. Angles and controls can then be changed cheaply."""
 
@@ -854,22 +905,57 @@ class Quick:
         self.k = np.sqrt((self.n ** 2 * [self.beta ** 2, 1, 1]).sum(1))
         A, self.S = _influence(V, body.F, X, g)
         np.fill_diagonal(A, .5)                                   # a slightly twisted panel can leave its middle outside
+        self.own = m == len(body.F)                               # panels from own_surface: one face each
+        self.folded = self._folded(A, X, squeeze) if self.own else np.zeros(m, bool)               # the grid never folds
+        if self.folded.any():
+            A[self.folded] = self._beside()[self.folded]
         if stop and stop():
             raise Stopped
         self.strips, self.mix, self.far = wake_strips(body, self.fn)
         if len(body.tails):
-            p, q = self.strips[:, 0] * squeeze, self.strips[:, 1] * squeeze
-            back = np.array([-60 * max(body.chord, body.span), 0, 0])
-            k = len(p)
-            i = np.arange(k)
-            T = np.concatenate([np.c_[i, i + k, i + 3 * k], np.c_[i, i + 3 * k, i + 2 * k]])
-            self.W = _influence(np.concatenate([p, q, p + back, q + back]), T, X, np.tile(i, 2), False)[0] @ self.mix
+            self.W = self._wake(X, squeeze)
             np.add.at(A.T, self.tails[:, 2], self.W.T)
             np.add.at(A.T, self.tails[:, 3], -self.W.T)
         self.lu = lu_factor(A, check_finite=False)
         self._fit()
         if progress:
             progress(1.0)
+
+    def _wake(self, X, squeeze):
+        """What a unit jump at each trailing edge adds to the potential at X, through its strip of wake."""
+        p, q = self.strips[:, 0] * squeeze, self.strips[:, 1] * squeeze
+        back = np.array([-60 * max(self.body.chord, self.body.span), 0, 0])
+        k = len(p)
+        i = np.arange(k)
+        T = np.concatenate([np.c_[i, i + k, i + 3 * k], np.c_[i, i + 3 * k, i + 2 * k]])
+        W = _influence(np.concatenate([p, q, p + back, q + back]), T, X, np.tile(i, 2), False)[0] @ self.mix
+        W[self.folded] = 0
+        return W
+
+    def _folded(self, A, X, squeeze):
+        """Panels with no clear inside behind them: where a model made lighter folds over itself or two sheets lie on each other.
+        The panels of a closed surface add up to 1 at a point inside it, and to 0 or 2 at such a place, where the condition the
+        method solves means nothing. On the Cessna 172 these were 118 of 7,076 panels, 0.65% of its skin; they left the equations
+        close to unsolvable, and lift fell as the nose went up (user, 2026-12-14)."""
+        from scipy.spatial import cKDTree
+        out = np.abs(A.sum(1) - 1) > .2
+        c, size = self.c * squeeze, np.sqrt(self.a)
+        d, j = cKDTree(c).query(c, k=min(6, len(c)))               # a sheet with no thickness: a panel facing the other way on it
+        flat = (np.abs(np.einsum("ikx,ix->ik", c[j] - c[:, None], self.n)) < .002 * size[:, None]) & (d < .5 * size[:, None])
+        return out | (flat & (np.einsum("ikx,ix->ik", self.n[j], self.n) < -.9)).any(1)
+
+    def _beside(self):
+        """Rows that set a folded panel's potential to the mean of the panels beside it, those facing its way where there are any."""
+        m, E = len(self.a), self.group[edges_of(self.body.V, self.body.F)[:, 2:]]
+        N = np.zeros((m, m))
+        np.fill_diagonal(N, LOOSE)
+        E = np.r_[E, E[:, ::-1]]
+        E = E[self.folded[E[:, 0]] & (E[:, 0] != E[:, 1])]
+        same = (self.n[E[:, 0]] * self.n[E[:, 1]]).sum(1) > 0
+        some = np.bincount(E[:, 0], same, m) > 0
+        E = E[same | ~some[E[:, 0]]]
+        N[E[:, 0], E[:, 1]] = -1 / np.bincount(E[:, 0], minlength=m)[E[:, 0]]
+        return N
 
     def _fit(self):
         """Weights that turn the potential of neighbouring panels into the speed along each one."""
@@ -912,6 +998,7 @@ class Quick:
                     q = np.flatnonzero(part)                      # trailing edge down turns about the axis that points left
                     n[q] = turned(n[q], hinge, -deg * part[q])
         rhs = self.S @ ((n @ U - self.blow) / self.k)          # air blown through a lid: a source there
+        rhs[self.folded] = 0
         if not len(t):
             return lu_solve(self.lu, rhs, check_finite=False), np.zeros(0)
         step = (self.c[t[:, 2]] - self.c[t[:, 3]]) @ U
@@ -947,6 +1034,14 @@ class Quick:
         wl = 2 * (g * (self.far[:, 1, 1] - self.far[:, 0, 1])).sum() / b.area if len(g) else 0.0
         lift = P @ ax[2]
         share = lift / (keep * wl) if abs(wl) > 1e-3 and lift * wl > 0 else np.inf     # both before friction takes its share
+        if self.own and .1 < abs(share - 1) <= WAKE_STEADIER:
+            # on a model's own faces the speed along the skin is rough, while the circulation behind the wings settles: the
+            # Cessna's wake lift kept within 10% from 3,500 to 7,100 panels, while its skin gave a third to two thirds of it
+            pressure = pressure + ((1 / share - 1) * pressure @ ax[2])[:, None] * ax[2]
+            P, lift = pressure.sum(0), lift / share
+            note.append(f"The pressure on this model's own faces adds up to {100 * share:.0f}% of the lift its wake carries. The wake is "
+                        "the steadier of the two on uneven faces, so the lift is taken from it")
+            share = 1.0
         long = b.span ** 2 / b.area
         fair = (lift * keep) ** 2 / (np.pi * long)                # the drag due to lift of a perfect (elliptic) wing
         if abs(share - 1) <= WAKE_TRUSTED and abs(lift) > .05 and induced * share ** 2 > fair / LEAST_EFFICIENCY:

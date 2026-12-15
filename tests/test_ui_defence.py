@@ -189,3 +189,29 @@ def test_ready_shots_can_be_typed_and_the_weapon_explains_its_timing(win):   # n
     choose(field(P, "Ready shots from", Choice), True)
     spin(.1)
     assert win.p.item(d.id).rounds == defence.systems()[d.system].ready
+
+
+def test_air_strip_in_the_window(win):                                # noqa: F811
+    from rcsrange.ui.widgets import Number
+    o, r, d = scene(win)
+    t = win.range_tab
+    win.p.items.remove(d)
+    win.p.item(r.id).system = None
+    win.p.item(o.id).pos = [4_000.0, 3_000.0, 600.0]
+    t.start_add("airstrip")
+    t.place_new([2_000.0, -1_000.0, 0.0])
+    spin(.1)
+    a = win.p.item(t.sel)
+    assert a.name == "Air strip 1" and "no jet gets there" in words(t.obj_panel)
+    field(t.obj_panel, "F-22 Raptor", Number).setValue(2)
+    spin(.1)
+    a = win.p.item(a.id)
+    assert a.planes == {"F-35A Lightning II": 3, "F-22 Raptor": 2}
+    win.p.sim = dict(duration=900.0, samples=31)
+    t.tabs.set(2)
+    t.run()
+    wait(win)
+    x = next(x for x in win.p.results["sim"]["data"]["answers"] if x["item"] == a.id)
+    t.set_time((x["launch"] + x["hit"]) / 2)                          # a jet on its way
+    spin(.2)
+    assert any(k.startswith("fxshot") for k in t.view.actors) and "took off at" in t.readout.text()

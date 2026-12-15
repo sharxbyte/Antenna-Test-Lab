@@ -51,6 +51,7 @@ class Layer:
 
 
 PARTS = ("Body", "Window", "Intake", "Exhaust", "Control surface", "Intake cover")
+LEFT_OUT = {"wind": "Left out of wind", "radar": "Left out of radar", "both": "Left out of wind and radar"}      # marks too, see parts.leave_out
 MARKED = PARTS[4:]                     # these keep the stack they are on, so they follow the body until they get another, see parts.py
 
 

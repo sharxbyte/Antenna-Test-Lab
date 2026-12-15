@@ -9,7 +9,8 @@ from PySide6.QtWidgets import QAbstractItemView, QInputDialog, QMenu, QTreeWidge
 
 from .. import parts as G
 from ..model import delete_faces, extrude, merge_nodes, round_some
-from ..stack import PARTS
+from ..stack import LEFT_OUT, PARTS
+from . import keys
 from .widgets import Choice, button, label, row
 
 SHAPES = ("Rectangle", "Oval", "Lasso")
@@ -122,6 +123,14 @@ class Choosing:
         f = self.faces()
         self.tab.do(f"Mark as {part.lower()}", lambda m: G.mark(m, f, part), False)
 
+    def leave_out(self, what):
+        """Leave the chosen faces out of the "wind", the "radar" or "both", or put them back with None."""
+        f, before = self.faces(), self.tab.m
+        self.tab.do("Put back" if what is None else LEFT_OUT[what].replace("Left", "Leave"), lambda m: G.leave_out(m, f, what), False)
+        if self.tab.m is not before:
+            self.tab.win.message("These faces count again in the wind and the radar" if what is None else
+                                 f"{LEFT_OUT[what]}. They stay in the model, and the hole they leave is closed for the calculation")
+
     def group(self):
         f = self.faces()
         self.tab.do("Group faces", lambda m: G.group(m, f), False)
@@ -203,6 +212,10 @@ class Choosing:
             k = M.addMenu("These faces are")
             for p in EDITABLE_PARTS:
                 put(k, p, lambda p=p: self.mark(p), now == {p})
+            k = M.addMenu("Leave out of")
+            for what, text in (("wind", "The wind"), ("radar", "The radar and sonar"), ("both", "Both")):
+                put(k, text, lambda what=what: self.leave_out(what), now == {LEFT_OUT[what]})
+            put(k, "Nothing: put back", lambda: self.leave_out(None), enabled=bool(now & set(LEFT_OUT.values())))
             if len(m.stacks) > 1 or not shape:
                 k = M.addMenu("Put on layers")
                 for i, s in enumerate(m.stacks):
@@ -224,7 +237,7 @@ class Choosing:
                 M.addSeparator()
                 put(M, "Merge into one flat face", self.merge)
                 put(M, "Extrude…", lambda: self.number("Extrude", "Distance in mm", m.size() * .1, self.extrude))
-                put(M, "Delete faces\tDel", self.delete)
+                put(M, "Delete faces\t" + keys.key("delete"), self.delete)
         if some and shape:
             s = t.picked_nodes()
             locked = int(m.locked[s].sum())
@@ -233,15 +246,15 @@ class Choosing:
                 if not m.cad and len(s) > 1:
                     put(M, "Merge nodes", self.merge_nodes)
             if locked < len(s):
-                put(M, "Lock nodes\tL", lambda: t.lock_nodes(True))
+                put(M, "Lock nodes\t" + keys.key("lock"), lambda: t.lock_nodes(True))
             if locked:
                 put(M, "Unlock nodes", lambda: t.lock_nodes(False))
         M.addSeparator()
         if some:
-            put(M, "Zoom to the selection\tF", t.frame)
+            put(M, "Zoom to the selection\t" + keys.key("frame"), t.frame)
             put(M, "Choose nothing", t.select_none)
         else:
-            put(M, "Show the whole model\tHome", t.home)
+            put(M, "Show the whole model\t" + keys.key("home"), t.home)
         put(M, "Choose everything", t.select_all)
         M.addSeparator()
         k = M.addMenu("Choose")
@@ -258,7 +271,7 @@ class Choosing:
     def kind_field(self, P):
         m, f = self.tab.m, self.faces()
         now = set(G.part_of(m)[f])
-        P.field("These faces are", Choice([(k, k) for k in EDITABLE_PARTS] + ([("Several kinds", None)] if len(now) > 1 else []), now.pop() if len(now) == 1 else None,
+        P.field("These faces are", Choice([(k, k) for k in EDITABLE_PARTS] + [(k, k) for k in now if len(now) == 1 and k not in EDITABLE_PARTS] + ([("Several kinds", None)] if len(now) > 1 else []), now.pop() if len(now) == 1 else None,
                                           lambda v: v and QTimer.singleShot(0, lambda: self.mark(v)))).setToolTip(HELP)
 
     def build(self, P):

@@ -16,7 +16,7 @@ from vtkmodules.vtkCommonMath import vtkMatrix4x4  # noqa: E402
 from vtkmodules.vtkRenderingCore import (vtkActor, vtkActor2D, vtkBillboardTextActor3D, vtkCoordinate, vtkPolyDataMapper,  # noqa: E402
                                          vtkPolyDataMapper2D, vtkRenderer, vtkTextActor, vtkTexture)
 
-from . import theme  # noqa: E402
+from . import keys, theme  # noqa: E402
 
 
 def _cells(a):
@@ -96,6 +96,12 @@ class View3D(QVTKRenderWindowInteractor):
         if rgb is not None:
             a = numpy_to_vtk(np.ascontiguousarray(rgb, np.uint8), deep=True)
             (d.GetPointData() if len(rgb) == len(V) and len(V) != len(F) else d.GetCellData()).SetScalars(a)
+        if smooth and light:                           # rounded shading needs a direction for every point
+            V, F = np.asarray(V, float), np.asarray(F, int)
+            n = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+            n = np.stack([np.bincount(F.ravel(), np.repeat(n[:, i], 3), len(V)) for i in range(3)], 1)
+            n /= np.maximum(np.linalg.norm(n, axis=1), 1e-300)[:, None]
+            d.GetPointData().SetNormals(numpy_to_vtk(n.astype(np.float32), deep=True))
         m = vtkPolyDataMapper()
         act = vtkActor()
         if uv is not None:
@@ -468,15 +474,17 @@ class View3D(QVTKRenderWindowInteractor):
                 self._show_outline()
             if self._does != "turn":
                 return
-        if b & Qt.MouseButton.MiddleButton or shift and left:
+        turn, pan = (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton)[::1 if keys.mouse["turn"] == "right" else -1]
+        if b & pan or shift and left:
             m = self._s(self.plane_move(QPointF(0, 0), QPointF(dx, dy), self.focus()))
             self.camera.SetPosition(*(np.array(self.camera.GetPosition()) - m))
             self.camera.SetFocalPoint(*(np.array(self.camera.GetFocalPoint()) - m))
-        elif b & Qt.MouseButton.RightButton or left:
+        elif b & turn or left:
+            k = .35 * keys.mouse["turn_speed"]
             d = np.array(self.camera.GetPosition()) - self.camera.GetFocalPoint()
             r = np.linalg.norm(d)
-            az = np.arctan2(d[1], d[0]) - np.radians(dx * .35)
-            el = np.clip(np.arcsin(np.clip(d[2] / r, -1, 1)) + np.radians(dy * .35), np.radians(-89), np.radians(89))
+            az = np.arctan2(d[1], d[0]) - np.radians(dx * k)
+            el = np.clip(np.arcsin(np.clip(d[2] / r, -1, 1)) + np.radians(dy * k), np.radians(-89), np.radians(89))
             d = r * np.array([np.cos(el) * np.cos(az), np.cos(el) * np.sin(az), np.sin(el)])
             self.camera.SetPosition(*(np.array(self.camera.GetFocalPoint()) + d))
             self.camera.SetViewUp(0, 0, 1)
@@ -507,7 +515,7 @@ class View3D(QVTKRenderWindowInteractor):
         self.mousePressEvent(e)
 
     def wheelEvent(self, e):
-        self._zoom(.88 ** (e.angleDelta().y() / 120))
+        self._zoom(.88 ** (e.angleDelta().y() / 120 * keys.mouse["zoom_speed"] * (-1 if keys.mouse["flip_wheel"] else 1)))
         self.redraw()
         self.moved.emit()
 

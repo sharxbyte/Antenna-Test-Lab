@@ -10,11 +10,16 @@ could arrive is safe. Each weapon has its ready shots (missiles, or gun bursts),
 shots, and a chance that a shot that arrives destroys the aircraft: 1 unless a kill figure is published. Figures marked
 "Estimate:" in systems.csv are educated guesses with their method; a figure that is missing altogether is taken as zero
 time, no limit or a sure kill, and the run says so.
+
+An air strip (class "air", data/defence/interceptors.csv) sends jets instead. A jet takes off one scramble time after the
+detection, flies DASH at its top speed and the rest at its cruise speed, and fires its missile from the missile's range.
+An aircraft that is met is always destroyed (user, 2026-12-15), so each jet takes one aircraft. Jets do not land again
+within a run.
 """
 from __future__ import annotations
 
 import csv
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 
 import numpy as np
@@ -24,7 +29,8 @@ from .const import EARTH_R_EFF, data_dir
 
 WINDOW = 1.5                                  # added to a guessed range: 150% of it, so 2.5 times the guess
 CLASSES = {"long": "Long-range missiles", "medium": "Medium-range missiles", "short": "Short-range missiles",
-           "shoulder": "Shoulder-launched missiles", "turret": "Automatic turrets", "flak": "Anti-aircraft guns (flak)", "laser": "Lasers"}
+           "shoulder": "Shoulder-launched missiles", "turret": "Automatic turrets", "flak": "Anti-aircraft guns (flak)", "laser": "Lasers",
+           "air": "Air strip (interceptor jets)"}
 WAVE = {"infrared": 4e-6, "optical": .55e-6, "laser": 1.06e-6}       # m, of the light each needs
 GUIDES = {"active radar": "The missile finds the aircraft with its own radar", "radar": "Guided by radar from the ground",
           "infrared": "Homes on heat, so fog and cloud shorten its range", "optical": "Aimed by eye or camera, so fog and cloud shorten its range",
@@ -33,12 +39,34 @@ CLEAR_WAY, OPEN, PASSED, TRACKED, HIT, ESCAPED = "Clear", "In range", "Passed", 
 STATES = [CLEAR_WAY, OPEN, TRACKED, PASSED, HIT, ESCAPED]   # blue, yellow, red, green, red, green
 LIGHT = 299_792_458.0                         # m/s, a laser's "shot"
 SURE = .99                                    # chance of a kill after which no more shots are spent on an aircraft
+SOUND = 295.07                                # m/s at 11 km, where jets fly (standard atmosphere)
+DASH = 241e3                                  # m a jet flies at top speed: the F-35's published dash of 150 miles
+JETS = 3                                      # planes of the first kind on a new air strip
 RADAR_SYSTEM = "S-400 (40N6E missile)"        # what a radar calls on, until another is chosen
 
 
 def _rows(name):
     with open(data_dir() / name, encoding="utf-8-sig", newline="") as f:
         return list(csv.DictReader(f))
+
+
+@dataclass(frozen=True)
+class Jet:
+    """An interceptor and the missile it carries."""
+    radius: float                             # m, combat radius
+    dash: float                               # Mach, with afterburner where that is published
+    cruise: float                             # Mach
+    missile: str
+    missile_range: float                      # m
+    missile_mach: float
+    missiles: int
+
+    def time(self, d):
+        """Seconds from take-off until its missile meets something d metres from the strip."""
+        d = np.asarray(d, float)
+        leg = np.maximum(d - self.missile_range, 0.0)
+        fast = np.minimum(leg, DASH)
+        return (fast / self.dash + (leg - fast) / self.cruise + np.minimum(d, self.missile_range) / self.missile_mach) / SOUND
 
 
 @dataclass(frozen=True)
@@ -58,6 +86,7 @@ class System:
     between: float | None = None              # s between shots
     kill: float | None = None                 # chance a shot that arrives destroys the aircraft. None: taken as 1
     estimated: tuple = ()                     # which of speed, reaction, ready, between are educated guesses
+    jet: Jet | None = None                    # the plane, for class "air"
 
     @property
     def manual(self):
@@ -68,6 +97,11 @@ class System:
     def flies(self):
         """m/s its shot travels at, or None when no speed is published."""
         return LIGHT if self.guidance == "laser" else self.speed
+
+    @property
+    def way(self):
+        """What intercept needs of it: a speed in m/s, or for a jet the time it takes over a distance."""
+        return self.jet.time if self.jet else self.flies
 
     @property
     def reach(self):
@@ -82,6 +116,35 @@ class System:
 
 @lru_cache(maxsize=1)
 def systems():
+    return {**_weapons(), **_jets()}
+
+
+def _jets():
+    out = {}
+    for r in _rows("defence/interceptors.csv"):
+        n = {k: float(r[k]) for k in ("radius_m", "dash_mach", "cruise_mach", "missile_range_m", "missile_mach")}
+        jet = Jet(n["radius_m"], n["dash_mach"], n["cruise_mach"], r["missile"], n["missile_range_m"], n["missile_mach"], int(r["missiles"]))
+        out[r["plane"]] = System(r["plane"], r["country"], "air", jet.radius + jet.missile_range, _num(r, "ceiling_m"), "active radar", False, r["source_url"],
+                                 r["note"], jet.dash * SOUND, float(r["scramble_s"]), JETS, None, 1.0,
+                                 tuple(w for w, k in (("combat radius", "radius"), ("top speed", "dash"), ("cruise speed", "cruise"), ("missile count", "missiles"))
+                                       if r[k + "_location"].startswith("Estimate")), jet)
+    return out
+
+
+def planes(item):
+    """{plane: how many} on an air strip."""
+    return item.planes if item.planes is not None else {item.system: JETS}
+
+
+def weapons(item):
+    """[(number in engage, the item with one weapon)]: an air strip has one for every kind of plane that stands on it."""
+    s = systems().get(item.system)
+    if s is None or s.jet is None:
+        return [(item.id, item)]
+    return [((item.id, n), replace(item, system=n, planes={n: k}, rounds=k)) for n, k in planes(item).items() if k > 0 and n in systems()]
+
+
+def _weapons():
     return {r["system"]: System(r["system"], r["country"], r["class"], float(r["range_m"]), float(r["ceiling_m"]) if r["ceiling_m"] else None,
                                 r["guidance"], r["status"] == "guess", r["source_url"], r["note"],
                                 _num(r, "speed_m_s"), _num(r, "reaction_s"), _num(r, "ready_shots", int), _num(r, "between_s"), _num(r, "kill"),
@@ -113,8 +176,22 @@ def missions():
 def reach_of(item):
     """(range in m, system or None) an item answers with. None for an item that answers with nothing."""
     s = systems().get(item.system)
+    if s and s.jet:                                            # the plane on the strip that reaches furthest
+        there = [systems()[n] for n, k in planes(item).items() if k > 0 and n in systems()]
+        s = max(there, key=lambda x: x.reach) if there else s
+        return (s.reach if there else 0.0), s
     r = item.reach if item.reach is not None else s.reach if s else None
     return r, s
+
+
+def alerted_by(item, radars, t):
+    """{radar id: at which times t it is the one that alerts this defence}: the closest radar, while the defence stands within
+    that radar's detection range (user, 2026-12-15)."""
+    if not radars:
+        return {}
+    d = np.array([np.linalg.norm(e.position(t) - item.position(t), axis=1) for e in radars])
+    first = d.argmin(0)
+    return {e.id: (first == i) & (d[i] <= e.limit) for i, e in enumerate(radars)}
 
 
 def farthest(item, weather, rise, level=0.0):
@@ -189,12 +266,13 @@ def intercept(t, X, P, start, ok, speed, reaction=0.0, clear=None):
     t (n,): times. X, P (n, 3): aircraft and weapon positions. start: time the aircraft was first detected within reach.
     ok (n,): the aircraft is within the weapon's reach there. speed: m/s of the shot, None or inf for at once.
     The shot may leave at any moment from start + reaction on, so it meets the aircraft at the first point within
-    reach that it can fly to by then. clear(i): whether step i also has a clear line; asked only of steps that would
+    reach that it can fly to by then. speed may also be a function that gives the time over a distance (Jet.time). clear(i): whether step i also has a clear line; asked only of steps that would
     otherwise do, in order.
     """
     t, X, P, ok = np.asarray(t, float), np.asarray(X, float), np.asarray(P, float), np.asarray(ok, bool)
     d = np.linalg.norm(X - P, axis=1)
-    fly = d / speed if speed else np.zeros(len(t))
+    way = speed if callable(speed) else (lambda q: q / speed) if speed else (lambda q: 0.0 * q)
+    fly = way(d)
     slack = t - fly - start - (reaction or 0.0)                # >= 0 where a shot fired in time arrives
     can = np.flatnonzero(ok & (slack >= -1e-9))
     j = next((int(i) for i in can if clear is None or clear(int(i))), None)
@@ -206,7 +284,7 @@ def intercept(t, X, P, start, ok, speed, reaction=0.0, clear=None):
         hit = t[j - 1] + f * (t[j] - t[j - 1])
     x = np.array([np.interp(hit, t, X[:, k]) for k in range(3)])
     p = np.array([np.interp(hit, t, P[:, k]) for k in range(3)])
-    launch = hit - (np.linalg.norm(x - p) / speed if speed else 0.0)
+    launch = hit - way(np.linalg.norm(x - p))
     return float(launch), float(hit), x
 
 
@@ -242,12 +320,13 @@ def engage(tracks, ready=None):
                 continue
             s = k.system
             go = max(k.start + ((s.reaction or 0.0) if s else 0.0), free[k.weapon])
-            shot = intercept(k.t, k.X, k.P, go, k.ok, s.flies if s else None, 0.0, k.clear)
-            if shot and (best is None or shot[0] < best[1][0]):
-                best = k, shot
+            shot = intercept(k.t, k.X, k.P, go, k.ok, s.way if s else None, 0.0, k.clear)
+            first = shot and shot[1 if s and s.jet else 0]     # a jet is in the air for minutes: others may shoot meanwhile
+            if shot and (best is None or first < best[2]):
+                best = k, shot, first
         if best is None:
             break
-        k, (launch, hit, at) = best
+        k, (launch, hit, at), _ = best
         s = k.system
         pk = s.kill if s and s.kill is not None else 1.0
         shots[(k.weapon, k.target)].append((launch, hit, at, pk))

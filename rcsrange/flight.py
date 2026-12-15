@@ -48,10 +48,10 @@ FUSELAGE_CG = .435                     # of the fuselage length from its nose: 0
 THICK = .06                            # a part thicker than this share of the model's length or span is fuselage, not wing or fin
 
 
-def mass_parts(m):
+def mass_parts(m, pick=None):
     """A rough split of the model into hollow wings and fins and a fuselage, by the thickness under each face.
 
-    Returns (face centres, face masses in kg, fuselage faces). Wings and tails are skins with ribs: each face carries half
+    pick: which faces, or all of them. Returns (face centres, face masses in kg, fuselage faces). Wings and tails are skins with ribs: each face carries half
     the figure for exposed planform, as a wing has two skins. The thickness under a face is the shortest of: straight in,
     and two pairs of rays tilted 35 degrees, a pair counting only when both its rays are short (the far skin is near on
     both sides; a corner, such as the rim of a fuselage's end, is near on one side only). A thin part is a fin, at the
@@ -59,6 +59,9 @@ def mass_parts(m):
     part even at a rounded leading edge, is nearly level. Otherwise it is a wing."""
     mesh = m.mesh()
     c, n, a = mesh.triangles_center, mesh.face_normals, mesh.area_faces
+    normals = n
+    if pick is not None:
+        c, n, a = c[pick], n[pick], a[pick]
     start = c - n * 1e-6 * max(m.size(), 1e-9)
     u = np.cross(n, np.where(np.abs(n[:, :1]) < .9, [[1.0, 0, 0]], [[0, 0, 1.0]]))
     u /= np.linalg.norm(u, axis=1)[:, None]
@@ -78,11 +81,14 @@ def mass_parts(m):
     lo, hi = m.V.min(0), m.V.max(0)
     body = deep > THICK * max(hi[0] - lo[0], hi[1] - lo[1])
     first = np.array([0, 1, 3])[pick]                                       # a pair's two rays see the same far skin
-    way = n - n[other[first, np.arange(len(c))]]
+    way = n - normals[other[first, np.arange(len(c))]]
     way /= np.maximum(np.linalg.norm(way, axis=1), 1e-12)[:, None]
     fin = ~body & (np.abs(way[:, 2]) < .3)
     kg = a * np.where(body, FUSELAGE_KG_M2, np.where(fin, TAIL_KG_M2, WING_KG_M2) / 2)
     return c, kg, body
+
+
+SAMPLED = 100_000                      # points on the skin the centre of gravity of a model of more faces is estimated from
 
 
 def estimated_cg(m):
@@ -92,7 +98,13 @@ def estimated_cg(m):
     nose, at the height and side of its skin's centre. Engines, landing gear, systems, fuel and load are left out."""
     if not len(m.F):
         return None
-    c, kg, body = mass_parts(m)
+    if len(m.F) > SAMPLED:                             # five rays from every face took minutes: an even spread of points over the skin
+        a = m.mesh().area_faces                        # finds the same centre, each standing for the same share of it
+        pick = np.searchsorted(np.cumsum(a), (np.arange(SAMPLED) + .5) / SAMPLED * a.sum()).clip(0, len(a) - 1)
+        c, kg, body = mass_parts(m, pick)
+        kg = kg / np.maximum(a[pick], 1e-300) * a.sum() / SAMPLED
+    else:
+        c, kg, body = mass_parts(m)
     total = kg.sum()
     if total <= 0:
         return None

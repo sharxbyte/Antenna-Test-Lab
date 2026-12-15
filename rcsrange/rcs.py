@@ -5,6 +5,7 @@ Distances may be infinite (flat wavefronts). Time convention e^{+jwt}.
 """
 from __future__ import annotations
 
+import pickle
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -79,6 +80,7 @@ class Body:
     _patch: object = None
     _behind: object = None
     _inside: object = None
+    kept: dict = None                 # {} keeps the graphics card's ray tracer between calls (see tracer); None makes a new one each time
 
     @staticmethod
     def of(m: Model):
@@ -320,16 +322,16 @@ def scatter(body: Body, f: float, to_tx, to_rx=None, r_tx=np.inf, r_rx=np.inf, p
         warn.append("Layers that absorb little can carry a wave along the surface, which is left out. On a coated ball it changed the echo "
                     "by up to 5 dB at single frequencies")
     do_sbr, max_rays0 = bounces and not body.convex, max_rays
-    share = e_share = tracer = None
+    share = e_share = card = None
     lobed = do_sbr and any(len(t.orders) for t in tables.values())
     if lobed:
         methods.append("Side lobes of patterns followed in bounces, once per path, on the processor")
     elif do_sbr and gpu:
-        from .gpu import Tracer, device
+        from .gpu import device
         if device() is None:
             warn.append("No graphics card with OpenCL was found, so the processor was used")
         else:
-            tracer = Tracer(body, stacks, tables, use, f, water, mats)
+            card = tracer(body, stacks, tables, use, f, water, mats)
             max_rays *= 12
             methods.append("Multiple bounces calculated on " + device().name)
     for j in range(nl):
@@ -341,7 +343,7 @@ def scatter(body: Body, f: float, to_tx, to_rx=None, r_tx=np.inf, r_rx=np.inf, p
             e = _edge_field(body, stacks, f, k, to_tx[j], to_rx[j], r_tx[j], r_rx[j], far, pol, pol_rx, water, mats, warn)
         b = 0j
         if do_sbr:
-            b, w = (tracer.field if tracer else _bounce_field)(body, stacks, tables, f, k, to_tx[j], to_rx[j], r_tx[j], r_rx[j], far,
+            b, w = (card.field if card else _bounce_field)(body, stacks, tables, f, k, to_tx[j], to_rx[j], r_tx[j], r_rx[j], far,
                                                                pol, pol_rx, water, mats, max_rays)
             warn += w
         field_[j], edge_f[j] = part.sum() + e.sum() + b, e.sum()
@@ -358,6 +360,20 @@ def scatter(body: Body, f: float, to_tx, to_rx=None, r_tx=np.inf, r_rx=np.inf, p
         progress(1.0)
     return Result(4 * np.pi * np.abs(field_) ** 2 + loose, field_, 4 * np.pi * np.abs(edge_f) ** 2,
                   sorted(set(methods)), sorted(set(warn)), share, e_share, loose)
+
+
+def tracer(body, stacks, tables, use, f, water, mats):
+    """The graphics card's ray tracer for this body, stacks and frequency. With body.kept a dict, the last one made is used
+    again while nothing it was made from has changed: making it took 10 s for a model of 3.75 million faces (2026-12-14)."""
+    from .gpu import Tracer
+    if body.kept is None:
+        return Tracer(body, stacks, tables, use, f, water, mats)
+    key = (f, water, id(mats), pickle.dumps((list(stacks), [int(i) for i in use])))
+    had = body.kept.get("tracer")
+    if had is None or had[0] != key or had[1].body is not body:      # a copy of the body may share the dict, not the faces
+        body.kept.pop("tracer", None)                                # its card memory goes before the new one is made
+        body.kept["tracer"] = had = key, Tracer(body, stacks, tables, use, f, water, mats)
+    return had[1]
 
 
 def see_through(st: Stack):

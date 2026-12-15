@@ -121,12 +121,37 @@ def test_exports(win, tmp_path, monkeypatch):  # noqa: F811
 
 def test_menus_open(win):  # noqa: F811
     from PySide6.QtWidgets import QMenu
-    for fill in (win.fill_file, win.fill_edit, win.fill_calc):
+    for fill in (win.fill_file, win.fill_edit, win.fill_view, win.fill_options):
         m = QMenu()
         fill(m)
         assert m.actions()
-    next(a for a in m.actions() if "bounces" in a.text()).trigger()
-    assert win.p.calc["bounces"] is False or win.p.calc["bounces"] is True
+
+
+def test_tab_order_toggles_and_options(win):  # noqa: F811
+    from rcsrange.ui import keys, theme
+    names = [win.tabs.layout().itemAt(i).widget().text() for i in range(5)]
+    assert names == ["Model", "Wind Tunnel", "Small Scale Range", "Radar Profile", "Large Test Range"]
+    win.shortcuts["tab3"].activated.emit()
+    assert win.page() is win.radar_tab
+    was = win.p.calc["bounces"]
+    win.flip_calc("bounces")
+    assert win.p.calc["bounces"] is not was and win.dirty and "*" in win.windowTitle()
+    win.theme_b.click()
+    assert theme.name() == "light" and not win.theme_b.isChecked()
+
+    d = keys.Options(win)
+    d.edits["frame"].setKeySequence("Home")
+    d.accept()
+    assert "Home is used for both" in d.wrong.text() and keys.key("frame") == "F"
+    d.edits["frame"].setKeySequence("G")
+    d.turn.setCurrentIndex(1)
+    d.accept()
+    assert win.shortcuts["frame"].key().toString() == "G" and keys.key("frame") == "G"
+    lines = [h.line.text() for h in win.findChildren(keys.Hints)]
+    assert len(lines) == 6 and all("Revolve: middle" in x and "Pan: right drag" in x for x in lines)
+    d.original()
+    d.accept()
+    assert keys.key("frame") == "F" and keys.mouse == keys.MOUSE
 
 
 def test_save_goes_to_rcs_projects(win, tmp_path, monkeypatch):  # noqa: F811

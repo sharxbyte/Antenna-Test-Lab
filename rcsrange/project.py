@@ -78,6 +78,7 @@ class Item:
     system: str | None = None               # air defence that answers an alert, see defence.py
     reach: float | None = None              # its range in m, when typed
     rounds: int | None = None               # its ready shots, when typed
+    planes: dict | None = None              # air strip: {plane: how many}. None: a few of its system
     mission: str | None = None              # object: the flight its height and speed were taken from
 
     def emitter(self):
@@ -160,7 +161,7 @@ class Project:
     models: list[Model] = field(default_factory=list)
     materials: dict[str, Material] = field(default_factory=dict)
     calc: dict = field(default_factory=lambda: dict(edges=True, bounces=True, gpu=True, heat=True))
-    sim: dict = field(default_factory=lambda: dict(duration=120.0, samples=181))
+    sim: dict = field(default_factory=lambda: dict(duration=120.0, samples=181, auto=True))      # auto: the length follows the mission
     view: dict = field(default_factory=dict)
     results: dict = field(default_factory=dict)        # "sim" and "report", with the scene's fingerprint
     next_id: int = 1
@@ -177,12 +178,41 @@ class Project:
         return next((m for m in self.models if m.id == i), None)
 
     def flown(self, i):
-        """A model as the radar sees it; legacy control-surface settings do not move its geometry."""
-        return self.model(i)
+        """A model as the radar and the sonar see it: without the faces left out of the radar (parts.leave_out)."""
+        from .parts import without
+        m = self.model(i)
+        return None if m is None else without(m, "radar")
         # PARKED: moving control surfaces is out of scope (static aircraft); with surfaces.moved restored this turned them for the radar.
         # from . import surfaces
         # m = self.model(i)
         # return surfaces.moved(m) if m is not None and surfaces.turned(m) else m
+
+    def mission_time(self):
+        """Seconds of flight the mission takes: to the last waypoint of every object, and for one on a constant course until it
+        has left every radar's and sonar's range. None when nothing on the range decides it."""
+        out = []
+        for o in self.items:
+            if o.kind != "object" or not o.moving():
+                continue
+            pa = o.path
+            if pa["kind"] == "waypoints" and pa["points"]:
+                if pa.get("track"):
+                    out.append(float(pa["track"][-1][3]))
+                else:
+                    P = np.vstack([o.pos, [q[:3] for q in pa["points"]]])
+                    out.append(float((np.linalg.norm(np.diff(P, axis=0), axis=1) / np.maximum([q[3] for q in pa["points"]], 1e-6)).sum()))
+            elif pa["kind"] == "constant" and (pa["speed"] or pa["climb"]):
+                t = np.arange(0.0, 36_001.0, 5.0)
+                X = o.position(t)
+                near = np.any([np.linalg.norm(X - e.position(t), axis=1) <= e.limit for e in self.emitters()] or [np.zeros(len(t), bool)], axis=0)
+                if near.any() and not near[-1]:
+                    out.append(float(t[np.flatnonzero(near)[-1] + 1]))
+        return float(np.clip(np.ceil(max(out)), 1, 36_000)) if out else None
+
+    def fit_time(self):
+        """Make the run as long as the mission, unless a length was typed."""
+        if self.sim.get("auto") and (t := self.mission_time()) is not None and t != self.sim["duration"]:
+            self.sim = dict(self.sim, duration=t)
 
     def refresh_routes(self):
         """Make every route's track again, for the ground as it is now (route.py)."""
@@ -209,7 +239,7 @@ class Project:
         """Half-width of the grid in metres: it holds every ring, every item and the whole of every path."""
         lim = [i.limit + float(np.abs(i.pos[:2]).max()) for i in self.emitters()]      # so that the whole ring lies on it
         lim += [defence.reach_of(i)[0] + float(np.abs(i.pos[:2]).max()) for i in self.items
-                if i.kind in ("receiver", "defence") and defence.reach_of(i)[0] is not None]
+                if i.kind in ("receiver", "defence") and (r := defence.reach_of(i))[0] is not None and not (r[1] and r[1].jet)]   # jets fly in from far beyond it
         reach = max(lim) if lim else max(p["limit"] for p in presets() if p["kind"] == "radar")
         far = max([float(np.abs(i.pos[:2]).max()) for i in self.items] + [0.0])
         t = np.linspace(0, self.sim["duration"], 400)              # the whole path, so the grid grows to hold it
@@ -224,6 +254,8 @@ class Project:
 
     # ------------------------------------------------------------ adding things
     def add_item(self, kind, x=0.0, y=0.0, preset_name=None, model=None, name=None):
+        strip = kind == "airstrip"                 # an air strip is a defence whose weapons are jets
+        kind = "defence" if strip else kind
         n = 1 + sum(i.kind == kind for i in self.items)
         label = dict(object="Object", radar="Radar", sonar="Sonar", receiver="Receiver", defence="Defence")[kind]
         ground = self.site.footing(x, y) if kind in GROUNDED else float(self.site.surface(x, y))
@@ -238,6 +270,8 @@ class Project:
             it.aim = "track"
         if kind != "object" and kind != "sonar":
             it.system = defence.first("shoulder") if kind == "defence" else defence.RADAR_SYSTEM
+        if strip:
+            it.system, it.name = defence.first("air"), name or f"Air strip {n}"
         if it.emitter():
             ps = [p for p in presets() if p["kind"] == kind]
             apply_preset(it, preset_name or (ps[0] if kind == "radar" else ps[3])["name"])     # radar: the ARSR-4 (user, 2026-12-14)
@@ -267,6 +301,7 @@ class Project:
         return h.hexdigest()
 
     def _pack(self, for_hash=False):
+        from .parts import left_out
         arrays = {}
 
         def put(key, a):
@@ -287,6 +322,8 @@ class Project:
             if o.features:                                 # saved as the body and the list of what is cut into it
                 o = openings.body_of(o)
             d = dict(id=o.id, name=o.name, recipe=o.recipe, mirror=list(o.mirror) if o.mirror else None)
+            if for_hash and (away := left_out(o, "radar")).any():
+                d["left_out"] = put(k + "_left_out", away)
             if features:
                 d["features"] = [{a: b for a, b in f.items() if a not in ("jet", "recovery")} for f in features] if for_hash else features
             if air and for_hash:                           # mass and controls do not change an echo, but what decides the skin's warmth does

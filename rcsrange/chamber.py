@@ -21,10 +21,14 @@ from __future__ import annotations
 
 import numpy as np
 
-from . import limits
-from .model import Model, Surface, face_geometry
+from . import limits, rcs
+from .const import C0
+from .model import Model, face_geometry
 from .rcs import Body, _pol_vectors, direction, scatter
 from .stack import flat_response
+
+
+MANY = 16                              # directions the graphics card adds up at a time
 
 
 def _turn(angle):
@@ -32,15 +36,61 @@ def _turn(angle):
     return np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1.0]])
 
 
-def field_map(model: Model, stacks, f, angle, room, r_tx=None, pol="V", n=41, step=3.0, bounces=False, progress=None, stop=None, gpu=False):
+def _toward_many(body, stacks, f, dt, drs, pol, bounces, tick, stop):
+    """(sigma, warnings) of the echo of one distant emitter toward every direction drs, the graphics card adding up every
+    direction in shared launches, or None where the card cannot do it all: then scatter() works direction by direction.
+    Faces, bounces and edges are the ones scatter() adds."""
+    from .gpu import device
+    from .simulate import Cancelled
+    use = list(np.unique(body.model.face_stack))
+    if device() is None or pol in rcs.CIRCULAR or body.model.features or any(stacks[i].textured() for i in use) or rcs.has_hidden(body, stacks):
+        return None
+
+    def check():
+        if stop and stop():
+            raise Cancelled()
+        limits.breathe(stop)                       # slower while the computer is past 85% busy
+    first = rcs.scatter(body, f, dt, drs[:1], pol=pol, stacks=stacks, edges=False, bounces=False)     # for its notes
+    warn, k, far = list(first.warnings), 2 * np.pi * f / C0, np.full(len(drs), np.inf)
+    card = rcs.tracer(body, stacks, {}, use, f, None, None)
+    tick(.1)
+    out = np.zeros(len(drs), complex)
+    for s in range(0, len(drs), MANY):             # in parts, so it can be stopped
+        check()
+        out[s:s + MANY] += card.faces_many(k, dt, drs[s:s + MANY], np.inf, far[s:s + MANY], pol, pol, None)
+        if bounces and not body.convex:
+            x, w = card.bounces_many(k, dt, drs[s:s + MANY], np.inf, far[s:s + MANY], pol, pol, None, 12 * rcs.MAX_RAYS)
+            out[s:s + MANY] += x
+            warn += w
+        tick(.1 + .6 * min(1, (s + MANY) / len(drs)))
+    if len(body.edges["a"]):                       # shared over the processor's threads, as in glow.Scene
+        from concurrent.futures import ThreadPoolExecutor
+        check()
+        body.scene()                               # made once, before the threads share it
+        notes = [[] for _ in drs]
+
+        def one(j):
+            if stop and stop():
+                return 0j
+            return rcs._edge_field(body, stacks, f, k, dt, drs[j], np.inf, np.inf, 1.0, pol, pol, None, None, notes[j]).sum()
+        with ThreadPoolExecutor(max(1, min(8, limits.max_workers()))) as ex:      # each holds a copy of every edge
+            for j, v in enumerate(ex.map(one, range(len(drs)))):
+                out[j] += v
+                tick(.7 + .3 * (j + 1) / len(drs))
+        check()
+        warn += [w for x in notes for w in x]
+    return 4 * np.pi * np.abs(out) ** 2, warn
+
+
+def field_map(model: Model, stacks, f, angle, room, r_tx=None, pol="V", n=41, step=3.0, bounces=False, progress=None, stop=None, gpu=False, body=None):
     """dict(x, y, level, scattered, shadow, sigma_az, sigma, warnings) on an n x n grid over the floor plan of the room.
 
     room: (width along x, depth along y, height). level: dB over the emitter's density at the model. scattered: the
     model's echo alone, in the same units. sigma: bistatic echo area (m2) toward each azimuth in sigma_az (chamber frame).
-    Points inside the model, or nearer than one model size to its centre, are NaN."""
+    Points inside the model, or nearer than one model size to its centre, are NaN. body: Body.of(model), when already made."""
     w, d, _ = (float(x) for x in room)
     r_tx = .46 * w if r_tx is None else float(r_tx)
-    body = Body.of(model)
+    body = body or Body.of(model)
     R = _turn(angle)
     az = np.arange(-180.0, 180.0 + 1e-9, step)
     to_rx = direction(az, 0) @ R.T                                   # chamber directions in the model's own axes
@@ -48,7 +98,10 @@ def field_map(model: Model, stacks, f, angle, room, r_tx=None, pol="V", n=41, st
     tick = progress or (lambda x: None)
     sigma = np.empty(len(az))
     warn = []
-    for s in range(0, len(az), 15):                                  # in parts, so it can be stopped
+    many = _toward_many(body, stacks, f, to_tx[0], to_rx, pol, bounces, lambda x: tick(.9 * x), stop) if gpu else None
+    if many is not None:
+        sigma, warn = many
+    for s in range(0, len(az) if many is None else 0, 15):           # in parts, so it can be stopped
         if stop and stop():
             from .simulate import Cancelled
             raise Cancelled()
@@ -70,13 +123,13 @@ def field_map(model: Model, stacks, f, angle, room, r_tx=None, pol="V", n=41, st
     dist = np.linalg.norm(to, axis=1)
     incident = (r_tx / np.maximum(dist, 1e-9)) ** 2
     mid = (model.V.min(0) + model.V.max(0)) / 2
-    surf = Surface(Model(0, "", (model.V - mid) @ R.T, model.F))      # the model as it stands, centred on the turntable
-    hit = surf.hit(np.repeat(emitter[None], len(P), 0), to / np.maximum(dist, 1e-12)[:, None])
-    t, _, _ = face_geometry(surf.V, surf.F)
+    # the rays are turned into the model's own axes, so the body's own ray tracer serves: none is built for each angle
+    start, way = emitter @ R + mid, (to / np.maximum(dist, 1e-12)[:, None]) @ R
+    hit = body.hit(np.repeat(start[None], len(P), 0), way)
     blocked = np.zeros(len(P), bool)
     on = np.flatnonzero(hit >= 0)
     if len(on):
-        along = ((t[hit[on]].mean(1) - emitter) * (to[on] / dist[on, None])).sum(1)
+        along = ((body.t[hit[on]].mean(1) - start) * way[on]).sum(1)
         blocked[on] = along < dist[on]                               # the model lies between the emitter and the point
     total = np.where(blocked, 0, incident) + scattered
     db = lambda v: np.where(near, np.nan, 10 * np.log10(np.maximum(v, 1e-30)))

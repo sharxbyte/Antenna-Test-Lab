@@ -6,12 +6,14 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QFileDialog, QHeaderView, QSlider, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget
 
 from .. import report
+from ..parts import left_note
 from ..const import C0, DEFAULT_RADAR_HZ
 from ..project import Item, preset, presets
 from ..rcs import dbsm
 from .plots import Scale
 from .radar_tab import POLS
 from .studies import Studies
+from . import keys
 from .view3d import View3D
 from .widgets import AnglePlot, Choice, Number, Panel, button, check, documents, label, remember, row
 
@@ -72,6 +74,7 @@ class ReportTab(QWidget):
                          self.pattern_b, label("See-through", wrap=False), self.see, self.full, stretch=True)
         sv.addWidget(self.tools)
         sv.addWidget(self.view, 1)
+        sv.addWidget(keys.Hints(lambda: keys.hint("Read an echo: point at the pattern or a face")))
         self.view.setToolTip("Hover over the pattern to read it. dBsm: the echo compared with a 1 m² flat plate facing the radar; "
                              "every 10 dB is ten times stronger. A radar sees a target 16 times stronger at twice the range")
         self.cut_timer = QTimer(self, singleShot=True, interval=120)
@@ -160,7 +163,10 @@ class ReportTab(QWidget):
         def put(k):
             def f(v):
                 self.opt[k] = v
-                self.show_result()
+                if k == "model":                       # what is left out of the radar belongs to the model
+                    QTimer.singleShot(0, self.refresh)
+                else:
+                    self.show_result()
             return f
 
         def pick(v):
@@ -182,6 +188,9 @@ class ReportTab(QWidget):
         for c in w.findChildren(Choice):
             c.setSizeAdjustPolicy(Choice.SizeAdjustPolicy.AdjustToContents)
         self.tl.addWidget(w)
+        note = left_note(p.model(self.opt["model"]), "radar")
+        self.tl.addWidget(row(label("Calculation", wrap=False), *self.win.calc_checks("edges", "bounces", "gpu"),
+                              *([label(note, "muted", wrap=False)] if note else []), stretch=True))
         self.show_result()
 
     def seen(self):
@@ -193,6 +202,20 @@ class ReportTab(QWidget):
             q = preset(s[len(TYPE):])
             return q and Item(-1, q["name"], q["kind"], preset=q["name"], freq=(q["f_min"] + q["f_max"]) / 2, pol=q["pol"] or "V")
         return self.p.item(s)
+
+    def follow(self, r):
+        """Set this tab to what a 3D RCS pattern (pattern.py) was worked out for, so that it shows here too."""
+        o, kind = self.opt, "sonar" if r["sonar"] else "radar"
+        o["model"], o["view"] = r["model_id"], "all"
+        same = lambda f, k, pol: k == kind and np.isclose(f, r["freq"], rtol=1e-8, atol=0) and (r["sonar"] or (pol or "V") == r["pol"])
+        e = self.seen()
+        if not (e and same(e.freq, e.kind, e.pol)):
+            o["seen"] = next((i.id for i in self.p.emitters() if same(i.freq, i.kind, i.pol)), None)
+            if o["seen"] is None:
+                o["seen"] = next((TYPE + q["name"] for q in presets() if same((q["f_min"] + q["f_max"]) / 2, q["kind"], q["pol"])), BY_HAND)
+            if o["seen"] == BY_HAND and not r["sonar"]:
+                o["seen_freq"], o["seen_pol"] = float(r["freq"]), r["pol"]
+        self.paint = "all"
 
     @staticmethod
     def band(f, sonar):

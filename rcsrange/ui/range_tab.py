@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import json
+import time
 
 import numpy as np
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem,
                                QMenu, QMessageBox, QProgressBar, QPushButton, QSplitter, QToolTip, QStackedWidget, QVBoxLayout, QWidget)
 
-from .. import air, defence, route, simulate, sky
+from .. import air, defence, pattern, route, simulate, sky
 from . import effects, markers
 from ..const import C0
 from ..model import face_geometry
@@ -18,7 +19,7 @@ from ..project import GROUNDED, apply_preset, presets
 from ..rcs import dbsm
 from ..terrain import BASE, MAP_TYPES, MAX_FETCH_WIDTH_M, fetch_map, read_map
 from .. import hot
-from . import theme
+from . import keys, theme
 from .glow_panel import Glow
 from .plots import XYPlot
 from .view3d import View3D
@@ -96,9 +97,12 @@ class RangeTab(QWidget):
         side.setMinimumWidth(330)
         side.setMaximumWidth(900)
 
-        self.play_b = button("▶ Play", self.toggle_play, "Play or pause (Space)")
+        self.play_b = button("▶ Play", self.toggle_play, "Play or pause")
         self.clock = label("", wrap=False)
-        self.speed = Choice([("×1", 1), ("×5", 5), ("×10", 10), ("×30", 30)], 5)
+        self.rate, self.ticked = 5.0, None             # mission seconds for each second of playback; when the last frame was
+        self.run_w = Number(24.0, "s", 1, .5, 360_000, 1, fn=lambda v: self.set_rate(self.p.sim["duration"] / max(v, 1e-3)))
+        self.run_w.setToolTip("Run time: how long the whole mission takes to play. It only changes the playback: nothing is calculated again")
+        self.rate_l = label("", "muted", wrap=False)
         self.stepper = None                            # a step-by-step run, calculated as the aircraft flies
         self.strips = Timeline()
         self.strips.scrubbed.connect(self.set_time)
@@ -107,7 +111,9 @@ class RangeTab(QWidget):
         tv = QVBoxLayout(self.timeline)
         tv.setContentsMargins(10, 6, 10, 6)
         self.step_note = label("", "muted", wrap=False)
-        bar = row(self.play_b, button("⏮ Start", lambda: self.set_time(0)), self.clock, self.speed, self.step_note)
+        bar = row(self.play_b, button("⏮ Start", lambda: self.set_time(0)), self.clock,
+                  label("Run time", wrap=False), self.run_w, button("− Slower", lambda: self.set_rate(self.rate / 2), "Play at half the speed"),
+                  button("+ Faster", lambda: self.set_rate(self.rate * 2), "Play at twice the speed"), self.rate_l, self.step_note)
         bar.layout().addStretch(1)
         tv.addWidget(bar)
         tv.addWidget(self.strips)
@@ -131,6 +137,7 @@ class RangeTab(QWidget):
         lv.setContentsMargins(0, 0, 0, 0)
         lv.setSpacing(0)
         lv.addWidget(self.view, 1)
+        lv.addWidget(keys.Hints(lambda: keys.hint("Select: click (Objects)", "Move: drag the selected object", "Menu: right-click")))
         lv.addWidget(self.timeline)
         sp = QSplitter()
         sp.addWidget(left)
@@ -165,7 +172,7 @@ class RangeTab(QWidget):
 
     # ------------------------------------------------------------ state
     def get_state(self):
-        return dict(side=self.tabs.index(), sel=self.sel, t=self.t, camera=self.view.camera_state(), speed=self.speed.value(),
+        return dict(side=self.tabs.index(), sel=self.sel, t=self.t, camera=self.view.camera_state(), speed=self.rate,
                     row=self.strips.sel, signal=self.signal_b.isChecked(), glow=dict(self.glow.o), anim=self.anim)
 
     def set_state(self, s):
@@ -178,6 +185,7 @@ class RangeTab(QWidget):
         self.signal_b.setChecked(s.get("signal", False))
         self.glow.o = {**Glow.OPT, **s.get("glow", {})}
         self.anim = s.get("anim", True)
+        self.rate = float(s.get("speed") or 5.0)
         self.tabs.set(s.get("side", 1))
 
     def refresh(self):
@@ -892,9 +900,10 @@ class RangeTab(QWidget):
         s = button("+ Sonar", lambda: self.start_add("sonar"))
         s.setVisible(water)
         P.add(row(s, button("+ Receiver", lambda: self.start_add("receiver"), "Listens from a different place than the radar or sonar"),
-                  button("+ Defence", lambda: self.start_add("defence"), "Missiles, a turret or a laser, alerted by the radars on the range")))
+                  button("+ Defence", lambda: self.start_add("defence"), "Missiles, a turret or a laser, alerted by the radars on the range"),
+                  button("+ Air strip", lambda: self.start_add("airstrip"), "Interceptor jets that take off when a radar detects an aircraft")))
         if self.adding:
-            P.add(label(f"Click on the grid to place the {self.adding}. Esc cancels.", "warn"))
+            P.add(label(f"Click on the grid to place the {'air strip' if self.adding == 'airstrip' else self.adding}. Esc cancels.", "warn"))
         lw = QListWidget()
         lw.setFixedHeight(min(190, 34 + 30 * max(2, len(p.items))))
         for it in p.items:
@@ -1033,10 +1042,14 @@ class RangeTab(QWidget):
         P.head("Weapon" if gun else "Answered by")
         s = S.get(it.system)
         if gun:
+            P.add(label(*self.alert_note(it)))
             P.field("Class", Choice([(n, k) for k, n in defence.CLASSES.items()], s.kind if s else None, lambda k: put("system", True)(defence.first(k))))
             names = [(f"{x.name}, {x.country}", x.name) for x in S.values() if s is None or x.kind == s.kind]
         else:
-            names = [("Nothing", None)] + [(f"{x.name}, {x.country}", x.name) for x in S.values()]
+            names = [("Nothing", None)] + [(f"{x.name}, {x.country}", x.name) for x in S.values() if not x.jet]
+        if gun and s is not None and s.jet:
+            self.strip_fields(P, it, put)
+            return
         P.field("System", Choice(names, it.system, put("system", True)))
         R, s = defence.reach_of(it)
         if s is None:
@@ -1068,6 +1081,46 @@ class RangeTab(QWidget):
             r = self.reach_now(it, h)
             more.append(f"In this weather it can answer {o.name}, at {h:,.0f} m, from {dist_text(r)} away" if r else f"It cannot reach {o.name}, at {h:,.0f} m")
         P.add(label(". ".join(more) + ".", "muted"))
+
+    def alert_note(self, it):
+        """(which radar alerts a defence, the kind of label)."""
+        radars = [e for e in self.p.emitters() if e.kind == "radar"]
+        if not radars:
+            return "There is no radar on the range to alert it.", "warn"
+        t = np.array([self.now()])
+        e = min(radars, key=lambda e: float(np.linalg.norm(e.position(t) - it.position(t))))
+        d = float(np.linalg.norm(e.position(t) - it.position(t)))
+        if d > e.limit:
+            return (f"Not active: its closest radar, {e.name}, is {dist_text(d)} away and reaches {dist_text(e.limit)}. Place it within that range.", "warn")
+        return f"Alerted by its closest radar, {e.name}, {dist_text(d)} away.", "muted"
+
+    def strip_fields(self, P, it, put):
+        """The planes that stand on an air strip, and how they answer."""
+        have, S = defence.planes(it), defence.systems()
+        P.add(label("Planes on the strip", wrap=False))
+        for x in S.values():
+            if x.jet:
+                def count(v, n=x.name):
+                    put("planes", True)({**defence.planes(it), n: int(v)})
+                j = x.jet
+                P.field(x.name, Number(have.get(x.name, 0), "", 1, 0, 99, 0, fn=count)).setToolTip(
+                    f"{x.country}. Dashes at Mach {j.dash:g}, cruises at Mach {j.cruise:g}, reaches {j.radius / 1000:,.0f} km. Carries {j.missiles} {j.missile}, "
+                    f"which reach {j.missile_range / 1000:g} km at Mach {j.missile_mach:g}" + (f". Educated guesses: {', '.join(x.estimated)}" if x.estimated else ""))
+        there = [S[n] for n, k in have.items() if k > 0 and n in S]
+        if not there:
+            P.add(label("The strip has no planes, so it answers nothing.", "warn"))
+            return
+        one = there[0]
+        P.add(label(f"Jets take off {one.reaction / 60:g} minutes after its closest radar detects an aircraft within their reach. Each jet takes one aircraft, and "
+                    "an aircraft that is met counts as destroyed.", "muted"))
+        far = [(km, (one.reaction + float(one.jet.time(km * 1000))) / 60) for km in (50, 200, 500)]
+        P.add(label(f"{one.name}: " + ", ".join(f"{km} km away is met after {m:.0f} min" for km, m in far) + ".", "muted"))
+        quick = [i for i in self.p.items if i.id != it.id and i.kind in ("radar", "receiver", "defence") and (q := defence.reach_of(i))[0] and not (q[1] and q[1].jet)]
+        if quick:
+            P.add(label(f"{quick[0].name} answers with {quick[0].system or 'a typed range'}, which is quicker than any jet. Set its answer to Nothing, or remove it, "
+                        "to see the jets work alone.", "muted"))
+        if self.p.sim["duration"] < one.reaction + 60:
+            P.add(label(f"The run lasts {self.p.sim['duration']:g} s, so no jet gets there. Fly a longer path, or type a longer mission time under Simulate: 900 s or more.", "warn"))
 
     def ring_object(self):
         """The object the response rings are drawn for: the one in the chosen strip, or selected, or the first."""
@@ -1322,6 +1375,7 @@ class RangeTab(QWidget):
 
     # ------------------------------------------------------------ Simulate
     def build_sim(self):
+        self.fit_time()
         P, p = self.sim_panel, self.p
         P.reset()
 
@@ -1329,6 +1383,8 @@ class RangeTab(QWidget):
             def f(v):
                 self.win.begin("Change simulation", "sim" + k)
                 p.sim[k] = conv(v)
+                if k == "auto":
+                    QTimer.singleShot(0, self.build_sim)
                 self.win.touch()
                 self.update_strips()
             return f
@@ -1336,8 +1392,22 @@ class RangeTab(QWidget):
                                button("Fly step by step", self.fly, "Calculate only the present moment as the aircraft flies, and keep each step. "
                                       "Changing the path ahead keeps the part already flown")))
         self.sync_steps()
-        P.field("Length", Number(p.sim["duration"], "s", 1, 1, 36000, 1, fn=put("duration")))
-        P.field("Steps", Number(p.sim["samples"], "", 1, 2, 2000, 0, fn=put("samples", int)))
+        auto = bool(p.sim.get("auto"))
+        P.field("Mission time", Choice([("As long as the mission", True), ("Typed", False)], auto, put("auto", bool))).setToolTip(
+            "The simulated time, second for second as the aircraft flies. How fast it plays is the run time, beside Play")
+        if not auto:
+            P.field("Length", Number(p.sim["duration"], "s", 1, 1, 36000, 1, fn=put("duration")))
+        elif p.mission_time() is None:
+            P.add(label(f"Nothing on the range says how long the mission is, so it runs for {p.sim['duration']:g} s. Draw a path that enters a radar's range, "
+                        "or type a length.", "muted"))
+        else:
+            P.add(label(f"{p.sim['duration']:,.0f} s: to the last waypoint, or until an aircraft on a constant course has left every radar's range.", "muted"))
+        P.field("Steps", Number(p.sim["samples"], "", 1, 2, 2000, 0, fn=put("samples", int))).setToolTip(
+            f"How many moments of the mission are calculated: now one every {p.sim['duration'] / max(1, p.sim['samples'] - 1):.3g} s. "
+            "Only those within a radar's or sonar's range cost time")
+        self.build_echoes(P)
+        P.head("Calculation")
+        P.add(*self.win.calc_checks("edges", "bounces", "heat", "gpu"))
         P.head("Now")
         self.readout = P.add(label("", wrap=True))
         P.head("Key")
@@ -1351,6 +1421,56 @@ class RangeTab(QWidget):
         P.add(label("Objects and terrain are locked while this tab is open.", "muted"))
         self.update_strips()
 
+    def build_echoes(self, P):
+        """Where the run takes each radar's echo from: a pattern from another tab or a file, or its own calculation."""
+        P.head("Radar cross section")
+        objs = {i.model: i for i in self.p.items if i.kind == "object" and self.p.model(i.model)}
+        for e in self.p.emitters():
+            for mid in objs:
+                got = pattern.find(self.p, mid, e.freq, e.kind == "sonar", e.pol)
+                f = f"{e.freq / 1e3:.4g} kHz" if e.kind == "sonar" else f"{e.freq / 1e9:.4g} GHz"
+                m = self.p.model(mid).name
+                P.add(label(f"<b>{e.name}</b>, {f}: " + (f"uses the pattern of {m} already worked out, {len(got['data']['dirs']):,} directions." if got else
+                                                         f"no pattern of {m} at this frequency and polarisation, so the run works out the echo itself."), "muted"))
+        P.add(row(button("Import pattern…", self.win.import_echo, "Use a 3D RCS pattern exported from the Small Scale Range or Radar Profile"),
+                  button("Work out in Radar Profile", self.to_profile, "Open Radar Profile set to this radar and object. What it works out is used here, "
+                         "for every run and path")))
+
+    def to_profile(self):
+        """Open Radar Profile on the first radar and object that have no pattern yet."""
+        objs = list(dict.fromkeys(i.model for i in self.p.items if i.kind == "object" and self.p.model(i.model)))
+        pairs = [(e, m) for e in self.p.emitters() for m in objs]
+        if not pairs:
+            self.win.message("Place a radar and an object first", "warn")
+            return
+        e, m = next(((e, m) for e, m in pairs if pattern.find(self.p, m, e.freq, e.kind == "sonar", e.pol) is None), pairs[0])
+        self.win.report_tab.opt.update(model=m, seen=e.id, view="all")
+        self.win.show_tab(3)
+
+    def pattern_fits(self, e):
+        """Whether an imported pattern serves a run here, in a sentence."""
+        r = e["data"]
+        if not any(i.kind == "object" and i.model == r["model_id"] for i in self.p.items):
+            return "No object here flies this model yet: choose it for an object under Objects"
+        if not any(pattern.find(self.p, r["model_id"], i.freq, i.kind == "sonar", i.pol) is e for i in self.p.emitters()):
+            return (f"No radar here works at its frequency and polarisation ({r['freq'] / 1e9:.4g} GHz, {r['pol']}), so runs do not use it" if not r["sonar"]
+                    else f"No sonar here works at its frequency ({r['freq'] / 1e3:.4g} kHz), so runs do not use it")
+        return "Runs here use it"
+
+    def fit_time(self):
+        """The run's length follows the mission, except while a step-by-step run keeps its steps."""
+        if self.stepper is None:
+            self.p.fit_time()
+
+    def set_rate(self, x):
+        """Playback speed only: the results do not depend on it."""
+        self.rate = float(np.clip(x, .05, 3600))
+        self.show_rate()
+
+    def show_rate(self):
+        self.run_w.set(self.p.sim["duration"] / self.rate)
+        self.rate_l.setText(f"× {self.rate:.3g}" + (" (real time)" if abs(self.rate - 1) < .005 else ""))
+
     def result(self):
         r = self.p.results.get("sim")
         return r["data"] if r else None
@@ -1360,9 +1480,10 @@ class RangeTab(QWidget):
         return bool(r) and r["key"] != self.p.fingerprint()
 
     def run(self):
+        self.stepper = None
+        self.fit_time()
         q = self.p.snapshot()
         key = q.fingerprint()
-        self.stepper = None
 
         def done(r):
             self.p.results["sim"] = dict(key=key, data=r)
@@ -1378,6 +1499,8 @@ class RangeTab(QWidget):
         if self.win.job:
             self.win.message("Something is already being calculated. Wait for it, or press Stop", "warn")
             return
+        self.stepper = None
+        self.fit_time()
         q = self.p.snapshot()
 
         def done(s):
@@ -1474,7 +1597,9 @@ class RangeTab(QWidget):
         s = int(x["state"][i])
         self.key.set(s)
         lines = [f"<b>{self.strips.rows[self.strips.sel][0]}</b>", f"<b>{simulate.STATES[s]}</b>"]
-        if s != simulate.NO_PATH:
+        if s == simulate.FAR:
+            lines.append(f"Distance: {dist_text(x['rt'][i])}. Its echo is worked out only within the radar's range")
+        elif s != simulate.NO_PATH:
             v = x["sigma"][i]
             lv = f"Target strength: {dbsm(v / 4 / np.pi):.1f} dB" if x["sonar"] else f"RCS: {dbsm(v):.1f} dBsm ({v:.3g} m²)"
             lines += [f"Distance: {dist_text(x['rt'][i])}", lv, f"Margin: {x['margin'][i]:+.1f} dB",
@@ -1487,9 +1612,10 @@ class RangeTab(QWidget):
                 when = "no alert" if a["alert"] is None else f"alert at {a['alert']:.0f} s, " + (
                     "never within reach" if a["reached"] is None else f"within reach at {a['reached']:.0f} s") + (
                     "" if a["reached"] is None else f", no shot: {a['why']}" if a.get("hit") is None
+                    else f", a {a['plane']} took off at {a['launch']:.0f} s, met it at {a['hit']:.0f} s and destroyed it" if a.get("plane")
                     else f", fired at {a['launch']:.1f} s, met at {a['hit']:.1f} s" + (
                         f", {len(a['shots'])} shots" if len(a.get("shots", [])) > 1 else "") + f", {100 * a.get('chance', 1):.0f}% chance destroyed")
-                lines.append(f"{it.name}, {it.system or 'typed range'}: {when}" if it.kind == "defence" else f"Answered by {it.system or 'typed range'}: {when}")
+                lines.append(f"{it.name}: {when}" if it.planes or a.get("plane") else f"{it.name}, {it.system or 'typed range'}: {when}" if it.kind == "defence" else f"Answered by {it.system or 'typed range'}: {when}")
         h = next((h for h in self.result().get("heat", []) if h["object"] == x["object"]), None)
         if h is not None and np.isfinite(h["hottest"][i]):
             lines.append(f"Hottest skin: {h['hottest'][i]:.0f} °C")
@@ -1503,10 +1629,13 @@ class RangeTab(QWidget):
         if self.playing and self.t >= self.p.sim["duration"]:
             self.t = 0
         self.play_b.setText("⏸ Pause" if self.playing else "▶ Play")
+        self.ticked = time.perf_counter()
         self.timer.start() if self.playing else self.timer.stop()
 
     def tick(self):
-        t = self.t + .033 * self.speed.value()
+        now = time.perf_counter()
+        t = self.t + min(now - (self.ticked or now), .25) * self.rate          # by the clock, so the run time holds even when drawing is slow
+        self.ticked = now
         if self.stepper is not None and self.result() is not None and self.result().get("done", 0) < len(self.stepper.t):
             t = min(t, max(self.step_to(t), self.t))           # the clock waits for the calculation
         if t >= self.p.sim["duration"]:
@@ -1518,7 +1647,8 @@ class RangeTab(QWidget):
         d = self.p.sim["duration"]
         self.t = float(np.clip(t, 0, d))
         f = lambda s: f"{int(s) // 60:02d}:{int(s) % 60:02d}"
-        self.clock.setText(f"{f(self.t)} / {f(d)}")
+        self.clock.setText(f"Mission {f(self.t)} / {f(d)}")
+        self.show_rate()
         self.strips.now = self.t
         self.strips.update()
         self.signal.mark = self.t
@@ -1575,7 +1705,8 @@ class RangeTab(QWidget):
         """Bearing a marker faces: a radar along its beam, a defence at what it has detected, or sweeping while it waits."""
         if it.kind == "radar":
             return self.aim_of(it)[0]
-        if it.kind != "defence":
+        s = defence.systems().get(it.system)
+        if it.kind != "defence" or s is not None and s.jet:      # a landing strip stays where it lies
             return it.heading
         t, r = self.now(), self.result()
         if r and not self.stale():
@@ -1619,7 +1750,11 @@ class RangeTab(QWidget):
                 if laser and x["hit"] <= now < x["hit"] + effects.BEAM:
                     v.lines(f"fxbeam{q}", np.array([it.position(now)[0], x["at"]]), [[0, 1]], "error", 3, 1, front=True)
                 go = effects.shot(x, now, it.position(x["launch"])[0])
-                if go is not None and not laser:
+                if go is not None and a.get("plane"):
+                    v.lines(f"fxtrail{q}", np.array([go[1], go[0]]), [[0, 1]], "weak", 2, .5, front=True)
+                    v.mesh(f"fxshot{q}", *markers.mesh("plane"), "weak")
+                    v.place(f"fxshot{q}", effects.turn(effects.bearing(np.asarray(x["at"]) - go[1])), go[0], 30 * self.px_at(go[0]))
+                elif go is not None and not laser:
                     v.lines(f"fxtrail{q}", np.array([go[1], go[0]]), [[0, 1]], "weak", 2, .5, front=True)
                     v.mesh(f"fxshot{q}", *effects.ball(go[0], effects.SHOT_DOT * self.px_at(go[0])), "weak", light=False)
                 f = effects.burst(x, now)
@@ -1723,16 +1858,16 @@ class RangeTab(QWidget):
         later = lambda fn: lambda *_: QTimer.singleShot(0, fn)
         if it and self.tabs.index() == 1:
             M.addAction(f"Selected: {it.name}").setEnabled(False)
-            M.addAction("Zoom to object\tF", later(self.frame))
+            M.addAction("Zoom to object\t" + keys.key("frame"), later(self.frame))
             if self.p.model(it.model):
                 M.addAction("Open its model", later(lambda: (self.win.model_tab.open(it.model), self.win.show_tab(1))))
             M.addAction("Choose nothing", later(lambda: self.select(None)))
             M.addSeparator()
-            M.addAction("Copy\tCtrl+C", later(self.copy_item))
-            M.addAction("Duplicate\tCtrl+D", later(self.duplicate_item))
-            M.addAction("Remove it\tDel", later(self.delete))
+            M.addAction("Copy\t" + keys.key("copy"), later(self.copy_item))
+            M.addAction("Duplicate\t" + keys.key("duplicate"), later(self.duplicate_item))
+            M.addAction("Remove it\t" + keys.key("delete"), later(self.delete))
             M.addSeparator()
-        M.addAction("Show the whole range\tHome", later(self.home))
+        M.addAction("Show the whole range\t" + keys.key("home"), later(self.home))
         return M
 
     def item_at(self, pt):
@@ -1860,7 +1995,7 @@ class RangeTab(QWidget):
                 self.win.message("Sonar needs water. Click on the sea", "warn")
                 self.adding = kind
                 return
-            self.win.begin("Add " + kind)
+            self.win.begin("Add " + ("air strip" if kind == "airstrip" else kind))
             it = self.p.add_item(kind, g[0], g[1], model=self.p.models[-1].id if kind == "object" else None)
             self.sel = it.id
         self.win.message("")
@@ -2026,6 +2161,7 @@ class RangeTab(QWidget):
         self.view.redraw()
 
     def draw_items(self):
+        self.fit_time()
         v = self.view
         v.remove("item", "label", "path")
         self._bases = {}
@@ -2044,7 +2180,7 @@ class RangeTab(QWidget):
                 split = markers.turning(shape)
                 if split is None:
                     V, F = markers.mesh(shape)
-                    v.mesh(f"item{it.id}", V, F, c)
+                    v.mesh(f"item{it.id}", V, F, c, rgb=markers.airstrip_rgb(theme.rgb(c)) if shape == "airstrip" else None)
                 else:                                   # the base stays; only the head turns, round its pivot
                     v.mesh(f"item{it.id}", split[0], split[1], c)
                     v.mesh(f"itemhead{it.id}", split[2], split[3], c)
@@ -2071,12 +2207,14 @@ class RangeTab(QWidget):
 
     def stand(self, it, P, s):
         """Draw the level base under a land sensor, as wide as its marker, and a mast up to the sensor. Returns where the marker stands."""
-        side = max(BASE, .9 * s)
+        strip = it.kind == "defence" and markers.shape_for(it.kind, defence.systems().get(it.system)) == "airstrip"
+        side = max(BASE, (5.2 if strip else .9) * s)
         key = (round(P[0], 3), round(P[1], 3), round(side, 2 if side > 10 else 3))
         if self._bases.get(it.id, (None,))[0] != key:
             V, F, top = markers.footing(self.p.site.height, P[0], P[1], side)
             self.view.remove(f"itembase{it.id}")
-            self.view.mesh(f"itembase{it.id}", V, F, "mesh")
+            if not strip or np.ptp(V[:, 2]) > 0:       # level ground needs no foundation under the paving
+                self.view.mesh(f"itembase{it.id}", V, F, "mesh")
             self._bases[it.id] = (key, top)
         top = self._bases[it.id][1]
         self.view.remove(f"itemmast{it.id}")
@@ -2202,6 +2340,8 @@ class RangeTab(QWidget):
             if R is None or (it.kind == "receiver" and far is None):
                 continue
             near = self.reach_now(it, o.position(self.now())[0, 2]) if o else min(R, far or R)
+            if near > 2 * self.p.extent():                      # jets reach far beyond the grid
+                continue
             if near > 0:                                        # just inside the outer ring where they are the same
                 ring("near", min(near, .985 * far) if far else near, RING[now.get(it.id, 0)], False, 4)
 
@@ -2244,7 +2384,7 @@ class RangeTab(QWidget):
             if x["object"] != oid or None in (e, c):
                 continue
             s, m = x["sigma"][k], x["margin"][k]
-            echo = "no path" if not np.isfinite(s) else (f"target strength {dbsm(s / 4 / np.pi):.1f} dB" if x["sonar"] else f"{dbsm(s):.1f} dBsm")
+            echo = "not calculated" if x["state"][k] == simulate.FAR else "no path" if not np.isfinite(s) else (f"target strength {dbsm(s / 4 / np.pi):.1f} dB" if x["sonar"] else f"{dbsm(s):.1f} dBsm")
             lines.append(f"{e.name}" + (f" → {c.name}" if c is not e else "") + f": {echo}, " + (
                 f"{m:+.1f} dB, " if np.isfinite(m) else "") + simulate.STATES[int(x["state"][k])].lower())
         QToolTip.showText(self.view.mapToGlobal(pt.toPoint()), "<br>".join(lines), self.view)
@@ -2278,7 +2418,7 @@ class RangeTab(QWidget):
             v.mesh(f"beam{e.id}", Q, np.c_[np.zeros(17, int), np.arange(1, 18), np.arange(2, 19)], "accent", opacity=.16, light=False)
             for x, s in rows:
                 o, c = self.p.item(x["object"]), self.p.item(x["receiver"])
-                if o is None or c is None or s in (simulate.NO_PATH, simulate.OUTSIDE):
+                if o is None or c is None or s in (simulate.NO_PATH, simulate.OUTSIDE, simulate.FAR):
                     continue
                 X, R = o.position(t)[0], c.position(t)[0]
                 k = f"{e.id}_{c.id}_{o.id}"
@@ -2303,7 +2443,7 @@ class _Key(QWidget):
 
     def __init__(self):
         super().__init__()
-        self.setFixedHeight(5 * 22 + 4)
+        self.setFixedHeight(6 * 22 + 4)
         self.s = None
 
     def set(self, s):
@@ -2316,7 +2456,8 @@ class _Key(QWidget):
 
         from .widgets import state_rect
         text = ["Detected", "Too weak: in view, but below the threshold", "Hidden by terrain or the horizon",
-                "Outside the beam", "No path between air and water"]
+                "Outside the beam", "No path between air and water",
+                "Out of range: not calculated"]
         p = QPainter(self)
         for i, n in enumerate(text):
             y = i * 22 + 2

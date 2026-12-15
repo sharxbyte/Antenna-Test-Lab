@@ -137,6 +137,9 @@ def test_three_graphs(rep):                                                # noq
     assert t.paint == "cause" and "azimuth" in t.side_title.text() and not t.tools.isVisible()
     t.opt["fineness"] = "Normal"
     t.show_result()
+    assert "for the normal setting" in text(t) and "Out of date" not in text(t)
+    t.win.flip_calc("edges")
+    spin(.2)
     assert "Out of date" in text(t)
 
 
@@ -147,12 +150,15 @@ def test_sonar_uses_target_strength():
     assert S.default_limit(True)[0] == 15 and S.default_limit(False)[0] == -30
 
 
-def test_spiky_ball_is_a_closed_ball_with_a_spike_per_direction():
+def test_lobes_are_rounded_and_keep_the_height_of_a_strong_echo():
     import trimesh
-    d = S.ball(2)
-    x = np.linspace(0, 1, len(d))
-    V, F, tip = S.spiky(d, S.web(d), x, 2.0, 3.0)
-    r = np.linalg.norm(V, axis=1)
-    assert np.allclose(r[:len(d)], 2 + 3 * x) and np.allclose(r[len(d):], 2.0)      # the ball is the weakest, the tip the level
-    m = trimesh.Trimesh(V, F, process=False)
-    assert m.is_watertight and m.volume > 0 and (F == tip[:, None]).any(1).all()
+    d = S.ball(4)
+    x = np.full(len(d), .2)
+    k = int(np.argmax(d[:, 0]))
+    x[k] = 1.0                                         # one very narrow, strong echo
+    P, T, h, src = S.lobes(d, x)
+    assert trimesh.Trimesh(P * (1 + h)[:, None], T, process=False).is_watertight
+    off = np.degrees(np.arccos(np.clip(P @ d[k], -1, 1)))
+    assert h.max() > .9 and off[h.argmax()] < 1 and src[h.argmax()] == k
+    assert h[np.abs(off - 6) < 1].min() > .6           # round, not a needle
+    assert np.allclose(h[off > 25], .2, atol=.03)      # and only there

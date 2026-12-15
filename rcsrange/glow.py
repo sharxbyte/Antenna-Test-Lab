@@ -86,7 +86,7 @@ class Scene:
         X, Y = np.meshgrid(self.x, self.y, indexing="ij")
         self.G = np.stack([X, Y, self.z], -1)
         self.objs = [o for o in p.items if o.kind == "object" and p.model(o.model)]
-        self.bodies = {o.model: Body.of(p.model(o.model)) for o in self.objs}
+        self.bodies = {o.model: Body.of(p.flown(o.model)) for o in self.objs}
         self.cards = {}
         self.sonar = e.kind == "sonar"
         self.c = p.sound_speed(max(0.0, -float(np.mean([o.pos[2] for o in self.objs] or [0])))) if self.sonar else C0

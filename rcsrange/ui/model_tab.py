@@ -20,9 +20,9 @@ from ..model import (IMPORT_TYPES, KNOWN_UNIT, PRINTED, SHAPES, UNITS, Model, re
 from ..openings import body_of, build as cut_openings, painted, scaled, through, turned
 from ..project import load_skin, save_skin, under_water
 from ..rcs import Body, best_direction, dbsm, direction, scatter
-from ..stack import Layer, Stack, flat_response, preset_stacks, rozanov_thickness
+from ..stack import LEFT_OUT, Layer, Stack, flat_response, preset_stacks, rozanov_thickness
 from ..tile import METHODS, N, PATTERNS, formula_heights, interfaces, pattern_heights, raw_heights, shared_tile, suggest_tile
-from . import shape_tools, theme
+from . import keys, shape_tools, theme
 from .choosing import SHAPES as OUTLINES, Choosing
 from .openings_panel import Openings
 from .dialogs import DesignDialog, DesignResults, MaterialDialog, PresetDialog, StackPlots, TouchstoneDialog
@@ -114,6 +114,7 @@ class ModelTab(QWidget):
         lv.setSpacing(0)
         lv.addWidget(self.layer_top)
         lv.addWidget(self.two, 4)
+        lv.addWidget(keys.Hints(lambda: keys.hint("Select a layer: click")))
         lv.addWidget(self.layer_panel, 5)
         self.stack = QStackedWidget()
         self.stack.addWidget(self.shape_panel)
@@ -134,6 +135,8 @@ class ModelTab(QWidget):
         l2.setSpacing(0)
         l2.addWidget(bar)
         l2.addWidget(self.view, 1)
+        l2.addWidget(keys.Hints(lambda: keys.hint("Select: click (Ctrl adds, Shift takes the area)", "Select many: left drag, then Enter",
+                                                  "Move: drag a selected node", "Menu: right-click", left="select")))
         sp = QSplitter()
         sp.addWidget(left)
         sp.addWidget(side)
@@ -973,7 +976,7 @@ class ModelTab(QWidget):
 
             P.add(check("Bend without stretching", self.rigid, lambda on: setattr(self, "rigid", on),
                         "Parts within reach turn as a whole and keep their lengths, as far as they can"))
-            P.add(row(button("Move", move), button("Lock", lambda: self.lock_nodes(True), "L"), button("Unlock", lambda: self.lock_nodes(False), "L")))
+            P.add(row(button("Move", move), button("Lock", lambda: self.lock_nodes(True), keys.key("lock")), button("Unlock", lambda: self.lock_nodes(False), keys.key("lock"))))
             if not m.cad:
                 mg = button("Merge nodes", self.sel.merge_nodes, "Join the selected nodes into one")
                 mg.setEnabled(len(sel) > 1)
@@ -1015,7 +1018,7 @@ class ModelTab(QWidget):
                                                   fn=lambda v: setattr(self, "seam_blend", v)))
         else:
             P.add(label("Click in the view, or drag an outline with the left button and press Enter. Ctrl+click adds one, and Shift+click adds its whole smooth area. "
-                        "Drag with the right button to turn the view. Right-click for what can be done with the selection. Drag a selected node to bend the surface.", "muted"))
+                        "Right-click for what can be done with the selection. Drag a selected node to bend the surface.", "muted"))
         self.sel.build(P)
         self.tools.build(P)
         self.op.build(P)
@@ -1168,7 +1171,7 @@ class ModelTab(QWidget):
         P, m = self.import_panel, self.m
         P.reset()
         P.head("Start from")
-        P.add(row(button("Import…", self.import_file, "CAD solids: STEP, IGES or BREP. Meshes: STL, OBJ, PLY, 3MF, glTF or OFF"),
+        P.add(row(button("Import object/craft…", self.import_file, "CAD solids: STEP, IGES or BREP. Meshes: STL, OBJ, PLY, 3MF, glTF or OFF"),
                   button("Basic shape…", self.new_dialog)))
         if m is None:
             P.add(label("Import a file or make a basic shape to begin.", "muted"))
@@ -2132,6 +2135,7 @@ class ModelTab(QWidget):
             col, part = np.tile(plain, (len(m.F), 1)), parts.part_of(m)
             for k, (key, _) in PART_COLOURS.items():
                 col[part == k] = .45 * plain + .55 * np.array(theme.rgb(key))
+            col[np.isin(part, list(LEFT_OUT.values()))] = .2 * plain + .8 * np.array(theme.rgb("sky"))
         if m.cad:                                      # no triangles show: shade round faces smoothly
             n = round_normals(m, n, a)
             col = np.repeat(col, 3, 0)

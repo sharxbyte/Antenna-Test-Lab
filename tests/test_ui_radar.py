@@ -144,7 +144,7 @@ def test_radar_is_a_dish_and_every_colour_has_a_key(radar):
     assert any("absorb" in t for t in titles())
     tab.scan()
     wait(tab.win, 300)
-    assert titles()[0].startswith("Spiky ball") and "r_ball" in tab.view.actors and "r_field" not in tab.view.actors
+    assert titles()[0].startswith("3D RCS pattern") and "r_ball" in tab.view.actors and "r_field" not in tab.view.actors
     tab.set_value("angle", 30.0)                             # all sides stay known when only the angle shown changes
     tab.preview_timer.stop()
     assert tab.ball_on() and "r_ball" in tab.view.actors

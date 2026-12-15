@@ -1,6 +1,8 @@
 """The echo in every direction: coarse first, then finer where it is strong. Also the two rings around the model, and the limit."""
 from __future__ import annotations
 
+from functools import lru_cache
+
 import numpy as np
 
 from . import rcs
@@ -11,6 +13,7 @@ from .rcs import direction, unit
 from .stack import gather
 from .sweep import _setup, _ticker
 
+LOBE = 14.0                                    # degrees from the tip of a full-strength lobe of the drawn pattern to its foot
 FINENESS = {"Quick": 2500, "Normal": 10_000, "Fine": 40_000}
 
 
@@ -192,19 +195,35 @@ def level(r, s):
     return rcs.dbsm(np.asarray(s) / (4 * np.pi if r["sonar"] else 1))
 
 
-def spiky(dirs, tris, x, ball, rise):
-    """A ball with a spike toward each direction: (V, F, tip), tip the direction each face belongs to, about the origin.
+@lru_cache(maxsize=2)
+def _even(size):
+    """(directions, triangles, for each its neighbours' mean as a matrix) of an even ball."""
+    import scipy.sparse as sp
+    P = ball(size)
+    T = web(P)
+    e = _pairs(T)
+    A = sp.coo_matrix((np.ones(2 * len(e)), (e.ravel(), e[:, ::-1].ravel())), (len(P),) * 2).tocsr()
+    return P, T, sp.diags(1 / np.asarray(A.sum(1)).ravel()) @ A
 
-    ball: radius of the ball, the weakest echo. A direction with strength x, from 0 to 1, has a spike x * rise high, whose foot
-    ends halfway to its neighbours (user, 2026-12-14)."""
-    n, t = len(dirs), len(tris)
-    e, at = np.unique(np.sort(np.concatenate([tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]]), 1), axis=0, return_inverse=True)
-    ab, bc, ca = n + at.reshape(-1).reshape(3, t)
-    g = n + len(e) + np.arange(t)
-    a, b, c = tris.T
-    V = np.concatenate([dirs * (ball + rise * np.asarray(x, float))[:, None], ball * unit(dirs[e].sum(1)), ball * unit(dirs[tris].sum(1))])
-    F = np.concatenate([np.stack(f, 1) for f in ((a, ab, g), (ab, b, g), (b, bc, g), (bc, c, g), (c, ca, g), (ca, a, g))])
-    return V, F, np.concatenate([a, b, b, c, c, a])
+
+def lobes(dirs, x, size=5):
+    """The echo pattern as one smooth body with rounded lobes: (directions, triangles, strength, source).
+
+    dirs, x: the directions worked out and their strengths from 0 to 1. Around each direction stands a round hump LOBE degrees
+    wide from its tip to its foot, as high as its strength; the body is the outside of them all, smoothed a little. So a narrow
+    strong echo keeps its height and gets a round shape, and weak ones beside it are covered. source: the direction whose hump
+    stands at each place, whose own strength is the true one (user, 2026-12-15).
+    """
+    P, T, mean = _even(size)
+    x, h, src = np.asarray(x, float), np.empty(len(P)), np.empty(len(P), int)
+    for k in range(0, len(P), 1024):
+        q = x - 2 * (1 - P[k:k + 1024] @ dirs.T) / np.radians(LOBE) ** 2
+        src[k:k + 1024] = q.argmax(1)
+        h[k:k + 1024] = q.max(1)
+    h = np.clip(h, 0, 1)
+    for _ in range(3):
+        h = .5 * h + .5 * (mean @ h)
+    return P, T, h, src
 
 
 def angles(d):

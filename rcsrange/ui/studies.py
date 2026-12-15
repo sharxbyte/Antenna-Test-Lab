@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 from PySide6.QtWidgets import QFileDialog, QVBoxLayout, QWidget
 
-from .. import sparam, sphere, sweep
+from .. import pattern, sparam, sphere, sweep
 from ..physics import spectral_emission
 from ..rcs import dbsm, direction
 from ..report import BANDS
@@ -13,7 +13,7 @@ from .plots import RADAR, RAMP, HeatMap, RingPlot, XYPlot, radar_colours, radar_
 from .widgets import Choice, Number, button, documents, label, row
 
 VIEWS = [("All directions, with a limit", "all"), ("Frequency and angle", "freq"), ("Separate emitter and receiver", "two"), ("Map of all directions", "map"), ("Parts of the model", "parts")]
-WHAT = {"all": "The echo in every direction, back to the sensor: round the side, round the top, and in 3D as a ball around the model with a spike toward each direction. The ball is the weakest echo; the longest, hottest spikes are the strongest.",
+WHAT = {"all": "The echo in every direction, back to the sensor: round the side, round the top, and in 3D as a rounded body around the model. The further out and the hotter a lobe, the stronger the echo that way.",
         "freq": "How the echo changes with frequency, over the angles chosen at the top.",
         "two": "The emitter stays in one place and the receiver goes all the way round.",
         "map": "The echo over half of all directions at once, for one emitter.",
@@ -49,17 +49,28 @@ class Studies:
 
     def key(self, kind):
         o = self.o
-        use = {"all": ("fineness",), "cause": ("cause",), "freq": ("sector", "elevation", "f1", "f2", "steps"), "two": ("tx_az", "elevation", "rx_el"), "map": ("tx_az", "elevation", "behind"),
+        if kind == "all":                              # shared with the Small Scale Range
+            return pattern.key(self.p, o["model"], *self.sensor())
+        use = {"cause": ("cause",), "freq": ("sector", "elevation", "f1", "f2", "steps"), "two": ("tx_az", "elevation", "rx_el"), "map": ("tx_az", "elevation", "behind"),
                "parts": ("tx_az", "elevation"), "ir": ("tx_az", "elevation", "band")}[kind]
         return "|".join([self.p.fingerprint(), str(o["model"]), self.tab.seen_key(), *(str(o[k]) for k in use)])
 
     def result(self, kind):
         """(result, whether it still belongs to what is set now)."""
+        if kind == "all" and (e := pattern.find(self.p, self.o["model"], *self.sensor())) is not None:
+            return e["data"], True
         r = self.p.results.get("study_" + kind)
         return (r["data"], r["key"] == self.key(kind)) if r and r["data"].get("model_id") == self.o["model"] else (None, False)
 
     def run(self, kind):
         from ..report import looks
+        if kind == "all":
+            r, fresh = self.result("all")
+            if fresh and r.get("asked", 0) >= sphere.FINENESS[self.o["fineness"]]:
+                self.tab.paint = "all"
+                self.tab.show_result()
+                self.win.message("Already worked out, here or in the Small Scale Range: shown without calculating again")
+                return
         q, o, key = self.p.snapshot(), dict(self.o), self.key(kind)
         f, sonar, pol = self.sensor()
         m, tx = o["model"], (o["tx_az"], o["elevation"])
@@ -85,7 +96,14 @@ class Studies:
             return dict(r, model_id=m)
 
         def done(r):
-            self.p.results["study_" + kind] = dict(key=key, data=r)
+            if kind == "all":
+                e = pattern.entry(q, m, r, sphere.FINENESS[o["fineness"]])
+                if e["key"] == self.key("all"):
+                    self.win.share(e, self.tab)
+                else:                                  # changed meanwhile: kept, and marked out of date
+                    pattern.keep(self.p, e)
+            else:
+                self.p.results["study_" + kind] = dict(key=key, data=r)
             self.win.dirty = True
             self.tab.paint = kind if kind in ("all", "cause", "parts", "ir") else self.tab.paint
             self.tab.show_result()
@@ -124,12 +142,18 @@ class Studies:
             ws.append(Choice([("Back toward the emitter", False), ("Onward, past the model", True)], o["behind"], self.put("behind")))
             ws[-1].setSizeAdjustPolicy(Choice.SizeAdjustPolicy.AdjustToContents)
         self.go = button("Calculate 3D profile" if v == "all" else "Calculate view", lambda: self.run(v))
-        P.add(row(*ws, self.go, stretch=True))
+        files = [button("Export pattern…", self.export, "Save the 3D profile with its model and layers as a file that this tab or the Small Scale "
+                        "Range can open in any project"),
+                 button("Import pattern…", self.win.import_echo, "Open a pattern saved here or in the Small Scale Range. The model comes with it "
+                        "if this project does not have it")] if v == "all" else []
+        P.add(row(*ws, self.go, stretch=True), *([row(*files, stretch=True)] if files else []))
         P.add(label(WHAT[v] + (" Azimuth 0° is ahead of the nose and 90° is to the left." if v not in ("freq", "all") else ""), "muted"))
         r, fresh = self.result(v)
         if r is None:
             return
         self.stale(P, fresh)
+        if v == "all" and fresh and r.get("asked", 0) < sphere.FINENESS[o["fineness"]]:
+            P.add(label(f"Worked out in {len(r['dirs']):,} directions. Press Calculate 3D profile for the {o['fineness'].lower()} setting.", "muted"))
         unit = "dB" if r["sonar"] else "dBsm"
         lv = (lambda x: dbsm(np.asarray(x) / (4 * np.pi))) if r["sonar"] else (lambda x: dbsm(np.asarray(x)))
         what = "Target strength" if r["sonar"] else "RCS"
@@ -163,6 +187,13 @@ class Studies:
             P.add(label("• " + w, "muted"))
 
     # ------------------------------------------------------------ every direction
+    def export(self):
+        r, fresh = self.result("all")
+        if fresh:
+            self.win.export_echo(self.p, pattern.find(self.p, self.o["model"], *self.sensor()))
+        else:
+            self.win.message("Press Calculate 3D profile first: there is no pattern for these settings yet", "warn")
+
     def limit(self):
         v = self.o["limit_sonar" if self.sensor()[1] else "limit_radar"]
         return sphere.default_limit(self.sensor()[1])[0] if v is None else float(v)
@@ -178,7 +209,7 @@ class Studies:
         return float(max(min(top - 60, np.floor(self.limit() / 10) * 10 - 10), top - 110)), float(top)
 
     def show_all(self, P, r, unit):
-        o, m, lim = self.o, self.p.model(self.o["model"]), self.limit()
+        o, m, lim = self.o, self.p.flown(self.o["model"]), self.limit()
         bad = sphere.failures(r, lim)
         P.add(label(f"{100 * bad['share']:.3g}% of all directions are over {lim:g} {unit}." if bad["worst"] else f"No direction is over {lim:g} {unit}."))
         src = sphere.default_limit(r["sonar"])
@@ -237,14 +268,14 @@ class Studies:
 
     def surface(self, r):
         """Points of the echo surface around the model, in metres, and its level from 0 to 1."""
-        m = self.p.model(self.o["model"])
+        m = self.p.flown(self.o["model"])
         lo, top = self.scale_of(r)
         x = np.clip((sphere.level(r, r["sigma"]) - lo) / (top - lo), 0, 1)
         c, s = (m.V.min(0) + m.V.max(0)) / 2, m.size()
         return c + r["dirs"] * (s * (.6 + 1.1 * x))[:, None], x, c, s
 
     def paint_all(self, r, fresh):
-        t, v, m, lim = self.tab, self.tab.view, self.p.model(self.o["model"]), self.limit()
+        t, v, m, lim = self.tab, self.tab.view, self.p.flown(self.o["model"]), self.limit()
         P, x, c, s = self.surface(r)
         lo, top = self.scale_of(r)
         unit = "dB" if r["sonar"] else "dBsm"
@@ -267,8 +298,11 @@ class Studies:
                                                          (0 * ring, np.cos(ring), np.sin(ring)))])
         v.lines("p_shell", c + shell * k, [(i, i + 1) for i in range(3 * n - 1) if (i + 1) % n], "error", 1, .8)
         if self.o["pattern3d"]:
-            V, F, tip = sphere.spiky(r["dirs"], r["tris"], x, .6 * s, 1.1 * s)
-            v.mesh("p_echo", c + V, F, rgb=radar_colours(x)[tip], opacity=1 - self.o["see"] / 100)
+            if getattr(self, "_lobes", None) is None or self._lobes[0] is not r:
+                self._lobes = (r, *sphere.lobes(r["dirs"], x))
+            _, D, F, h, src = self._lobes
+            V = c + D * (s * (.6 + 1.1 * h))[:, None]
+            v.mesh("p_echo", V, F, rgb=radar_colours(h), opacity=1 - self.o["see"] / 100, smooth=True)
         self._cut = (P, x, c, r["dirs"])
         self.draw_cut()
         if not r["sonar"]:                             # the radar the study looks from, as a line out of the model
@@ -278,7 +312,8 @@ class Studies:
         for name, d in (("Nose", (1, 0, 0)), ("Left", (0, 1, 0)), ("Above", (0, 0, 1))):
             v.label("p_at" + name, c + np.array(d) * s * 1.85, name, "muted", 12)
         t.side_scale.set(RADAR, [f"{lo:.0f} {unit}", f"{(lo + top) / 2:.0f}", f"{top:.0f} {unit}"])
-        self._pick = (P, r["tris"], sphere.level(r, r["sigma"]), r["dirs"], unit)
+        lv = sphere.level(r, r["sigma"])
+        self._pick = (V, F, lv[src], r["dirs"][src], unit) if self.o["pattern3d"] else (P, r["tris"], lv, r["dirs"], unit)
 
     def draw_cut(self):
         """With the 3D pattern hidden, its cut in the plane across the line of sight, as a line round the model."""
@@ -305,7 +340,7 @@ class Studies:
         worked out away from the window; a newer view replaces a colouring still running."""
         from .widgets import Job
         from .. import rcs
-        m = self.p.model(self.o["model"])
+        m = self.p.flown(self.o["model"])
         if m is None:
             return
         f, sonar, pol = self.sensor()
@@ -318,7 +353,7 @@ class Studies:
             old.finished_ok.disconnect()
             self._retired = getattr(self, "_retired", set()) | {old}
             old.finished.connect(lambda x=old: self._retired.discard(x))
-        mm = q.model(m.id)
+        mm = q.flown(m.id)
         j = Job(lambda prog, stop: rcs.scatter(rcs.Body.of(mm), f, np.asarray(n, float)[None], pol=pol, stacks=mm.stacks,
                                                mats=q.mats(), edges=False, bounces=False, gpu=card).face_share)
 
@@ -371,7 +406,7 @@ class Studies:
         if self.tab.paint != "all":
             return None
         fs = getattr(self, "_face_share", None)
-        if not self.o["pattern3d"] and fs is not None and fs[0] is self.p.model(self.o["model"]) and len(fs[1]) == len(fs[0].F):
+        if not self.o["pattern3d"] and fs is not None and fs[0] is self.p.flown(self.o["model"]) and len(fs[1]) == len(fs[0].F):
             return self.point_face(at)
         if getattr(self, "_pick", None) is None:
             return None
@@ -382,9 +417,9 @@ class Studies:
             self.tab.view.corner_text("tl", "")
             return None
         i, xi, yi = got
-        w = np.array([1 - xi - yi, xi, yi])
-        az, el = sphere.angles((w @ d[T[i]])[None] / np.linalg.norm(w @ d[T[i]]))
-        out = float(az[0]), float(el[0]), float(w @ lv[T[i]])
+        n = T[i][np.argmax([1 - xi - yi, xi, yi])]      # the direction that makes the lobe there, with its own echo
+        az, el = sphere.angles(d[n])
+        out = float(az[0]), float(el[0]), float(lv[n])
         words = f"Azimuth {out[0]:.0f}°, elevation {out[1]:.0f}°: {out[2]:.1f} {unit}"
         if unit == "dBsm":
             m2 = 10 ** (out[2] / 10)
@@ -401,7 +436,7 @@ class Studies:
         """Draw the coloured model beside the report, if there is a result for it."""
         t, kind = self.tab, self.tab.paint
         r, fresh = self.result(kind) if kind else (None, False)
-        m = self.p.model(self.o["model"])
+        m = self.p.flown(self.o["model"])
         on = r is not None and m is not None
         big = on and kind == "all" and self.o["fill"] == "3d"
         if on and (t.side.isHidden() or big == t.panel.isVisible()):
@@ -546,7 +581,7 @@ class Studies:
                 raise ValueError("press Calculate at the top to compare it")
             lv = dbsm(r["sigma"] / (4 * np.pi) if r["sonar"] else r["sigma"])
             return r["az"], lv, "Azimuth, °", "Level, dB" if r["sonar"] else "RCS, dBsm", True
-        m = self.p.model(self.o["model"])
+        m = self.p.flown(self.o["model"])
         if d["reflection"]:
             i = min(int(self.o["meas_stack"]), len(m.stacks) - 1)
             P.add(row(label("Compared with the stack, hit straight on:", wrap=False), Choice([(s.name, j) for j, s in enumerate(m.stacks)], i, self.put("meas_stack")), stretch=True))

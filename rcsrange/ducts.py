@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from . import openings
+from .parts import left_out, without
 from .model import enclosed
 from .thrust import flow_per_area
 from .wind import GAMMA, R
@@ -100,8 +101,11 @@ def _body(m):
     from dataclasses import replace
     from .wind import geometry
     b = openings.body_of(m) if m.features else m
-    b = replace(b, opens=np.full(len(b.F), -1))
     cut, note = [], []
+    if (n := int(left_out(b, "wind").sum())):
+        b = without(b, "wind")
+        note.append(f"{n:,} faces are left out of the airflow, as marked in the Model tab")
+    b = replace(b, opens=np.full(len(b.F), -1))
     for i, f in enumerate(m.features):
         if f["kind"] == "Window":
             continue
@@ -126,7 +130,7 @@ def _body(m):
         if len(on):
             mouths.append(Mouth(g["name"] + (" (mirrored)" if k else ""), g["kind"] in OUT_KINDS, on, openings.open_area(g), float(a[on].sum()),
                                 np.average(c[on], axis=0, weights=a[on]), openings.axis(g), _unit((n[on] * a[on, None]).sum(0))))
-    free = b.tags[:, 1] < 0
+    free = openings.unmarked(b)
     rows = [(s.name, s.part == "Exhaust", (b.face_stack == i) & free)
             for i, s in enumerate(b.stacks) if s.part in ("Intake", "Exhaust")]
     rows += [(k["name"], False, b.tags[:, 1] == i) for i, k in enumerate(b.marks) if k["part"] == "Intake cover"]

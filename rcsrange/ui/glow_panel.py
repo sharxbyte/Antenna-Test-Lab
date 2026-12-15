@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 from PySide6.QtCore import QTimer
 
-from .. import glow
+from .. import glow, simulate
 from ..sphere import crossing
 from .plots import RADAR, Scale, radar_colours
 from .widgets import Choice, Number, button, check, label
@@ -16,6 +16,7 @@ class Glow:
     def __init__(self, tab):
         self.tab, self.win, self.o = tab, tab.win, dict(self.OPT)
         self.scale = None
+        self.never = None                              # key() of the settings for which no aircraft is ever detected
 
     @property
     def p(self):
@@ -74,6 +75,10 @@ class Glow:
         if moving:
             P.field("Moments", Number(o["count"], "along the path", 1, 1, 400, 0, fn=lambda v: self.put("count", True)(int(v))))
         P.add(button("Calculate heat map", self.run))
+        P.add(label("Worked out, and shown, only for the time an aircraft is detected.", "muted"))
+        if self.never == self.key():
+            P.add(label("No aircraft is ever detected in this run, so there is no heat map.", "warn"))
+            return
         r, fresh = self.result()
         if r is None:
             P.add(label("The signal that a receiver at each spot would get from the object's reflection.", "muted"))
@@ -92,16 +97,40 @@ class Glow:
     def run(self):
         q, o, key = self.p.snapshot(), dict(self.o), self.key()
         n = max(1, int(o["count"])) if any(i.moving() for i in q.items) else 1
-        t = np.linspace(0, q.sim["duration"], n) if n > 1 else [0.0]
+        have, stamp, sonar = self.tab.result(), q.fingerprint(), self.emitter() is not None and self.emitter().kind == "sonar"
+        if self.tab.stale() or (have and have.get("done", len(have["t"])) < len(have["t"])):
+            have = None
 
-        def done(r):
+        def work(prog, stop):
+            # first when an aircraft is detected, from the run itself; then the map at moments spread over that time only
+            run = have or simulate.run(q, lambda x: prog(.3 * x), stop)
+            rows = [np.asarray(x["state"]) == simulate.DETECTED for x in run["rows"] if x["sonar"] == sonar]
+            seen = np.any(rows, axis=0) if rows else np.zeros(len(run["t"]), bool)
+            at = np.flatnonzero(seen)
+            if not len(at):
+                return run, None
+            at = at[np.unique(np.linspace(0, len(at) - 1, min(n, len(at))).round().astype(int))]
+            r = glow.make(q, chosen, np.asarray(run["t"])[at], o["detail"], o["where"], o["depth"], lambda x: prog(.3 + .7 * x), stop)
+            return run, dict(r, when=np.asarray(run["t"]), seen=seen)
+
+        def done(got):
+            run, r = got
+            if have is None and self.tab.stepper is None and self.p.fingerprint() == stamp:
+                self.p.results["sim"] = dict(key=stamp, data=run)       # worked out on the way, so it is not run twice
+                self.tab.update_strips()
+            self.never = key if r is None else None
+            if r is None:
+                self.tab.build()
+                self.tab.draw()
+                self.win.message("No aircraft is detected during this run, so there is no heat map to calculate", "warn")
+                return
             self.p.results["glow"] = dict(key=key, data=r)
             self.win.dirty = True
             self.tab.build()
             self.tab.draw()
             self.win.message("Heat map finished")
         chosen = self.chosen()
-        self.win.start(lambda prog, stop: glow.make(q, chosen, t, o["detail"], o["where"], o["depth"], prog, stop), done, "Calculating the heat map")
+        self.win.start(work, done, "Calculating the heat map")
 
     def span(self, r):
         v = r["most"][np.isfinite(r["most"])]
@@ -109,13 +138,17 @@ class Glow:
         return min(top - 60, -10.0), top
 
     def moment(self, r):
-        """Index of the calculated moment nearest to the time shown, or None for the strongest level."""
-        return None if self.o["most"] and len(r["t"]) > 1 else int(np.argmin(np.abs(np.asarray(r["t"]) - self.tab.now())))
+        """Index of the calculated moment nearest to the time shown, None for the strongest level, or -1 while nothing is detected."""
+        if self.o["most"] and len(r["t"]) > 1:
+            return None
+        if "seen" in r and not r["seen"][int(np.argmin(np.abs(np.asarray(r["when"]) - self.tab.now())))]:
+            return -1
+        return int(np.argmin(np.abs(np.asarray(r["t"]) - self.tab.now())))
 
     def on_item(self, i):
         """Level that reaches another object, for its label, or None."""
         r, fresh = self.result()
-        if not (self.o["on"] and fresh and self.tab.tabs.index() == 2) or (k := self.moment(r)) is None:
+        if not (self.o["on"] and fresh and self.tab.tabs.index() == 2) or (k := self.moment(r)) is None or k < 0:
             return None
         return r["others"][k].get(str(i))
 
@@ -125,7 +158,9 @@ class Glow:
         r, fresh = self.result()
         if not (self.o["on"] and fresh and self.tab.tabs.index() == 2):
             return
-        k = self.moment(r)
+        k = self.shown = self.moment(r)
+        if k == -1:
+            return
         L = np.asarray(r["most"] if k is None else r["level"][k], float)
         lo, hi = self.span(r)
         n, m = L.shape
@@ -147,7 +182,6 @@ class Glow:
         self.place()
         if self.scale is not None:
             self.scale.set(RADAR, [f"{lo:.0f} dB", f"{(lo + hi) / 2:.0f}", f"{hi:.0f} dB"])
-        self.shown = k
 
     def place(self):
         """Keep the map clear of the ground, which is drawn more coarsely."""
@@ -158,5 +192,5 @@ class Glow:
     def follow(self):
         """The time has moved."""
         r, fresh = self.result()
-        if self.o["on"] and fresh and self.moment(r) != getattr(self, "shown", -1):
+        if self.o["on"] and fresh and self.moment(r) != getattr(self, "shown", -2):
             self.draw()

@@ -199,7 +199,42 @@ def sonar():
     return lathe([(0, -.12), (.22, -.06), (.36, .2), (.3, .42), (.04, .55), (.04, .9), (0, .9)], [0, 0, 0], [0, 0, 1], 16)
 
 
-SHAPES = dict(radar=radar, sam=sam, cannon=cannon, flak=flak, sonar=sonar, antenna=antenna, boat_radar=boat_radar, buoy=buoy)
+def plane(length=1.0):
+    """The small faceted aircraft of the example project, nose toward +x, its lowest point at z = 0."""
+    from ..model import make_shape
+    V, F = make_shape("Faceted aircraft", length=length)
+    V = np.asarray(V, float) - [0, 0, np.min(np.asarray(V)[:, 2])]
+    V[:, :2] -= (V[:, :2].min(0) + V[:, :2].max(0)) / 2
+    return V, np.asarray(F, int)
+
+
+def airstrip():
+    """A landing strip along x with its markings, a control tower and three parked planes."""
+    long, wide, top = 5.0, .5, .03
+    parts = [box([0, 0, top / 2], [long, wide, top]), box([0, 1.0, top / 2], [2.6, .9, top]),                  # strip and apron
+             *(box([x, .4, top / 2], [.25, .4, top]) for x in (-1.1, 1.1))]                                     # taxiways
+    parts += [box([x, 0, top + .004], [.22, .03, .008]) for x in np.arange(-1.9, 2.0, .38)]                    # centre line
+    parts += [box([s * 2.3, y, top + .004], [.24, .03, .008]) for s in (-1, 1) for y in np.linspace(-.18, .18, 5)]     # thresholds
+    at = np.array([-1.0, 1.25, top])
+    parts += [box(at + [.28, 0, .09], [.4, .3, .18]), lathe([(0, 0), (.09, 0), (.07, .62), (0, .62)], at, [0, 0, 1], 8),      # tower
+              lathe([(0, .6), (.1, .6), (.17, .7), (.19, .86), (0, .86)], at, [0, 0, 1], 8), lathe([(0, .86), (.21, .86), (.12, .93), (0, .93)], at, [0, 0, 1], 8),
+              tube(at + [0, 0, .92], at + [0, 0, 1.15], .01, 4)]
+    V, F = plane(.46)
+    a = np.radians(-90)                                                                                        # parked nose to the strip
+    R = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
+    parts += [(V @ R.T + [x, 1.05, top + .03], F) for x in (-.15, .45, 1.05)]
+    return join(*parts)
+
+
+def airstrip_rgb(c):
+    """A colour per face of the air strip: grey paving with white paint on it, and the tower and planes in the marker's colour c (0 to 1)."""
+    V, F = mesh("airstrip")
+    high, y = V[F][..., 2].max(1), np.abs(V[F][..., 1]).max(1)
+    paved, paint = high < .0301, (high < .039) & (y < .3)
+    return np.where(paved[:, None], (84, 90, 98), np.where(paint[:, None], (235, 235, 235), 255 * np.asarray(c))).astype(np.uint8)
+
+
+SHAPES = dict(airstrip=airstrip, plane=plane, radar=radar, sam=sam, cannon=cannon, flak=flak, sonar=sonar, antenna=antenna, boat_radar=boat_radar, buoy=buoy)
 
 
 def shape_for(kind, system=None, water=False):
@@ -213,6 +248,8 @@ def shape_for(kind, system=None, water=False):
         return kind if kind in SHAPES else "antenna"
     if system is None:
         return "sam"
+    if system.jet:
+        return "airstrip"
     name = system.name.lower()
     if system.kind == "flak" or "flak" in name:
         return "flak"

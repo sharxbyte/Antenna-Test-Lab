@@ -117,7 +117,7 @@ def infrared(p, model_id, f, tx, density=1.0, band=(8.0, 14.0), air=293.15):
     """Warming and extra infrared of every face, for a radar that has lit the model long enough to settle."""
     from .heat import faces
     from .report import surface_emissivity
-    m = p.model(model_id)
+    m = p.flown(model_id)
     rise = faces(Body.of(m), m.stacks, f, direction(*tx), density, p.mats())
     out, lack = np.full(len(rise), np.nan), set()
     for i in np.unique(m.face_stack):

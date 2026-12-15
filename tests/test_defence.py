@@ -87,6 +87,10 @@ def test_states():
 
 def test_every_speed_and_reaction_time_has_a_location():
     for s in defence.systems().values():
+        if s.jet:
+            r = next(r for r in defence._rows("defence/interceptors.csv") if r["plane"] == s.name)
+            assert all(r[k + "_location"] for k in ("radius", "dash", "cruise", "missile", "missiles", "scramble")), s.name
+            continue
         r = next(r for r in defence._rows("defence/systems.csv") if r["system"] == s.name)
         assert s.flies is None or r["speed_location"], s.name
         assert s.reaction is None or r["reaction_location"], s.name
@@ -243,3 +247,39 @@ def test_every_system_has_a_speed_and_reaction_time_now():
         assert s.flies and s.reaction is not None, s.name
         if s.manual:
             assert s.reaction >= 10 and "reaction" in s.estimated or s.name == "Mistral 3", s.name
+
+
+def test_an_air_strip_scrambles_its_jets():
+    """A jet takes off five minutes after the detection, takes the published time over the distance, and destroys what it meets."""
+    from rcsrange.project import demo
+    from rcsrange.simulate import run
+    p = demo()
+    o = next(i for i in p.items if i.kind == "object")
+    size = p.extent()
+    next(i for i in p.items if i.kind == "radar").system = None                             # no missiles behind the radar
+    a = p.add_item("airstrip", 5_000.0, 0.0)
+    assert a.kind == "defence" and a.name == "Air strip 1" and p.extent() == size          # its reach does not stretch the grid
+    j = defence.systems()[a.system].jet
+    assert a.system.startswith("F-35A") and j.dash == 1.6 and j.cruise == .9
+    assert j.time(j.missile_range + defence.DASH + 1e5) == pytest.approx((defence.DASH / 1.6 + 1e5 / .9 + j.missile_range / 4) / defence.SOUND)
+    r = run(p)["answers"]
+    x = next(x for x in r if x["item"] == a.id)
+    assert x["hit"] is None and "run ended" in x["why"]                                     # 120 s is too short to scramble
+    o.path.update(speed=20.0)
+    p.sim.update(duration=900.0, samples=91)
+    x = next(x for x in run(p)["answers"] if x["item"] == a.id)
+    assert x["launch"] == pytest.approx(x["reached"] + 300, abs=1) and x["chance"] == 1 and x["plane"] == a.system and len(x["shots"]) == 1
+    d = np.linalg.norm(np.array(x["at"]) - a.pos)
+    assert x["hit"] - x["launch"] == pytest.approx(float(j.time(d)), rel=.02)
+    a.planes = {"J-20": 0}
+    assert defence.reach_of(a)[0] == 0 and next(x for x in run(p)["answers"] if x["item"] == a.id)["hit"] is None
+    a.planes = {"Su-35S": 1, "J-20": 1}
+    assert defence.reach_of(a)[0] == pytest.approx(2.2e6)
+    q = p.add_item("object", 2_000, 6_500, model=o.model)
+    q.pos[2] = 800.0
+    third = p.add_item("object", 2_000, 7_000, model=o.model)
+    third.pos[2] = 900.0
+    q.path = third.path = dict(o.path)
+    got = [x for x in run(p)["answers"] if x["item"] == a.id]
+    assert sorted(x["plane"] or "" for x in got) == ["", "J-20", "Su-35S"]                  # one jet for each aircraft
+    assert next(x for x in got if x["plane"] is None)["why"] == "every jet was already sent"

@@ -18,6 +18,14 @@ L, R, M = Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton, Qt.MouseButton.
 CTRL, SHIFT = Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.ShiftModifier
 
 
+@pytest.fixture(autouse=True)
+def plain_sketch(monkeypatch):
+    """A sketch button first asks what is being sketched: answer with the plain patch."""
+    from rcsrange.ui.openings_panel import Openings
+    plain = next(k for k, v in Openings.WHAT.items() if v == Openings.PATCH)
+    monkeypatch.setattr(QInputDialog, "getItem", lambda *a, **k: (plain, True))
+
+
 def open_model(win, m):                                                    # noqa: F811
     p = Project()
     m.id = p.new_id()

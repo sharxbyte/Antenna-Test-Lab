@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import numpy as np
 from PySide6.QtCore import QPointF, Qt, QTimer
-from PySide6.QtWidgets import QLineEdit
+from PySide6.QtWidgets import QInputDialog, QLineEdit
 
-from .. import openings as O
+from .. import openings as O, parts as G
 from ..grid import F117, Grid, response
 from ..model import face_geometry
 from .widgets import Choice, Number, button, check, label, row
@@ -19,10 +19,12 @@ class Openings:
     done: sketches already cut into a surface, so that undoing the cut opens them again.
     """
     CUT = "Sketch on the surface"
+    PATCH = "Plain patch"
+    WHAT = {"Plain patch, to extrude or give its own layers": PATCH, "Window": "Window", "Intake": "Intake", "Exhaust": "Exhaust", "Intake cover": "Intake cover"}
 
     def __init__(self, tab):
         self.tab, self.sel, self.sketch, self.at = tab, None, None, None
-        self.kind, self.free, self.normals = O.KINDS[0], None, []
+        self.kind, self.free, self.normals, self.what = O.KINDS[0], None, [], self.PATCH
         self.past, self.future, self.done, self.reopened, self.drag = [], [], [], False, None
 
     # ------------------------------------------------------------ changes
@@ -134,7 +136,7 @@ class Openings:
         e = next((e for e in reversed(self.done) if m is not None and e["V"] is m.V), None)
         if e is not None:
             self.sketch, self.normals, self.free, self.past = list(e["sketch"]), list(e["normals"]), e["free"], list(e["past"])
-            self.future, self.reopened = [], True
+            self.future, self.reopened, self.what = [], True, e["what"]
             self.tab.win.message("The sketch is open again. Undo takes back its last point, and points can be dragged")
             self.tab.refresh()
 
@@ -204,8 +206,15 @@ class Openings:
             self.normals += [n for _, n in got]
         self.tab.later()
 
-    def start(self, free=None):
-        self.sketch, self.normals, self.free = [], [], free
+    def ask(self, free):
+        """Ask what is being sketched, then begin."""
+        text, ok = QInputDialog.getItem(self.tab, "Sketch on the surface", "What are you sketching?", list(self.WHAT), 0, False)
+        if ok:
+            self.start(free, self.WHAT[text])
+
+    def start(self, free=None, what=PATCH):
+        """free: the kind of outline, or None to draw the outline of the chosen opening. what: what its faces will be."""
+        self.sketch, self.normals, self.free, self.what = [], [], free, what
         self.past, self.future, self.reopened, self.drag = [], [], False, None
         self.tab.win.message({"Circle": "Click the middle of the circle, then a point on its rim. Then press Finish", "Rectangle": "Click two opposite corners. Then press Finish"}.get(
             free, "Click the corners of the outline on the model, in order, or draw it with the left button held down. Then press Finish"))
@@ -233,7 +242,10 @@ class Openings:
 
                 def cut(x):
                     new, on = O.imprint(x, self.outline(pts))
-                    got.append(on)
+                    if self.what != self.PATCH:
+                        new = G.mark(new, on, self.what)
+                    new = G.group(new, on, G.named("Sketch" if self.what == self.PATCH else self.what, (g["name"] for g in new.groups)))
+                    got.append(G.both_faces(new, on))  # the other side of a symmetrical craft too
                     return new
                 before = self.tab.m
                 self.tab.do(self.CUT, cut)
@@ -243,10 +255,10 @@ class Openings:
                     return
                 else:
                     self.done = [e for e in self.done if e["V"] is not before.V][-30:] + [
-                        dict(V=before.V, sketch=pts, normals=self.normals, free=self.free, past=self.past)]
+                        dict(V=before.V, sketch=pts, normals=self.normals, free=self.free, past=self.past, what=self.what)]
                     self.tab.mode, self.sel = "Face", None
                     self.tab.faces = set(map(int, got[0]))
-                    self.tab.win.message("The sketch is chosen. Say what these faces are, extrude them, or give them layers")
+                    self.tab.win.message(f"The sketch is chosen, and is the group “{self.tab.m.groups[-1]['name']}”. Extrude it, or give it layers")
             self.free = None
             self.tab.later()
             return
@@ -297,14 +309,15 @@ class Openings:
         m = self.tab.m
         if self.sel is not None and self.sel >= len(m.features):
             self.sel = None
-        P.head("Sketch on the surface")
+        P.head("Sketch on the surface" + (f": {self.what.lower()}" if self.sketch is not None and self.free is not None else ""))
         if self.sketch is not None and self.free is not None:
             P.add(label(("Click the middle, then a point on the rim." if self.free == "Circle" else "Click two opposite corners." if self.free == "Rectangle" else
                          "Click the corners in order, or draw the outline with the left button held down.") +
                         " Drag a point to move it. Ctrl+Z takes back the last change.", "muted"))
             P.add(row(button("Finish", self.finish, primary=True), button("Cancel", lambda: self.finish(False))))
             return
-        P.add(row(*(button(k, lambda k=k: self.start(k), "Draw this outline on the model. The faces inside it become a patch of their own, which is then chosen") for k in O.OUTLINES[::-1])))
+        P.add(row(*(button(k, lambda k=k: self.ask(k), "Asks what you are sketching, then you draw this outline on the model. The faces inside it become a group of their own") for k in O.OUTLINES[::-1])))
+        self.leaving(P)
         P.head("Windows, ports and intakes")
         if m.features:
             def pick(i):
@@ -318,6 +331,23 @@ class Openings:
             P.add(row(kind, shape, button("Add", lambda: self.add(kind.value(), shape.value()), "Placed where you clicked. Its size and shape can be changed afterwards")))
         else:
             P.add(label("If the model already has them, choose their faces and say what they are. To cut a new one, choose Face and click where it should go.", "muted"))
+
+    def leaving(self, P):
+        """Leaving chosen faces out of the wind or the radar, such as a propeller, or landing gear that would be stowed."""
+        m, f, sel = self.tab.m, sorted(self.tab.faces), self.tab.sel
+        P.head("Leave out of the wind or the radar")
+        self.leave = [button(text, lambda what=what: QTimer.singleShot(0, lambda: sel.leave_out(what)), tip) for text, what, tip in (
+            ("Wind", "wind", "The airflow passes as if the chosen faces were not there"),
+            ("Radar", "radar", "The radar and the sonar do not see the chosen faces"),
+            ("Both", "both", "Neither the airflow nor the radar meets the chosen faces"),
+            ("Put back", None, "The chosen faces count again everywhere"))]
+        for b in self.leave:
+            b.setEnabled(bool(f))
+        self.leave[3].setEnabled(bool(f) and bool((G.left_out(m, "wind") | G.left_out(m, "radar"))[f].any()))
+        P.add(row(*self.leave))
+        if not f:
+            P.add(label("Choose faces or a group first, such as a propeller or landing gear that would be stowed. They stay in the model, drawn faintly, "
+                        "and keep their weight. The hole they leave is closed for the calculation.", "muted"))
 
     def settings(self, P, f):
         mm = lambda k, lo=0.0, **q: Number(f[k], "mm", 1000, lo, 1e6, 3, fn=lambda v: self.change(**{k: v}), **q)

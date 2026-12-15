@@ -4,14 +4,14 @@ from __future__ import annotations
 import numpy as np
 
 from . import limits
-from . import air, defence, flight, hot, ocean
+from . import air, defence, flight, hot, ocean, pattern
 from .const import C0, Cancelled
 from .physics import SEAWATER_DENSITY, beam_loss, detection_chance, radar_snr, ridge_loss, snr_needed
 from .project import Project, need_waterproof
 from .rcs import Body, scatter, unit
 
-DETECTED, WEAK, HIDDEN, OUTSIDE, NO_PATH = range(5)
-STATES = ["Detected", "Too weak", "Hidden", "Outside beam", "No path"]
+DETECTED, WEAK, HIDDEN, OUTSIDE, NO_PATH, FAR = range(6)
+STATES = ["Detected", "Too weak", "Hidden", "Outside beam", "No path", "Out of range"]
 SIM_RAYS = 20_000
 BENT = 41                        # points kept of each bent sound path
 SPIKE_WINDOW = 5.0               # degrees of aspect angle over which the median signal is taken (timeline spikes)
@@ -108,6 +108,10 @@ def run(p: Project, progress=None, stop=None):
         warn.append("There is no object on the range to look at")
     if not prs:
         warn.append("There is no radar or sonar on the range")
+    for o in objs:
+        mine = [r["state"] for r in rows if r["object"] == o.id]
+        if mine and all(np.isin(s, (FAR, NO_PATH)).all() for s in mine) and any((s == FAR).any() for s in mine):
+            warn.append(f"{o.name} never comes within range of a radar or sonar, so its echo was not calculated")
     answers = _answers(p, t, objs, rows, warn) if objs else []
     return dict(t=t, rows=rows, warnings=sorted(set(warn)), heat=heat, answers=answers)
 
@@ -120,6 +124,7 @@ def _answers(p, t, objs, rows, warn):
     """
     radars = [e for e in p.emitters() if e.kind == "radar"]
     items = [a for a in p.items if a.kind in ("radar", "receiver", "defence") and defence.reach_of(a)[0] is not None]
+    weapons = {a.id: defence.weapons(a) for a in items}
     found, tracks = [], []
     for o in objs:
         X = o.position(t)
@@ -127,12 +132,16 @@ def _answers(p, t, objs, rows, warn):
         near = {e.id: np.linalg.norm(X - e.position(t), axis=1) <= e.limit for e in radars}
         for a in items:
             s = defence.reach_of(a)[1]
-            calls = [a] if a.kind == "radar" else [e for e in radars if a.kind == "defence" or not a.listens or e.id in a.listens]
-            use = [r for r in mine if a.kind == "defence" or r["receiver"] == a.id]
-            close = np.any([near[e.id] for e in calls], axis=0) if calls else np.zeros(len(t), bool)
-            seen = np.any([r["state"] == DETECTED for r in use], axis=0) if use else np.zeros(len(t), bool)
+            if a.kind == "defence":                            # alerted by its closest radar only, and only inside that radar's range
+                on = defence.alerted_by(a, radars, t)
+                close = np.any([near[i] & k for i, k in on.items()], axis=0) if on else np.zeros(len(t), bool)
+                use = [(r["state"] == DETECTED) & on[r["emitter"]] for r in mine if r["emitter"] in on]
+            else:
+                calls = [a] if a.kind == "radar" else [e for e in radars if not a.listens or e.id in a.listens]
+                close = np.any([near[e.id] for e in calls], axis=0) if calls else np.zeros(len(t), bool)
+                use = [r["state"] == DETECTED for r in mine if r["receiver"] == a.id]
+            seen = np.any(use, axis=0) if use else np.zeros(len(t), bool)
             P = a.position(t)
-            reach = defence.in_reach(a, X, P, p.site.weather)
             sight = a.kind == "defence" and (s is None or s.guidance != "active radar")     # it needs a clear line to the aircraft itself
             memo = {}
 
@@ -143,34 +152,49 @@ def _answers(p, t, objs, rows, warn):
                     d, g = p.site.profile(P[i], X[i], radar=True)
                     memo[i] = bool(d[-1] < 1 or not ridge_loss(d, g, P[i, 2], X[i, 2], 1e-6, curved=True)[1])
                 return memo[i]
-            first = next((i for i in np.flatnonzero(seen & reach) if clear(i)), None)
-            found.append((o, a, s, close, seen, first))
-            if first is not None:
-                tracks.append(defence.Track(a.id, o.id, t, X, P, reach, float(t[first]), s, clear))
-    shots, left = defence.engage(tracks, {a.id: a.rounds for a in items if a.rounds is not None})
+            firsts, late = [], False
+            for w, one in weapons[a.id]:
+                reach = defence.in_reach(one, X, P, p.site.weather)
+                k = next((i for i in np.flatnonzero(seen & reach) if clear(i)), None)
+                if k is not None:
+                    firsts.append(k)
+                    tracks.append(defence.Track(w, o.id, t, X, P, reach, float(t[k]), defence.reach_of(one)[1], clear))
+                    late |= bool(reach[-1])
+            found.append((o, a, s, close, seen, min(firsts, default=None), late))
+    shots, left = defence.engage(tracks, {w: one.rounds for ws in weapons.values() for w, one in ws if one.rounds is not None})
     out = []
-    for o, a, s, close, seen, first in found:
-        mine = shots.get((a.id, o.id), [])
+    for o, a, s, close, seen, first, late in found:
+        mine = sorted((x for w, _ in weapons[a.id] for x in shots.get((w, o.id), [])), key=lambda x: x[1])
+        plane = next((one.system for w, one in weapons[a.id] if s and s.jet and shots.get((w, o.id))), None)
         hit = np.zeros(len(t), bool)
         if first is not None:
             hit[first] = True
         chance = 1 - float(np.prod([1 - x[3] for x in mine])) if mine else 0.0
         why = None
         if first is not None and not mine:
-            why = "it had no shots left" if left.get(a.id) == 0 else "it was already destroyed" if any(
-                k[1] == o.id and v for k, v in shots.items()) else "it left before any shot could meet it"
-        st = defence.states(close, seen, hit, (mine[0][1] if mine else None if why == "it was already destroyed" else False) if first is not None else None, t)
+            why = ("every jet was already sent" if s and s.jet else "it had no shots left") if all(left.get(w) == 0 for w, _ in weapons[a.id]) else "it was already destroyed" if any(
+                k[1] == o.id and v for k, v in shots.items()) else "the run ended before a jet could get there" if s and s.jet and late else "it left before any shot could meet it"
+        st = defence.states(close, seen, hit, (mine[0][1] if mine else None if why.startswith(("it was already", "the run ended")) else False) if first is not None else None, t)
         when = lambda k: float(t[np.argmax(k)]) if k.any() else None
         out.append(dict(object=o.id, item=a.id, state=st, alert=when(seen), reached=when(hit),
                         launch=mine[0][0] if mine else None, hit=mine[0][1] if mine else None, at=mine[0][2].tolist() if mine else None,
-                        shots=[dict(launch=x[0], hit=x[1], at=x[2].tolist(), kill=x[3]) for x in mine], chance=chance, why=why))
+                        shots=[dict(launch=x[0], hit=x[1], at=x[2].tolist(), kill=x[3]) for x in mine], chance=chance, why=why, plane=plane))
     for a in items:
         s = defence.reach_of(a)[1]
         if s and s.guess and a.reach is None:
             warn.append(f"{a.name}: the range of {s.name} is not published. {s.reach / 1000:g} km is a guess with 150% added")
         if a.kind == "defence" and not radars:
             warn.append(f"{a.name}: there is no radar on the range to alert it")
-        if not any(k[0] == a.id for k in shots):
+        elif a.kind == "defence" and not any(k.any() for k in defence.alerted_by(a, radars, t).values()):
+            warn.append(f"{a.name}: it is never within range of its closest radar, so nothing alerts it. Place it nearer to a radar")
+        if not any(k[0] in {w for w, _ in weapons[a.id]} for k in shots):
+            continue
+        if s and s.jet:
+            for _, one in weapons[a.id]:
+                x = defence.systems()[one.system]
+                if x.estimated:
+                    warn.append(f"{a.name}: the {', '.join(x.estimated)} of the {x.name} " + ("is an educated guess" if len(x.estimated) == 1 else "are educated guesses"))
+            warn.append(f"{a.name}: an aircraft that a jet meets counts as destroyed. Jets dash the first {defence.DASH / 1000:g} km at top speed, then cruise")
             continue
         if s is None:
             warn.append(f"{a.name}: a typed range has no speed or reaction time, so its shots are taken as instant and sure")
@@ -378,7 +402,7 @@ def scene(p: Project):
         if it.kind == "object":
             it.pos, it.path = [0.0, 0.0, 0.0], dict(kind="still", speed=0.0, course=0.0, climb=0.0, points=[])
             it.heading = it.pitch = it.roll = 0.0
-    q.sim = {k: v for k, v in q.sim.items() if k not in ("duration", "samples")}
+    q.sim = {k: v for k, v in q.sim.items() if k not in ("duration", "samples", "auto")}
     return q.fingerprint()
 
 
@@ -406,6 +430,8 @@ def _pair(p, t, o, X, R, under, e, r, body, tick, warn, warm=None, only=None):
     ok = (wet(X) & wet(Te) & wet(Tr)) if sonar else (dry(X) & dry(Te) & dry(Tr)) & ~under
     if only is not None:
         ok = ok & only
+    path, in_range = ok, np.maximum(rt, rr) <= e.limit
+    ok = path & in_range                                       # nothing is worked out beyond the emitter's range (user, 2026-12-15)
     placed = e.path["kind"] == r.path["kind"] == o.path["kind"] == "still"
     still = placed and not o.spinning()
     bent = sonar and site.rays
@@ -463,8 +489,18 @@ def _pair(p, t, o, X, R, under, e, r, body, tick, warn, warm=None, only=None):
         parts = hot.groups(warm[0], warm[1], lam) if warm and not sonar else None
         group, mid = parts or (np.zeros(n, int), [None])
         used = [g for g in range(len(mid)) if (group[k] == g).any()]
+        kept = pattern.find(p, o.model, e.freq, sonar, e.pol) if mono else None        # worked out already in another tab, or imported
         for j, g in enumerate(used):                           # an aircraft that warms is looked at once for each of a few temperatures
             on = slice(None) if len(used) == 1 else group[k] == g
+            if mid[g] is None and kept is not None:
+                sigma[k[on]] = pattern.toward(kept["data"], unit(db[on]))
+                r_ = kept["data"]
+                warn.append(f"{e.name}: the echo of {o.name} is read from its 3D RCS pattern, {len(r_['dirs']):,} directions about {r_['spacing']:.2g}° apart near "
+                            "strong echoes. Between them it is blended, so a narrower spike can be missed")
+                if rt[k][on].min() < 2 * body.size ** 2 / lam:
+                    warn.append(f"{e.name}: {o.name} comes closer than {2 * body.size ** 2 / lam / 1000:.3g} km, where the pattern, made for a distant radar, reads too strong "
+                                "square to large flat areas, by 10 dB or more close in")
+                continue
             if mid[g] is None:
                 b, mats = body, p.mats()
             else:
@@ -481,8 +517,6 @@ def _pair(p, t, o, X, R, under, e, r, body, tick, warn, warm=None, only=None):
     s10 = 10 * np.log10(np.maximum(np.where(np.isfinite(sigma), sigma, 1e-12), 1e-12))
     margin = strength(p, e, rt, rr, Te[:, 2], X[:, 2], Tr[:, 2], s10, tl.sum(0) if bent else None, r, warn)
     margin = margin - loss - beam - (0 if mono else r.noise)
-    in_range = np.maximum(rt, rr) <= e.limit
-    margin = np.where(in_range, margin, np.minimum(margin, -1.0))
     if bent:
         margin = np.where(blocked, np.minimum(margin, -1.0), margin)
         warn.append(f"{e.name}: {site.bed_loss:g} dB is assumed lost at each seabed reflection")
@@ -492,6 +526,7 @@ def _pair(p, t, o, X, R, under, e, r, body, tick, warn, warm=None, only=None):
         warn.append("Ground reflection: every slope between the two ends that mirrors one toward the other, each with its own "
                     "ground type; the ground across the path is taken as level")
     hit = ok & (margin >= 0)
+    state[path] = FAR
     state[ok] = WEAK
     state[ok & outside] = OUTSIDE
     state[ok & blocked] = HIDDEN

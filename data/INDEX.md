@@ -26,6 +26,7 @@ An empty cell means unknown, never zero. Known problems are in [DATA_NOTES.md](.
 | Table | What it holds | Rows | Main columns |
 |---|---|---|---|
 | [systems.csv](defence/systems.csv) | Missiles, turrets, flak guns and lasers, most advanced of each class first | 35 | system, country, class, range_m, ceiling_m, guidance, status, source_url |
+| [interceptors.csv](defence/interceptors.csv) | Jets of the air strip with their missiles and scramble times | 7 | plane, radius_m, dash_mach, cruise_mach, missile, missile_range_m, missiles, scramble_s, source_url |
 
 ## Sensors, water and terrain
 

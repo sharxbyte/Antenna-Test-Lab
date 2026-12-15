@@ -373,37 +373,38 @@ def wing_front(V, F, along, side):
     the half span) that are thin enough to be wings vote; the answer stands when three in four agree. The Cessna 172's
     pointed tail cone made the pointed-end rule turn it backwards (2026-12-14). Where the thickest point lies did not help
     there: that print model's wing is thickest near its flaps."""
-    from .wind import _heights, _slice
+    from .wind import _cutter, _heights
     V, F = np.asarray(V, float), np.asarray(F, np.int64)
     k = [along, side, 3 - along - side]                          # along, across, up
     W = V[:, k]
     T = W[F]
     lo, hi = W.min(0), W.max(0)
     c, half = (lo[1] + hi[1]) / 2, (hi[1] - lo[1]) / 2
-    votes = []
-    for f in np.linspace(.5, .85, 8):
-        for y in (c - f * half, c + f * half):
-            seg = _slice(T, y)
-            if not len(seg):
-                continue
-            x = np.linspace(seg[..., 0].min(), seg[..., 0].max(), 241)
-            top, low = _heights(seg, x)
-            have = np.isfinite(top)
-            if not have.any():
-                continue
-            runs = np.split(np.arange(len(x)), np.flatnonzero(np.diff(have.astype(int))) + 1)
-            run = max((r for r in runs if have[r[0]]), key=len)    # the longest piece: the wing, not a store or tailplane
-            if len(run) < 20:
-                continue
-            xs, t = x[run], (top - low)[run]
-            chord = xs[-1] - xs[0]
-            if chord <= 0 or t.max() > WING_THIN * chord:
-                continue
-            near = max(1, int(round(WING_END * (len(run) - 1))))
-            minus, plus = t[near], t[-1 - near]                     # thickness a little way in from each end
-            blunt, sharp = max(minus, plus) / t.max(), min(minus, plus) / t.max()
-            if blunt >= WING_NOSE and sharp <= WING_TAIL and blunt > WING_BLUNTER * sharp:
-                votes.append(1 if plus > minus else -1)             # the round nose leads
+    votes, f = [], np.linspace(.5, .85, 8)
+    at = np.sort(np.r_[c - f * half, c + f * half])
+    cut = _cutter(T, at)
+    for i in range(len(at)):
+        seg = cut(i)
+        if not len(seg):
+            continue
+        x = np.linspace(seg[..., 0].min(), seg[..., 0].max(), 241)
+        top, low = _heights(seg, x)
+        have = np.isfinite(top)
+        if not have.any():
+            continue
+        runs = np.split(np.arange(len(x)), np.flatnonzero(np.diff(have.astype(int))) + 1)
+        run = max((r for r in runs if have[r[0]]), key=len)    # the longest piece: the wing, not a store or tailplane
+        if len(run) < 20:
+            continue
+        xs, t = x[run], (top - low)[run]
+        chord = xs[-1] - xs[0]
+        if chord <= 0 or t.max() > WING_THIN * chord:
+            continue
+        near = max(1, int(round(WING_END * (len(run) - 1))))
+        minus, plus = t[near], t[-1 - near]                     # thickness a little way in from each end
+        blunt, sharp = max(minus, plus) / t.max(), min(minus, plus) / t.max()
+        if blunt >= WING_NOSE and sharp <= WING_TAIL and blunt > WING_BLUNTER * sharp:
+            votes.append(1 if plus > minus else -1)             # the round nose leads
     if len(votes) < 4:
         return None
     up = sum(v > 0 for v in votes) / len(votes)
@@ -1712,12 +1713,16 @@ def enclosed(m: Model):
     ids = np.unique(lab)
     if len(ids) > 200:                                 # loose triangles, not parts
         return out
-    P = {i: m.V[np.unique(m.F[lab == i])] for i in ids}
+    order = np.argsort(lab, kind="stable")             # each part's faces in one pass, not one pass per part
+    P = {i: m.V[np.unique(m.F[f])] for i, f in zip(ids, np.split(order, np.flatnonzero(np.diff(lab[order])) + 1))}
+    box, shells = {i: (P[i].min(0), P[i].max(0)) for i in ids}, {}
     for i in ids:
         for j in ids:
-            if i == j or (P[i].min(0) < P[j].min(0)).any() or (P[i].max(0) > P[j].max(0)).any():
+            if i == j or (box[i][0] < box[j][0]).any() or (box[i][1] > box[j][1]).any():
                 continue
-            shell = trimesh.Trimesh(m.V, m.F[lab == j], process=False)
+            if j not in shells:
+                shells[j] = trimesh.Trimesh(m.V, m.F[lab == j], process=False)
+            shell = shells[j]
             if shell.is_watertight and shell.contains(P[i][:: max(1, len(P[i]) // 200)]).all():
                 out |= lab == i
                 break

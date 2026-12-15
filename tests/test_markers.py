@@ -10,6 +10,9 @@ def test_markers_are_small_and_stand_on_the_ground(shape):
     V, F = markers.mesh(shape)
     assert len(F) < 800 and F.min() >= 0 and F.max() < len(V) and np.isfinite(V).all()
     lo, hi = V.min(0), V.max(0)
+    if shape in ("airstrip", "plane"):                          # a strip lies flat, and a plane is drawn one unit long
+        assert lo[2] >= 0 and np.abs(V[:, :2]).max() < 2.6
+        return
     assert .5 < hi[2] - min(lo[2], 0) < 1.3 and np.abs(V[:, :2]).max() < .7
     assert volume(V, F) > 0                              # faces wound outward, so the shading is right
 

@@ -18,7 +18,7 @@ from .grid import Grid
 from .materials import AIR, PEC
 from .model import Model, Surface, _parent_faces, _pieces, both_faces, enclosed, face_geometry, pieces, refine, reflect, solid_of, whole_parts
 from .model import scaled as scaled_body, turned as turned_body
-from .stack import Layer, Stack
+from .stack import LEFT_OUT, Layer, Stack
 
 ROLES = ("window", "rim", "walls", "back", "grid")
 WINDOW, RIM, WALL, BACK, GRID = range(5)
@@ -590,11 +590,16 @@ def turned(m: Model, R):
 
 # ---------------------------------------------------------------- faces that were said to be something, see parts.py
 
+def unmarked(m: Model):
+    """Faces that are what their stack says. Being left out of the wind or the radar does not change what a face is."""
+    return np.array([k["part"] in LEFT_OUT.values() for k in m.marks] + [True])[m.tags[:, 1]]
+
+
 def marked(m: Model):
     """The marked intakes and exhausts as openings: one for every patch of faces that hang together.
 
     Intake covers count as intakes alongside any other intake."""
-    out, free = [], m.tags[:, 1] < 0
+    out, free = [], unmarked(m)
     rows = [(s.part, s.name, (m.face_stack == i) & free, ("stack", i), s) for i, s in enumerate(m.stacks) if s.part in ("Intake", "Exhaust")]
     rows += [("Intake", k["name"], m.tags[:, 1] == i, ("mark", i), k) for i, k in enumerate(m.marks) if k["part"] == "Intake cover"]
     for part, name, on, at, s in rows:
@@ -683,7 +688,7 @@ def behind(m: Model):
 def notes(m: Model):
     """Assumptions the openings add to a result."""
     out = [f"{s.name}: faces marked as an intake echo {-s.fixed_db:g} dB less than flat metal, as an engine face does" for i, s in enumerate(m.stacks)
-           if s.part == "Intake" and s.fixed_db is not None and ((m.face_stack == i) & (m.tags[:, 1] < 0)).any()]
+           if s.part == "Intake" and s.fixed_db is not None and ((m.face_stack == i) & unmarked(m)).any()]
     for f in m.features:
         n = f["name"]
         if f["kind"] == "Window" and f["behind"] == "Open":

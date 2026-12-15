@@ -13,8 +13,9 @@ from PySide6.QtWidgets import QFileDialog, QHeaderView, QLineEdit, QSplitter, QV
 
 from .. import airview, ducts, flight, flow, gpu, hot, native, openings, section, surfaces, thrust, tunnel
 from .. import wind as W
+from ..parts import left_note
 from ..rcs import dbsm
-from . import theme
+from . import keys, theme
 from .plots import POLES, Scale, XYPlot, two_sided
 from .report_tab import Table
 from .view3d import View3D
@@ -58,6 +59,7 @@ class WindTab(QWidget):
         sv = QVBoxLayout(self.side)
         sv.setContentsMargins(8, 6, 8, 6)
         sv.addWidget(self.view, 1)
+        sv.addWidget(keys.Hints(keys.hint))
         sv.addWidget(self.scale)
         sv.addWidget(self.key_text)
         sp = QSplitter()
@@ -305,7 +307,7 @@ class WindTab(QWidget):
                    label("Fineness", wrap=False), Choice(list(W.PANELS), o["detail"], self.put("detail"))]
         self.go = button("Calculate", self.run if o["what"] == "model" else self.run_section, primary=True)
         self.go.setEnabled(o["what"] == "section" or (self.m is not None and not self.measuring()))
-        ws.append(self.go)
+        ws += [self.go, *self.win.calc_checks("gpu")]
         w = row(*ws, stretch=True)
         for c in w.findChildren(Choice):
             c.setSizeAdjustPolicy(Choice.SizeAdjustPolicy.AdjustToContents)
@@ -313,6 +315,8 @@ class WindTab(QWidget):
         if o["what"] == "model" and self.m is not None:
             if why:
                 self.tl.addWidget(label(why + ".", "muted"))
+            if note := left_note(self.m, "wind"):
+                self.tl.addWidget(label(note, "muted"))
             if real == "Detailed":
                 self.tl.addWidget(label(self.expected(), "muted"))
                 if o["detail"] == "Fine":

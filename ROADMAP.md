@@ -13,7 +13,8 @@ Aircraft geometry stays static. Control surfaces, engine operation and thrust ca
 
 **Contents**
 
-- [0. Requests for 0.1.6 (draft)](#0-requests-for-016-draft-waiting-for-approval)
+- [0. Requests for 0.1.7](#0-requests-for-017)
+- [0a. Left from the requests for 0.1.6](#0a-left-from-the-requests-for-016)
 - [1. Shape editing and import](#1-shape-editing-and-import)
 - [2. Windows, thrust ports and intakes](#2-windows-thrust-ports-and-intakes)
 - [3. Layers and textures](#3-layers-and-textures)
@@ -31,7 +32,11 @@ Aircraft geometry stays static. Control surfaces, engine operation and thrust ca
 - [15. Outside solvers and compute backends](#15-outside-solvers-and-compute-backends)
 - [16. Order of work for section 15](#16-order-of-work-for-section-15)
 
-## 0. Requests for 0.1.6 (DRAFT, waiting for approval)
+## 0. Requests for 0.1.7
+
+- [ ] **Quick airflow: the fin's wake.** On models solved on their own faces, only trailing edges over 10% of the span shed a wake (`wind.OWN_TAIL`), so a fin whose rear edge is broken into short runs gives no side force. Use the Detailed method for sideslip until then.
+
+## 0a. Left from the requests for 0.1.6
 
 From the user's test of v0.1.5 and their answers (2026-12-14). Each item gives what was asked, what the code does now, and the fix. Finished items are removed.
 

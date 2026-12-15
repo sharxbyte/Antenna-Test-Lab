@@ -63,7 +63,7 @@ def shapley(players, value, exact=MAX_EXACT, samples=24, seed=1):
 def make(p: Project, model_id, freq, sonar=False, pol="V", sector="All round", elevation=0.0, density=None,
          progress=None, stop=None, n=120):
     """Full report as plain values and arrays."""
-    m = p.model(model_id)
+    m = p.flown(model_id)
     if m is None:
         raise ValueError("Choose a model first")
     if sonar:

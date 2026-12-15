@@ -14,9 +14,9 @@ from dataclasses import replace
 import numpy as np
 
 from .materials import PEC
-from .model import Model, _adjacency, _compact, _twin, both_faces, face_geometry
-from .openings import ENGINE_DB, MINE, painted
-from .stack import MARKED, Layer, Stack
+from .model import Model, _adjacency, _compact, _twin, both_faces, delete_faces, face_geometry
+from .openings import ENGINE_DB, MINE, body_of, build, painted
+from .stack import LEFT_OUT, MARKED, Layer, Stack
 
 
 def faces_of(m: Model, faces):
@@ -42,7 +42,7 @@ def named(word, names):
 # ---------------------------------------------------------------- what faces are
 
 def part_of(m: Model):
-    """What each face is, one of stack.PARTS."""
+    """What each face is, one of stack.PARTS or of stack.LEFT_OUT."""
     by_stack = np.array([s.part for s in m.stacks], object)[m.face_stack]
     if not m.marks:
         return by_stack
@@ -93,11 +93,97 @@ def mark(m: Model, faces, part):
     return tidy(m, fs, tags, stacks, m.groups, marks)
 
 
+# ---------------------------------------------------------------- faces left out of the wind, the radar or both
+
+def leave_out(m: Model, faces, what):
+    """Leave chosen faces out of the "wind", the "radar" or "both", or bring them back with None. They keep their stack."""
+    faces = faces_of(m, faces)
+    marks, tags = list(m.marks), m.tags.copy()
+    ours = np.array([k["part"] in LEFT_OUT.values() for k in marks] + [False])[tags[:, 1]]
+    if what is None:
+        faces = faces[ours[faces]]
+        if not len(faces):
+            raise ValueError("None of these faces is left out")
+        tags[faces, 1] = -1
+    else:
+        word = LEFT_OUT[what]
+        same = [int(i) for i in np.unique(tags[faces, 1][tags[faces, 1] >= 0]) if marks[i]["part"] == word]
+        if not same:
+            marks.append(dict(name=named(word, (k["name"] for k in marks)), part=word))
+        tags[faces, 1] = same[0] if same else len(marks) - 1
+    new = tidy(m, m.face_stack.copy(), tags, list(m.stacks), m.groups, marks)
+    for k in ("wind", "radar"):                        # say now what would fail later
+        without(new, k)
+    return new
+
+
+def left_note(m: Model, what):
+    """Words for a tab that calculates with the model, or None if nothing is left out there."""
+    n = int(left_out(m, what).sum()) if m is not None else 0
+    return f"{n:,} faces are left out of the {'airflow' if what == 'wind' else 'radar'}. Change that in the Model tab, under Manipulate" if n else None
+
+
+def left_out(m: Model, what):
+    """Which faces are left out of the "wind" or the "radar" (sonar too)."""
+    words = LEFT_OUT[what], LEFT_OUT["both"]
+    return np.array([k["part"] in words for k in m.marks] + [False])[m.tags[:, 1]]
+
+
+_without = []                                          # (model, what, the model without those faces), the last few used
+
+
+def without(m: Model, what):
+    """The model as the "wind" or the "radar" meets it: without the faces left out of it, and closed where they were."""
+    if not left_out(m, what).any():
+        return m
+    for i, (a, w, b) in enumerate(_without):
+        if a is m and w == what:
+            _without.append(_without.pop(i))
+            return b
+    b = body_of(m) if m.features else m
+    new = _shut(b, np.nonzero(left_out(b, what))[0])
+    tags = new.tags.copy()
+    tags[left_out(new, what), 1] = -1                  # what closes a hole is there
+    new = replace(new, tags=tags)
+    if m.features:
+        new = build(new, painted(m))
+    _without.append((m, what, new))
+    del _without[:-6]
+    return new
+
+
+def _shut(m, faces):
+    """The model without some faces, each hole closed flat, or by triangles to its middle where its rim does not lie flat."""
+    if len(faces) == len(m.F):
+        raise ValueError("That would leave out the whole model. Leave some faces in")
+    one = replace(m, mirror=None)                      # the marks are on both sides already
+    try:
+        new = delete_faces(one, faces)
+    except ValueError:
+        one = one.edited() if one.cad else one
+        off = np.zeros(len(m.F), bool)
+        off[faces] = True
+        n = len(m.V)
+        e = np.concatenate([m.F[:, [0, 1]], m.F[:, [1, 2]], m.F[:, [2, 0]]])
+        of, gone = np.tile(np.arange(len(m.F)), 3), np.tile(off, 3)
+        key, back = e[:, 0] * n + e[:, 1], e[:, 1] * n + e[:, 0]
+        rim = np.nonzero(gone & np.isin(back, key[~gone]))[0]
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import connected_components
+        a, b = e[rim].T
+        lab = connected_components(coo_matrix((np.ones(len(a)), (a, b)), (n, n)), directed=False)[1]
+        ids, hole = np.unique(lab[a], return_inverse=True)
+        mid = np.stack([np.bincount(hole, m.V[a, k]) for k in range(3)], 1) / np.bincount(hole)[:, None]
+        F = np.vstack([m.F[~off], np.c_[a, b, n + hole]])
+        new = _compact(one, np.vstack([m.V, mid]), F, np.r_[np.nonzero(~off)[0], of[rim]], np.r_[m.locked, np.zeros(len(ids), bool)])
+    return replace(new, mirror=m.mirror)
+
+
 def body_faces(m: Model):
     """The body, with the control surfaces and covers that still follow it."""
     part = part_of(m)
     body = (part == "Body") & (m.opens < 0)
-    return np.nonzero(body | np.isin(part, MARKED) & (m.opens < 0) & np.isin(m.face_stack, np.unique(m.face_stack[body])))[0]
+    return np.nonzero(body | np.isin(part, [*MARKED, *LEFT_OUT.values()]) & (m.opens < 0) & np.isin(m.face_stack, np.unique(m.face_stack[body])))[0]
 
 
 def lay(m: Model, faces, i):

@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, QThread, Signal
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QThread, Signal
 from PySide6.QtGui import QBrush, QImage, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame, QHBoxLayout, QLabel,
                                QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
@@ -171,8 +171,46 @@ def check(text, value, fn, tip=None):
     c.setChecked(value)
     if tip:
         c.setToolTip(tip)
-    c.toggled.connect(fn)
+    if fn:
+        c.toggled.connect(fn)
     return c
+
+
+class Switch(QCheckBox):
+    """A sliding switch between two words. On is the right one."""
+
+    def __init__(self, names, tip=None):
+        super().__init__()
+        self.names = names
+        self.setToolTip(tip or "")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def widths(self):
+        return [self.fontMetrics().horizontalAdvance(n) + 4 for n in self.names]
+
+    def sizeHint(self):
+        return QSize(sum(self.widths()) + 54, max(26, self.fontMetrics().height() + 8))
+
+    minimumSizeHint = sizeHint
+
+    def hitButton(self, pos):
+        return self.rect().contains(pos)
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        a, b = self.widths()
+        on, h = self.isChecked(), self.height()
+        for text, x, w, lit in ((self.names[0], 0, a, not on), (self.names[1], a + 54, b, on)):
+            p.setPen(theme.q("text" if lit else "muted"))
+            p.drawText(QRectF(x, 0, w, h), Qt.AlignmentFlag.AlignCenter, text)
+        track = QRectF(a + 9, h / 2 - 9, 36, 18)
+        p.setPen(QPen(theme.q("accent" if self.hasFocus() else "muted"), 1))
+        p.setBrush(theme.q("hover"))
+        p.drawRoundedRect(track, 9, 9)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(theme.q("accent"))
+        p.drawEllipse(QPointF(track.right() - 9 if on else track.left() + 9, h / 2), 6.5, 6.5)
 
 
 class Panel(QScrollArea):
@@ -218,11 +256,12 @@ class Panel(QScrollArea):
 
 
 class Tabs(QWidget):
-    """A row of text tabs."""
+    """A row of text tabs. order: the numbers of the tabs from left to right, if not as they are listed."""
     changed = Signal(int)
 
-    def __init__(self, names):
+    def __init__(self, names, order=None):
         super().__init__()
+        self.order = list(order or range(len(names)))
         h = QHBoxLayout(self)
         h.setContentsMargins(4, 0, 4, 0)
         h.setSpacing(0)
@@ -233,8 +272,9 @@ class Tabs(QWidget):
             b.setObjectName("tab")
             b.setCheckable(True)
             self.group.addButton(b, i)
-            h.addWidget(b)
             self.buttons.append(b)
+        for i in self.order:
+            h.addWidget(self.buttons[i])
         h.addStretch(1)
         self.buttons[0].setChecked(True)
         self.group.idClicked.connect(self.changed)
@@ -380,6 +420,10 @@ def state_rect(p, r, s):
     """Each state has its own pattern as well as its colour."""
     if s == 4:
         p.setPen(QPen(theme.q("muted"), 1))
+        p.drawLine(QPointF(r.left() + 1, r.center().y()), QPointF(r.right() - 1, r.center().y()))
+        return
+    if s == 5:
+        p.setPen(QPen(theme.q("muted"), 1, Qt.PenStyle.DotLine))
         p.drawLine(QPointF(r.left() + 1, r.center().y()), QPointF(r.right() - 1, r.center().y()))
         return
     c = theme.q(theme.STATE_KEYS[s])
