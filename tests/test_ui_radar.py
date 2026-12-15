@@ -128,23 +128,31 @@ def test_controls_fill_the_column_and_dividers_are_kept(radar, tmp_path):
 
 
 def test_radar_is_a_dish_and_every_colour_has_a_key(radar):
+    from rcsrange.ui.plots import RADAR
     from tests.test_ui import wait
     tab, _ = radar
     tab.draw()
     assert {"r_radar", "r_radar_label", "r_beam"} <= set(tab.view.actors) and "r_emitter" not in tab.view.actors
     titles = lambda: [t for t, _ in tab.key.rows]
-    assert "Chamber" in titles() and titles()[0] == "Model"
     tab.preview()
     wait(tab.win)
-    assert any("echo at this angle" in t for t in titles())
+    assert titles() == ["Strength of the echo on the model and in the room, each against its own strongest point"]
+    assert tab.key.rows[0][1][0][0] == RADAR                 # the radar colours as one gradient (user, 2026-12-14)
+    words = str(tab.key.rows).lower()
+    assert "beam" not in words and "dish" not in words and "emitter" not in words
     tab.set_colour("absorbed")
     assert any("absorb" in t for t in titles())
     tab.scan()
-    wait(tab.win)
-    assert any(t.startswith("Ring") for t in titles())
+    wait(tab.win, 300)
+    assert titles()[0].startswith("Spiky ball") and "r_ball" in tab.view.actors and "r_field" not in tab.view.actors
+    tab.set_value("angle", 30.0)                             # all sides stay known when only the angle shown changes
+    tab.preview_timer.stop()
+    assert tab.ball_on() and "r_ball" in tab.view.actors
+    tab.show_as("room")
+    assert "r_ball" not in tab.view.actors and any(t.startswith("Ring") for t in titles())
     tab.map_chamber()
     wait(tab.win)
-    assert any("reflection on the level plane" in t for t in titles())
+    assert any("in the room" in t for t in titles())
     assert tab.field["x"].max() == pytest.approx(tab.chamber_width / 2)     # worked out at full size, drawn in the chamber
 
 

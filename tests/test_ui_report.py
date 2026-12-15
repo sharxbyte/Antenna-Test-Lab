@@ -74,3 +74,15 @@ def test_the_echo_pattern_in_3d_and_its_cut_across_the_line_of_sight(rep):
     from PySide6.QtCore import QPointF
     got = t.studies.point(QPointF(t.view.width() / 2, t.view.height() / 2))     # over the model: the face and its share
     assert got is not None and 0 <= got[1] <= 1
+
+
+def test_seen_by_offers_every_published_radar_and_sonar(rep):
+    from rcsrange.project import presets
+    from rcsrange.ui.report_tab import BY_HAND, TYPE
+    t = rep
+    for q in presets():
+        t.opt["seen"] = TYPE + q["name"]
+        assert t.studies.sensor()[:2] == ((q["f_min"] + q["f_max"]) / 2, q["kind"] == "sonar")
+    t.opt.update(seen=BY_HAND, seen_freq=3e9, seen_pol="H")
+    t.refresh()
+    assert t.opt["seen"] == BY_HAND and t.studies.sensor() == (3e9, False, "H")

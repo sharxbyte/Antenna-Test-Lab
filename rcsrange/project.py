@@ -19,7 +19,7 @@ import numpy as np
 from . import cad, defence, gpu, openings
 from .const import C0, DEFAULT_RADAR_HZ, DEFAULT_SONAR_HZ, data_dir
 from .grid import Grid
-from .materials import AIR, PEC, RENAMED, Material, library
+from .materials import AIR, PEC, RENAMED, Material, films, library
 from .model import Model, _pieces, _resolid, enclosed, make_shape, new_shape
 from .ocean import speed_at
 from .physics import SEAWATER_DENSITY
@@ -325,27 +325,7 @@ class Project:
                 d["printed"] = o.printed
             d["stacks"] = []
             for i, s in enumerate(o.stacks):
-                q = dict(name=s.name, base=s.base, tile=s.tile, direction=s.direction, fade=s.fade, method=s.method, layers=[])
-                if s.fixed_db is not None:
-                    q["fixed_db"] = s.fixed_db
-                if s.preset:
-                    q["preset"], q["preset_scale"] = s.preset, s.preset_scale
-                for n in ("rough", "bond", "glue", *(() if for_hash else ("jet", "recovery"))):
-                    if getattr(s, n) is not None:
-                        q[n] = getattr(s, n)
-                if s.part != "Body" and not for_hash:
-                    q["part"] = s.part
-                if s.grid is not None:
-                    q["grid"] = s.grid.to_dict()
-                for j, l in enumerate(s.layers):
-                    y = dict(material=l.material, thickness=l.thickness, carry=l.carry, pattern=l.pattern, depth=l.depth,
-                             repeats=l.repeats, sheet_ohm=l.sheet_ohm, sheet_react=l.sheet_react, formula=l.formula,
-                             offset=list(l.offset), corr=l.corr, even=l.even, flat=l.flat, top=l.top, foot=l.foot, hole=l.hole, hole_gap=l.hole_gap)
-                    for n in ("sculpt", "image"):
-                        a = getattr(l, n)
-                        if a is not None:
-                            y[n] = put(f"{k}_{n}_{i}_{j}", a)
-                    q["layers"].append(y)
+                q = _pack_stack(s, lambda n, j, a: put(f"{k}_{n}_{i}_{j}", a), for_hash)
                 d["stacks"].append(q)
             models.append(d)
         meta = dict(format=FORMAT, site=site, models=models, items=[asdict(i) for i in self.items],
@@ -358,31 +338,14 @@ class Project:
         return meta, arrays
 
     def save(self, path):
-        """Write to a temporary file first, so a failed save never damages the old one."""
-        path = Path(path)
-        meta, arrays = self._pack()
-        tmp = path.with_suffix(path.suffix + ".part")
-        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_LZMA) as z:
-            z.writestr("project.json", json.dumps(meta))
-            for k, a in arrays.items():
-                a, kind = _compact(np.asarray(a))
-                b = io.BytesIO()
-                np.save(b, a, allow_pickle=False)
-                z.writestr(f"arrays/{k}.{kind}.npy", b.getvalue())
-        tmp.replace(path)
+        _write(Path(path), "project.json", *self._pack())
 
     @staticmethod
     def load(path):
         try:
-            with zipfile.ZipFile(path) as z:
-                meta = json.loads(z.read("project.json"))
-                if meta.get("format", 0) > FORMAT:
-                    raise ValueError("This project was saved by a newer version of the program")
-                A = {}
-                for n in z.namelist():
-                    if n.startswith("arrays/"):
-                        key, kind = n[7:-4].rsplit(".", 1)
-                        A[key] = _expand(np.load(io.BytesIO(z.read(n)), allow_pickle=False), kind)
+            meta, A = _read(path, "project.json")
+            if meta.get("format", 0) > FORMAT:
+                raise ValueError("This project was saved by a newer version of the program")
         except (zipfile.BadZipFile, KeyError, json.JSONDecodeError) as e:
             raise ValueError(f"{Path(path).name} is not a readable project file") from e
         s = dict(meta["site"])
@@ -406,23 +369,111 @@ class Project:
             get = lambda k: A[d[k]] if d.get(k) else None
             stacks = []
             for q in d["stacks"]:
-                ls = []
-                for y in q["layers"]:
-                    y = dict(y)
-                    for n in ("sculpt", "image"):
-                        if n in y:
-                            y[n] = A[y[n]]
-                    y["material"] = now(y["material"])
-                    ls.append(Layer(**y))
-                stacks.append(Stack(q["name"], now(q["base"]), ls, q["tile"], q["direction"], q["fade"], q.get("method"), q.get("fixed_db"),
-                                    Grid(**q["grid"]) if q.get("grid") else None, q.get("preset"), q.get("preset_scale", 1.0), q.get("rough"), q.get("bond"), q.get("glue"),
-                                    q.get("part", "Body"), q.get("jet"), q.get("recovery")))
+                stacks.append(_load_stack(q, A, now))
             body = replace(_load_model(d, get, stacks, A), groups=d.get("groups", []), marks=d.get("marks", []), printed=d.get("printed"))
             models.append(replace(openings.build(body, d.get("features")), air=d.get("air")))
         res = {k: _join(v, A) for k, v in meta.get("results", {}).items()}
         mats = {m["name"]: Material.from_dict(m) for m in meta["materials"]}
         return Project(site, [Item(**i) for i in meta["items"]], models, mats, meta["calc"], meta["sim"],
                        meta.get("view", {}), res, meta["next_id"])
+
+
+def _pack_stack(s, put, for_hash=False):
+    """One stack as plain values. put(name, layer number, array) keeps an array and returns its key."""
+    q = dict(name=s.name, base=s.base, tile=s.tile, direction=s.direction, fade=s.fade, method=s.method, layers=[])
+    if s.fixed_db is not None:
+        q["fixed_db"] = s.fixed_db
+    if s.preset:
+        q["preset"], q["preset_scale"] = s.preset, s.preset_scale
+    for n in ("rough", "bond", "glue", *(() if for_hash else ("jet", "recovery"))):
+        if getattr(s, n) is not None:
+            q[n] = getattr(s, n)
+    if s.part != "Body" and not for_hash:
+        q["part"] = s.part
+    if s.grid is not None:
+        q["grid"] = s.grid.to_dict()
+    for j, l in enumerate(s.layers):
+        y = dict(material=l.material, thickness=l.thickness, carry=l.carry, pattern=l.pattern, depth=l.depth,
+                 repeats=l.repeats, sheet_ohm=l.sheet_ohm, sheet_react=l.sheet_react, formula=l.formula,
+                 offset=list(l.offset), corr=l.corr, even=l.even, flat=l.flat, top=l.top, foot=l.foot, hole=l.hole, hole_gap=l.hole_gap)
+        for n in ("sculpt", "image"):
+            a = getattr(l, n)
+            if a is not None:
+                y[n] = put(n, j, a)
+        q["layers"].append(y)
+    return q
+
+
+def _load_stack(q, A, now=lambda k: k):
+    """A stack from _pack_stack's values and the arrays A. now: the present name of a material."""
+    ls = []
+    for y in q["layers"]:
+        y = dict(y)
+        for n in ("sculpt", "image"):
+            if n in y:
+                y[n] = A[y[n]]
+        y["material"], y["offset"] = now(y["material"]), tuple(y.get("offset", (0.0, 0.0)))
+        ls.append(Layer(**y))
+    return Stack(q["name"], now(q["base"]), ls, q["tile"], q["direction"], q["fade"], q.get("method"), q.get("fixed_db"),
+                 Grid(**q["grid"]) if q.get("grid") else None, q.get("preset"), q.get("preset_scale", 1.0), q.get("rough"), q.get("bond"), q.get("glue"),
+                 q.get("part", "Body"), q.get("jet"), q.get("recovery"))
+
+
+SKIN_FORMAT = 1
+
+
+def save_skin(path, s, materials):
+    """A stack as a stealth skin preset: its layers, patterns, sculpting, and the materials in it that are the user's own."""
+    if s.special():
+        raise ValueError("This stack has no layers of its own: its echo comes from its opening")
+    arrays, path = {}, Path(path)
+
+    def put(n, j, a):
+        arrays[f"{n}_{j}"] = a
+        return f"{n}_{j}"
+    q = _pack_stack(replace(s, part="Body", jet=None, recovery=None), put)
+    used = {s.base, *(l.material for l in s.layers)}
+    meta = dict(skin=SKIN_FORMAT, stack=q, materials=[m.to_dict() for k, m in materials.items() if k in used])
+    _write(path, "skin.json", meta, arrays)
+
+
+def load_skin(path):
+    """(stack, {name: material}) from a stealth skin preset."""
+    try:
+        meta, A = _read(path, "skin.json")
+        if meta["skin"] > SKIN_FORMAT:
+            raise ValueError("This skin was saved by a newer version of the program")
+        mats = {m["name"]: Material.from_dict(m) for m in meta["materials"]}
+        s = _load_stack(meta["stack"], A, lambda k: k if k in mats else RENAMED.get(k, k))
+    except (zipfile.BadZipFile, KeyError, TypeError, json.JSONDecodeError) as e:
+        raise ValueError(f"{Path(path).name} is not a readable stealth skin") from e
+    lost = [k for k in [s.base, *(l.material for l in s.layers)] if k not in mats and k not in library() and k not in films()]
+    if lost:
+        raise ValueError(f"The skin uses a material this program does not have: {lost[0]}")
+    return s, mats
+
+
+def _write(path, name, meta, arrays):
+    """Write to a temporary file first, so a failed save never damages the old one."""
+    tmp = path.with_suffix(path.suffix + ".part")
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_LZMA) as z:
+        z.writestr(name, json.dumps(meta))
+        for k, a in arrays.items():
+            a, kind = _compact(np.asarray(a))
+            b = io.BytesIO()
+            np.save(b, a, allow_pickle=False)
+            z.writestr(f"arrays/{k}.{kind}.npy", b.getvalue())
+    tmp.replace(path)
+
+
+def _read(path, name):
+    with zipfile.ZipFile(path) as z:
+        meta, A = json.loads(z.read(name)), {}
+        for n in z.namelist():
+            if n.startswith("arrays/"):
+                key, kind = n[7:-4].rsplit(".", 1)
+                A[key] = _expand(np.load(io.BytesIO(z.read(n)), allow_pickle=False), kind)
+    return meta, A
 
 
 def _load_model(d, get, stacks, A):

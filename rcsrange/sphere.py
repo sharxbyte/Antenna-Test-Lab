@@ -192,6 +192,21 @@ def level(r, s):
     return rcs.dbsm(np.asarray(s) / (4 * np.pi if r["sonar"] else 1))
 
 
+def spiky(dirs, tris, x, ball, rise):
+    """A ball with a spike toward each direction: (V, F, tip), tip the direction each face belongs to, about the origin.
+
+    ball: radius of the ball, the weakest echo. A direction with strength x, from 0 to 1, has a spike x * rise high, whose foot
+    ends halfway to its neighbours (user, 2026-12-14)."""
+    n, t = len(dirs), len(tris)
+    e, at = np.unique(np.sort(np.concatenate([tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]]), 1), axis=0, return_inverse=True)
+    ab, bc, ca = n + at.reshape(-1).reshape(3, t)
+    g = n + len(e) + np.arange(t)
+    a, b, c = tris.T
+    V = np.concatenate([dirs * (ball + rise * np.asarray(x, float))[:, None], ball * unit(dirs[e].sum(1)), ball * unit(dirs[tris].sum(1))])
+    F = np.concatenate([np.stack(f, 1) for f in ((a, ab, g), (ab, b, g), (b, bc, g), (bc, c, g), (c, ca, g), (ca, a, g))])
+    return V, F, np.concatenate([a, b, b, c, c, a])
+
+
 def angles(d):
     """(azimuth, elevation) in degrees."""
     d = np.atleast_2d(d)

@@ -178,7 +178,7 @@ def test_choice_of_method_cost_and_stop():
     assert tunnel.method_for(.05, "Detailed") == ("Detailed", None)
     b = W.prepare(*delta(), 400)
     few, many = flow.cost(b, 1.6, "Quick"), flow.cost(b, 1.6, "Fine")
-    assert many["cells"] > 8 * few["cells"] and many["seconds"] > few["seconds"] > 0 and many["memory"] > few["memory"]
+    assert 1.2e7 >= many["cells"] > 2 * few["cells"] and many["seconds"] > few["seconds"] > 0 and many["memory"] > few["memory"]
     with pytest.raises(Cancelled):
         tunnel.run(Model(1, "D", *delta()), dict(O, curve=True), stop=lambda: True)
     with pytest.raises(ValueError, match="Mach"):

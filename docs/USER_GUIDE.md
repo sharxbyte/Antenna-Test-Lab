@@ -32,7 +32,7 @@ This program estimates how strongly a shape echoes radar or sonar, how layers on
 | See what can be done with the selection | Right-click without dragging, in the Model and Test Range tabs. This never changes the selection |
 | Zoom to the selected thing | F |
 | Switch tabs | Ctrl+1 to Ctrl+4 |
-| Undo, redo | Ctrl+Z, Ctrl+Y |
+| Undo, redo: what was done in the open tab | Ctrl+Z, Ctrl+Y |
 | Cancel what you are placing | Esc |
 
 Hold the pointer over a control to see what it does.
@@ -132,8 +132,9 @@ Downloaded models often have far more faces than they need, which makes every ca
 **Sketch on the surface**
 
 1. Choose **Circle**, **Rectangle**, **Polygon** or **Free curve**.
-2. Click its points on the model. A polygon or a curve can also be drawn with the left button held down.
-3. Press **Finish**. The faces inside become a patch of their own, which is then chosen. Extrude it, give it layers, or say what it is.
+2. Click its points on the model. A polygon or a curve can also be drawn with the left button held down; a drawn line adds to the points already there.
+3. Drag a point to move it. Ctrl+Z takes back the last point, drag or line.
+4. Press **Finish**. Undo after that opens the sketch again. The faces inside become a patch of their own, which is then chosen. Extrude it, give it layers, or say what it is.
 
 **What the faces are**
 
@@ -173,9 +174,10 @@ Use these to cut an opening that the model does not have. If it is already part 
 - **Details** sets the material and thickness. A thickness is measured straight up, or square to the surface for an even coat over relief.
 - A new layer starts level: it fills the texture below it and has a flat top. The thickness you type is the least thickness, over the highest point below; the fill is thicker in the valleys. **Follow the texture below**, offered over a textured layer, lets that relief show through instead.
 - Every change to a stack (material, thickness, pattern, sculpting) waits in a draft until **Apply stack to model**; **Discard changes** drops it. Ctrl+Z and Ctrl+Y step through the draft, one brush stroke or one change at a time. Leaving the stack with a draft open asks whether to apply it.
-- **Sculpting** a tile: the brush reaches the whole tile and wraps round its edges, so the pattern meets itself. **Grid** draws 2 to 32 divisions and **Snap** puts the brush's centre on them. **Flatten** levels to the height under the brush when pressed; **Flatten tile** levels everything, and **Fill to height** raises the whole tile to the height typed.
-- **Tile** gives a layer a pattern: a built-in one, an image, a formula, or your own sculpting. To start from a published test instead, choose **Published pattern…** when adding a stack. Each one says where it was tested and whether it matches here.
-- **Covering** puts the stack on the whole body, or on the faces you have selected. Windows, intakes and exhausts keep their own.
+- **Sculpting** a tile: choose a round or square brush with a soft or hard edge, and draw freehand or as a **Straight line** between two points. One stroke, from press to release, changes a place once by the **Strength**, however often it passes. The brush wraps round the tile's edges, so the pattern meets itself. **Grid** draws 2 to 32 divisions; **Snap** puts the brush's centre, or a line's ends, on them. The tools stay as you set them. The preview above marks where the brush is, and shows heights to scale. Raising a place makes the layer thicker on average and leaves the rest where it was. **Flatten** levels to the height under the brush when pressed; **Flatten tile** levels everything, and **Fill to height** raises the whole tile to the height typed.
+- **Tile** gives a layer a pattern: click a picture under **Preset patterns** (pyramids, honeycomb, ribs and others, an image, or a formula), or sculpt your own. To start from a published test instead, choose **Published pattern…** when adding a stack. Each one says where it was tested and whether it matches here.
+- **Export…** saves the stack as a stealth skin preset, with its patterns, sculpting and your own materials. **New…** offers the skins saved in Documents\RCS Projects\Stealth Skins in every project, or one from any file.
+- **Covering** puts the stack on the whole body, or on the faces you have selected, with any changes still waiting in its draft. Selecting faces does not change the stack on show; **Show that stack** opens the one they have now. Windows, intakes and exhausts keep their own.
 - **Cut** shows the stack sliced open and marks places where a layer is too thin.
 - **Plots…** shows the power reflected, passed through and absorbed.
 - **Search for a design…** looks for the weakest echo within your limits on thickness, weight and materials. Treat the results as starting points.
@@ -223,7 +225,7 @@ Choose **Whole model** or **Wing section** at the top, set the air on the left, 
 - **Stability** shows the centre of gravity: by default an estimate, or the one you type. The estimate treats wings and fins as hollow (skin and ribs) and gives the fuselage the weight spread of a metal aircraft, centred at 43.5% of its length. Engines, landing gear, fuel and load are left out. **Use the estimate** goes back to it. **Calculate stability** gives lift, drag and pitching moment at the chosen angle, and whether the model is stable about that centre. Mass and thrust are not used.
 
 - **Detailed** at **Fine** detail can also run a finer solver, PyFR, on the air touching the model, with the detailed result around it. It runs inside WSL (Windows Subsystem for Linux) on the graphics card. The row under the detail setting says whether it is ready; if not, **Set up the fine solver** installs it (WSL must already be installed, with Ubuntu 24.04). Without it, the detailed result is shown and the notes say so. A fine run takes minutes, one angle at a time.
-- A lift curve runs the chosen angle first and the rest outward from it, each starting from the nearest finished one, so it gets faster as it goes.
+- A lift curve with the detailed method is three runs: the chosen angle, and 4° to each side. Untick **Curves against angle of attack** to run the chosen angle only. Fine uses up to 8 million cells; on a measured wing, more made the result no better.
 - **Export airflow data…** saves the detailed run's air (density, speed, pressure and Mach on the grid, and pressure and forces on the surface) as a NumPy `.npz` file for other programs.
 
 Models stay static in the wind tunnel. The results are airflow, lift, drag, pressure and shock waves; engine and thrust calculations are not used.
@@ -236,24 +238,25 @@ Left out: engine power, fuel, and air inside the ducts.
 
 Choose a model and what to test: the whole model with its layers, its bare geometry, or one material tile standing face on to the radar at 0°. Each model is fitted to the 1 m test volume when it is chosen, and the panel says by what scale; **Model scale** changes it.
 
-The controls are on the left, the chamber in the middle and the results underneath. Drag the dividers to resize them: the sizes are remembered. The radar is the dish on a box against the far wall, labelled with its frequency and polarization. A key under the view explains every colour shown.
+The controls are on the left, the chamber in the middle and the results underneath. Drag the dividers to resize them: the sizes are remembered. The radar is the dish on a box against the far wall, labelled with its frequency and polarization. The key under the view shows the radar colours as one gradient, from the weakest echo to the strongest: the model's faces and the room are each compared with their own strongest point. Grey is the model's shadow.
 
 - The radar starts as a long-range air surveillance radar (ARSR-4 class, L-band, circular polarisation). **Radar type** picks another published one; circular radars cancel most of the echo of single bounces, such as rain or a ball, and keep that of corners.
-- **Preview this angle** runs after each change. It colours each face by its echo, in dB below the strongest face, and lights the floor, walls and level plane with the model's reflection. **Scan turntable** turns the model all the way round and plots its echo, the part from sharp edges, and the diffuse part; the plot appears beside the results once there is a scan.
-- **Turn the model** works out a preview every 10° once, then turns the model round and round with its colours and the reflection in the room following it, at no further cost. Any change of setting stops it.
-- **Map the chamber** works the reflection out finer than the preview does: on the level through the model, the floor and the walls, how strong the model's echo is across the room at this angle, on the radar colours (black weakest, then dark blue, blue, green, yellow, orange, red, brown, purple, white strongest), over the top 40 dB. The wave and the echo are added as powers, so the fringes where they meet are not drawn, and the walls absorb everything.
+- **Echo at this angle** runs by itself after each change. It colours each face by its echo, in dB below the strongest face, and lights the floor, walls and level plane with the model's reflection. It is the quick view.
+- **Echo from all sides** is the full view. It works out the echo toward every direction and draws it as a spiky ball round the model: the ball's surface is the weakest echo, and the longer and hotter a spike, the stronger the echo that way. Turn the view to look from any side, and point at a spike to read its direction and echo. It also plots the echo round the turntable, with the part from sharp edges and the diffuse part. **Show** switches between the ball and the quick view; the ball stays when you change only the angle, the room or the scale.
+- **Spin the model** works out the echo every 10° once, then turns the model round and round with its colours and the reflection in the room following it, at no further cost. Any change of setting stops it.
+- **Sharpen room colours** works the reflection out finer than the preview does: on the level through the model, the floor and the walls, how strong the model's echo is across the room at this angle, on the radar colours (black weakest, then dark blue, blue, green, yellow, orange, red, brown, purple, white strongest), over the top 40 dB. The wave and the echo are added as powers, so the fringes where they meet are not drawn, and the walls absorb everything.
 - **Stealth** places the model's echo at full size on a scale of published echoes: reported stealth aircraft, the −30 dBsm limit, and typical echoes from insects to cargo aircraft. An echo at or under −30 dBsm counts as effective stealth. The line below says how much nearer a radar must come than for a 1 m² target, and compares the model with a metal ball of the same size. The chamber shows the model at its test scale, so the scale's figure is calculated separately for the model at full size.
 - **Colour the model by: Power absorbed by the layers** colours each lit face by the share of the wave its layers take in, after a preview. The note below gives the shares reflected, absorbed and passed into the model. Bounces between faces, and what passes into the model, are not followed.
 
 ## Radar Profile tab
 
-Choose the model, the radar or sonar, the directions and the height angle, then press **Calculate**.
+Choose the model, the radar or sonar, the directions and the height angle, then press **Calculate**. **Seen by** lists the radars and sonars on your range, every published type, and a radar set by hand (frequency and polarisation).
 
 - The echo is in dBsm: decibels compared with one square metre. 10 dB less is a tenth of the echo, and 20 dB less is a hundredth.
 - **Where the mitigation comes from** shares the reduction between the layers, and between each layer's material and its pattern.
 - **Keep for comparison** holds a design on the plot while you try another.
 - **Other views of the echo** shows it against frequency, with separate emitter and receiver, as a map of all directions, or as colours on the model.
-- **All directions, with a limit** shows the echo around the model from the side, from above and in 3D. Directions above the limit are marked and listed. Choose one to see which faces and edges cause it.
+- **All directions, with a limit** shows the echo around the model from the side, from above and in 3D, as a ball with a spike toward each direction: the longer and hotter, the stronger. **See-through** shows the model inside it. Directions above the limit are marked and listed. Choose one to see which faces and edges cause it.
 - In the 3D graph, **Front**, **Back**, **Left**, **Right**, **Top** and **Bottom** look straight along that axis; the radar's direction is a line out of the model. Turn off **3D pattern** to see only its cut across your line of sight, as a coloured line round the model that follows the view: the classic polar plot. Hovering over the pattern gives bearing, elevation, the echo in dBsm and m², and how far a radar sees it compared with a 1 m² target.
 - **Fast flight** lists the speeds each stack lasts at, at sea level and at 11 km.
 - **Absorbed power and heating** shows where power is lost in the layers, and how warm they get over time. This needs density, heat conductivity and heat capacity for every layer.

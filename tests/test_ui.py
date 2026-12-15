@@ -191,7 +191,7 @@ def test_basic_shape_and_faces(win, monkeypatch):
     m.to_mesh()
     assert asked and not m.m.cad
     m.put(replace(m.m, mirror=None))
-    m.tabs.set(0)                                                    # a new shape opens on Import & symmetry
+    m.tabs.set(0)                                                    # a new shape opens on Import
     m.set_mode("Face")
     m.faces = {0}
     m.refresh()

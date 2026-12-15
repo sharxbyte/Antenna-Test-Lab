@@ -372,7 +372,7 @@ class WindTab(QWidget):
             except ValueError as e:
                 return str(e)
         c = self._cost[k]
-        n = len(set(tunnel.CURVE) | {o["alpha"]}) if o["curve"] else 1
+        n = len(tunnel.curve_angles(o["alpha"])) if o["curve"] else 1
         s = c["seconds"] * n
         t = f"{s:.0f} seconds" if s < 90 else f"{s / 60:.0f} minutes" if s < 5400 else f"{s / 3600:.1f} hours"
         on = f"on the {gpu.name()}" if card else "on the processor, because the graphics card is off or missing. Cells are larger to make up for that"
@@ -414,7 +414,7 @@ class WindTab(QWidget):
         P.field("Warmer than standard", Number(o["warmer"], "°C", 1, -60, 60, 0, fn=self.put("warmer")))
         P.field("Angle of attack", Number(o["alpha"], "°", 1, -20, 35, 1, fn=self.put("alpha")))
         P.field("Sideslip", Number(o["beta"], "°", 1, -30, 30, 1, fn=self.put("beta")))
-        P.add(check("Curves against angle of attack", o["curve"], self.put("curve"), "Show how the airflow changes with angle of attack"))
+        P.add(check("Curves against angle of attack", o["curve"], self.put("curve"), "Show how the airflow changes with angle of attack. The detailed method runs three angles for it: the chosen one, and 4° to each side"))
 
     def air(self):
         return W.atmosphere(self.opt["height"], self.opt["warmer"])

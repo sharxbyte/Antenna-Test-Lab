@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 from dataclasses import replace
 
 import re
@@ -23,7 +24,14 @@ KNOT = flight.KNOT
 # typical speed (Mach) and height (m) for each kind of flight, inside the ranges of data/aircraft/speeds.csv
 SPEEDS = {"Approach": (.23, 0.0), "Cruise": (.85, 10700.0), "Engagement": (1.2, 9000.0), "Cruise without afterburner": (1.6, 12200.0),
           "Top speed": (2.0, 12200.0)}
-CURVE = (-4.0, 0.0, 4.0, 8.0, 12.0)       # angles of a detailed curve
+CURVE = 4.0       # degrees to each side of the chosen angle in a detailed curve: three runs give its slope and its bend
+
+
+def curve_angles(alpha):
+    """The angles of a detailed curve, the chosen one first (user, 2026-12-14: five runs were too many)."""
+    return [alpha, alpha - CURVE, alpha + CURVE]
+
+
 ENVELOPE = (.15, .2, .3, .45, .6, .7)
 
 
@@ -213,14 +221,19 @@ def dressed(m, body, mach, height, warmer=0.0, mats=None):
 def _fine_layer(b, r, f, folder, o, mach, stop):
     """PyFR next to the craft on top of the OpenCL solution (fine.run): its forces and skin pressure replace the coarse
     ones for the chosen angle. Without WSL set up, the OpenCL result stands, and the note says what is missing."""
-    from . import fine, wslpyfr
-    st = wslpyfr.status()
+    from . import fine, solvers, wslpyfr
+    try:
+        st = wslpyfr.status()
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return r, f"Fine: WSL could not be asked about the solver next to the craft, so the OpenCL result is shown. {e}"
     if not st.ready:
         return r, "Fine: the solver next to the craft (PyFR in WSL) is not set up, so the OpenCL result is shown. " + "; ".join(st.problems)
     try:
         x = fine.run(b, r, f, folder, o["alpha"], o["beta"], max(mach, flow.LOW), status=st, stop=stop)
     except fine.LayerFailed as e:                                 # the OpenCL result stands, and the note says why
         return r, f"Fine: the layer next to the craft could not be meshed, so the OpenCL result is shown. {e}"
+    except solvers.Failed as e:                                   # a finished run is not thrown away for its last refinement
+        return r, f"Fine: the solver next to the craft failed, so the OpenCL result is shown. {e}"
     ax = W.wind_axes(o["alpha"], o["beta"])
     r = replace(r, cp=x.cp.astype(r.cp.dtype), force=x.force, lift=x.lift, drag=x.drag, side=float(ax[1] @ x.force),
                 pitch=float(-x.moment[1]), method="Detailed + PyFR")
@@ -283,7 +296,7 @@ def run(m, o, progress=None, stop=None, gpu=True, mats=None):
         rows = []
         solve_at = max(mach, flow.LOW)                            # slower air: the same pressure coefficients as at the lowest Mach number
         if o["curve"]:                                           # one angle at a time, each from the air of the nearest one done
-            angles = [o["alpha"]] + sorted((a for a in CURVE if a != o["alpha"]), key=lambda a: abs(a - o["alpha"]))
+            angles = curve_angles(o["alpha"])
         done, extra_notes = [], []
         for i, a in enumerate(angles):
             cells = flow.CELLS[o["detail"]] / (1 if gpu else flow.SLOW)

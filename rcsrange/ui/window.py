@@ -47,8 +47,8 @@ class Window(QMainWindow):
         h.addWidget(self.menu("Edit", self.fill_edit))
         h.addWidget(self.menu("View", self.fill_view))
         h.addWidget(self.menu("Calculation", self.fill_calc))
-        self.donate_b = button("♥ Donate", self.donate, "Support this program through PayPal (opens " + DONATE + " in your browser)")
-        h.addWidget(self.donate_b)
+        self.theme_b = button("", self.flip_theme, "Switch between dark and light")
+        h.addWidget(self.theme_b)
         h.addStretch(1)
         self.tabs = Tabs(["Test Range", "Model", "Wind Tunnel", "Radar Profile", "Small Scale Range"])
         self.tabs.changed.connect(self.show_tab)
@@ -56,8 +56,8 @@ class Window(QMainWindow):
         h.addStretch(1)
         self.title = label("", "muted", wrap=False)
         h.addWidget(self.title)
-        self.theme_b = button("", self.flip_theme, "Switch between dark and light")
-        h.addWidget(self.theme_b)
+        self.donate_b = button("♥ Donate", self.donate, "Support this program through PayPal (opens " + DONATE + " in your browser)")
+        h.addWidget(self.donate_b)
 
         bottom = QWidget(objectName="bottombar")
         b = QHBoxLayout(bottom)
@@ -165,8 +165,10 @@ class Window(QMainWindow):
         self.act(m, "Quit", self.close)
 
     def fill_edit(self, m):
-        self.act(m, "Undo" + (": " + self.undo_[-1][0] if self.undo_ else ""), self.undo, "Ctrl+Z", bool(self.undo_))
-        self.act(m, "Redo" + (": " + self.redo_[-1][0] if self.redo_ else ""), self.redo, "Ctrl+Y", bool(self.redo_))
+        for word, fn, key, steps, back in (("Undo", self.undo, "Ctrl+Z", self.undo_, True), ("Redo", self.redo, "Ctrl+Y", self.redo_, False)):
+            own = self.page() is self.model_tab and self.model_tab.own_steps(back)
+            here = bool(steps) and steps[-1][2] in (None, self.where())
+            self.act(m, word + ("" if own or not steps else f": {steps[-1][0]}" + ("" if here else f" (in {steps[-1][2]})")), fn, key, bool(own or here))
 
     def fill_view(self, m):
         on = self.tabs.index() == 2
@@ -187,7 +189,7 @@ class Window(QMainWindow):
 
     def fill_calc(self, m):
         def flip(k):
-            self.begin("Change calculation")
+            self.begin("Change calculation", where=None)
             self.p.calc[k] = not self.p.calc.get(k, True)
             self.touch()
             self.page().refresh()
@@ -198,14 +200,20 @@ class Window(QMainWindow):
             self.act(m, f"Use the graphics card for bounces ({gpu.name()})", lambda: flip("gpu"), checked=self.p.calc.get("gpu", True))
 
     # ------------------------------------------------------------ undo
-    def begin(self, name, key=None):
-        """Call before changing the project. Quick changes to one control count as one step."""
+    def where(self):
+        """The tab that is open. Undo only takes back what was done there (user, 2026-12-14)."""
+        t = self.tabs.buttons[self.tabs.index()].text()
+        return f"{t}, {self.model_tab.activity()}" if self.page() is self.model_tab else t
+
+    def begin(self, name, key=None, where=""):
+        """Call before changing the project. Quick changes to one control count as one step. where: the tab the change
+        belongs to, if not the open one; None: the whole program's, which can be undone anywhere."""
         now = time.monotonic()
         if key and key == self._key and now - self._key_time < 1.5 and self.undo_:
             self._key_time = now
             return
         self._key, self._key_time = key, now
-        self.undo_.append((name, self.p.snapshot()))
+        self.undo_.append((name, self.p.snapshot(), self.where() if where == "" else where))
         del self.undo_[:-100]
         self.redo_.clear()
 
@@ -214,10 +222,13 @@ class Window(QMainWindow):
         self.update_title()
         self.check()
 
-    def _swap(self, a, b):
-        if a and not self.job:
-            name, p = a.pop()
-            b.append((name, self.p.snapshot()))
+    def _swap(self, a, b, word):
+        """Take one step from a to b. The name of the step, or None if none was taken."""
+        if a and a[-1][2] not in (None, self.where()):
+            self.message(f"Nothing to {word} in this tab. The last change was “{a[-1][0]}” in {a[-1][2]}: open that to {word} it")
+        elif a and not self.job:
+            name, p, where = a.pop()
+            b.append((name, self.p.snapshot(), where))
             p.results = self.p.results
             self.p = p
             self._key = None
@@ -225,17 +236,20 @@ class Window(QMainWindow):
             self.update_title()
             self.page().refresh()
             self.check()
+            return name
+        return None
 
     def undo(self):
-        """An open stack draft in the Model tab takes its own steps back first, before the project's history."""
-        if self.page() is self.model_tab and self.model_tab.draft_undo(True):
+        """An open sketch or stack draft in the Model tab takes its own steps back first, before the project's history."""
+        if self.page() is self.model_tab and self.model_tab.own_step(True):
             return
-        self._swap(self.undo_, self.redo_)
+        if self._swap(self.undo_, self.redo_, "undo") == self.model_tab.op.CUT:
+            self.model_tab.op.reopen()
 
     def redo(self):
-        if self.page() is self.model_tab and self.model_tab.draft_undo(False):
+        if self.page() is self.model_tab and self.model_tab.own_step(False):
             return
-        self._swap(self.redo_, self.undo_)
+        self._swap(self.redo_, self.undo_, "redo")
 
     # ------------------------------------------------------------ bars
     def update_title(self):

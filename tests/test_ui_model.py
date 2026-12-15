@@ -11,6 +11,7 @@ from rcsrange.model import new_shape
 from rcsrange.project import Project
 from rcsrange.ui.widgets import Choice, Number
 from tests.test_ui import app, drag, pixel, spin, wait, win  # noqa: F401
+from tests.test_ui_edges import pattern
 from tests.test_ui_range import choose, field, has
 
 
@@ -42,7 +43,8 @@ def test_tile_controls(coat):
     coat.layer_i, coat.detail = 0, 1
     coat.build()
     P = coat.layer_panel
-    choose(field(P, "Pattern", Choice), "formula")
+    pattern(P, "Formula")
+    spin(.1)
     t = field(P, "Height", QLineEdit)
     t.setText("import os")
     t.editingFinished.emit()
@@ -60,7 +62,8 @@ def test_tile_controls(coat):
     assert coat.s.tile / coat.s.layers[0].repeats == pytest.approx(.005)
     choose(field(P, "Method", Choice), "local")
     assert coat.s.method == "local"
-    choose(field(P, "Pattern", Choice), "rough")
+    pattern(P, "Rough")
+    spin(.1)
     field(P, "Correlation length").setValue(7)
     spin(.1)
     assert coat.s.layers[0].corr == pytest.approx(.007) and not has(P, "Repeats per tile")
@@ -94,12 +97,15 @@ def test_box_selection_stays_on_model_when_camera_moves(tab, monkeypatch):
 
 
 def test_import_symmetry_and_manipulation_have_separate_tabs(tab):
-    assert [b.text() for b in tab.tabs.buttons] == ["Manipulate", "Layers", "Import & symmetry"]
+    assert [b.text() for b in tab.tabs.buttons] == ["Manipulate", "Layers", "Symmetry", "Import"]
     assert not any(b.text().startswith("Import") for b in tab.shape_panel.findChildren(QPushButton))
     tab.tabs.set(2)
     spin(.1)
-    assert any(b.text().startswith("Import") for b in tab.import_panel.findChildren(QPushButton))
-    assert any(c.text().startswith("Symmetrical: edit both sides together") for c in tab.import_panel.findChildren(QCheckBox))
+    both = lambda panel: any(c.text().startswith("Symmetrical: edit both sides together") for c in panel.findChildren(QCheckBox))
+    assert both(tab.symmetry_panel) and not any(b.text().startswith("Import") for b in tab.symmetry_panel.findChildren(QPushButton))
+    tab.tabs.set(3)
+    spin(.1)
+    assert any(b.text().startswith("Import") for b in tab.import_panel.findChildren(QPushButton)) and both(tab.import_panel)
     tab.tabs.set(0)
     tab.set_mode("Face")
     tab.choose({0})
@@ -200,6 +206,9 @@ def test_a_part_put_inside_keeps_its_own_layers(tab, win):                 # noq
     tab.stack_i = 1
     tab.build()
     assert "inside a closed shell" in " ".join(x.text() for x in tab.layer_panel.findChildren(QLabel))
+    win.undo()                                                             # done in Manipulate, so not undone from Layers
+    assert win.p.model(first).cad is None
+    tab.tabs.set(0)
     win.undo()
     assert win.p.model(first).cad is not None and len(win.p.model(first).stacks) == 1
 

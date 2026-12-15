@@ -1,6 +1,8 @@
 """Shared controls: forms, plots, the detection strips and the tile editor."""
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, QThread, Signal
 from PySide6.QtGui import QBrush, QImage, QPainter, QPen, QPolygonF
@@ -8,7 +10,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBo
                                QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 from ..simulate import STATES
-from ..tile import brush, height_at, snap
+from ..tile import footprint, height_at, sculpted, snap
 from . import theme
 
 
@@ -536,31 +538,56 @@ class Timeline(QWidget):
 
 # ---------------------------------------------------------------- tile editor
 
-def height_image(h, color=None):
-    """Shaded picture of a height map, (n, n, 3) uint8, first axis to the right."""
+def height_image(h, color=None, span=None):
+    """Shaded picture of a height map, (n, n, 3) uint8, first axis to the right. span: the height difference, in the
+    map's own unit, from dark to bright, with 0 in the middle; None: whatever the map has."""
     gx = np.roll(h, -1, 0) - np.roll(h, 1, 0)
     gy = np.roll(h, -1, 1) - np.roll(h, 1, 1)
-    s = max(np.abs(gx).max(), np.abs(gy).max(), 1e-12)
-    flat = np.ptp(h) < 1e-12
-    v = np.full(h.shape, .6) if flat else .28 + .5 * (h - h.min()) / np.ptp(h) + .14 * (-gx - gy) / s
+    if span:
+        v = .55 + .5 * h / span + np.clip(.5 * (-gx - gy) / span, -.2, .2)
+    elif np.ptp(h) < 1e-12:
+        v = np.full(h.shape, .6)
+    else:
+        v = .28 + .5 * (h - h.min()) / np.ptp(h) + .14 * (-gx - gy) / max(np.abs(gx).max(), np.abs(gy).max(), 1e-12)
     base = np.array(theme.rgb(color or "mesh"))
     return (np.clip(v[..., None] * (.35 + .9 * base), 0, 1) * 255).astype(np.uint8)
 
 
+@dataclass
+class Brush:
+    """The sculpting tool. It belongs to the Model tab, so it stays as set when the panel is built again."""
+    mode: str = "raise"
+    square: bool = False
+    hard: bool = False
+    line: bool = False                   # straight lines between two points, instead of freehand
+    radius: float = .15                  # half the width, as a share of the tile
+    amount: float | None = None          # m for each stroke; None: a quarter of the layer
+    grid: int = 0                        # divisions, 0: none
+    snap: bool = False
+
+
 class TileCanvas(QWidget):
-    """Top view of the tile, with its neighbours dimmed. Drag to sculpt."""
+    """Top view of the tile, with its neighbours dimmed. Drag to sculpt: one press to release is one stroke, which
+    changes a place once however often it passes. With the line tool, two clicks or one drag draw a straight stroke."""
     started = Signal()
     previewed = Signal(object)
     sculpted = Signal(object)
+    pointed = Signal(object)                 # where the brush is, (u, v) in tile sides, or None
 
-    def __init__(self):
+    def __init__(self, brush=None, thickness=1e-3):
         super().__init__()
         self.setMinimumHeight(230)
         self.setMouseTracking(True)
         self.h, self.relief = np.zeros((48, 48)), np.zeros((48, 48))
-        self.mode, self.radius, self.amount, self.at = "raise", .15, 1e-4, None
-        self.grid, self.snap, self.level = 0, False, None     # grid divisions (0: none), snap the brush to it
+        self.brush, self.thickness = brush or Brush(), thickness
+        self.at = self.first = None          # the mouse, and the first point of a line
+        self.level, self.fresh, self.last = 0.0, False, None     # height to flatten to, a line just begun, the last place
+        self.ends = []                       # ends of the lines drawn so far, which the next can snap to
+        self.before = self.cover = None      # while a stroke is drawn: the heights before it, and what it has covered
         self.setCursor(Qt.CursorShape.CrossCursor)
+
+    def amount(self):
+        return self.thickness / 4 if self.brush.amount is None else self.brush.amount
 
     def set(self, sculpt, relief):
         """sculpt: the part being drawn. relief: pattern without it."""
@@ -579,7 +606,8 @@ class TileCanvas(QWidget):
 
     def paintEvent(self, _):
         p = QPainter(self)
-        a = np.ascontiguousarray(height_image(self.relief + self.h)[:, ::-1].transpose(1, 0, 2))
+        h = self.relief + self.h
+        a = np.ascontiguousarray(height_image(h, span=max(2 * self.thickness, 2 * np.abs(h).max()))[:, ::-1].transpose(1, 0, 2))
         im = QImage(a.data, a.shape[1], a.shape[0], 3 * a.shape[1], QImage.Format.Format_RGB888)
         b = self._box()
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
@@ -588,59 +616,130 @@ class TileCanvas(QWidget):
                 p.setOpacity(1 if i == j == 0 else .35)
                 p.drawImage(b.translated(i * b.width(), j * b.height()), im)
         p.setOpacity(1)
-        if self.grid:
+        if self.brush.grid:
             p.setPen(QPen(theme.q("muted"), .7, Qt.PenStyle.DotLine))
-            for k in range(1, self.grid):
-                x, y = b.left() + k * b.width() / self.grid, b.top() + k * b.height() / self.grid
+            for k in range(1, self.brush.grid):
+                x, y = b.left() + k * b.width() / self.brush.grid, b.top() + k * b.height() / self.brush.grid
                 p.drawLine(QPointF(x, b.top()), QPointF(x, b.bottom()))
                 p.drawLine(QPointF(b.left(), y), QPointF(b.right(), y))
         p.setPen(QPen(theme.q("accent"), 1.5))
         p.drawRect(b)
-        if self.at is not None:
-            u, v = self._uv(self.at)
-            c = QPointF(b.left() + u * b.width(), b.bottom() - v * b.height())
-            r = self.radius * b.width()
-            p.setPen(QPen(theme.q("text"), 1))
-            p.setClipRect(b)                            # the ring wraps round the edges, as the brush does
+        if self.at is None:
+            return
+        to = lambda q: QPointF(b.left() + q[0] * b.width(), b.bottom() - q[1] * b.height())
+        at, r = self._snapped(self._uv(self.at)), self.brush.radius * b.width()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(theme.q("text"), 1, Qt.PenStyle.SolidLine if self.brush.hard else Qt.PenStyle.DashLine))
+        p.setClipRect(b)                                # the rim wraps round the edges, as the brush does
+        for q in [at] + ([self.first] if self.first is not None else []):
             for i in (-1, 0, 1):
                 for j in (-1, 0, 1):
-                    p.drawEllipse(c + QPointF(i * b.width(), j * b.height()), r, r)
-            p.setClipping(False)
+                    c = to(q) + QPointF(i * b.width(), j * b.height())
+                    if self.brush.square:
+                        p.drawRect(QRectF(c.x() - r, c.y() - r, 2 * r, 2 * r))
+                    else:
+                        p.drawEllipse(c, r, r)
+        p.setClipping(False)
+        if self.first is not None:
+            p.setPen(QPen(theme.q("accent"), 2))
+            p.drawLine(to(self.first), to(at))
+        p.setPen(theme.q("text"))
+        p.drawText(QRectF(b.left(), b.bottom() + 2, b.width(), 20), Qt.AlignmentFlag.AlignLeft,
+                   f"Under the brush: {height_at(h, *at) * 1000:+.3g} mm from the layer's own level")
 
+    # ------------------------------------------------------------ places
     def _uv(self, at):
+        """A widget position in tile sides from the lower left corner. Below 0 and above 1 are the neighbours."""
         b = self._box()
-        u, v = (at.x() - b.left()) / b.width() % 1, (b.bottom() - at.y()) / b.height() % 1
-        if self.snap:
-            u, v = snap(u, self.grid), snap(v, self.grid)
-        return u, v
+        return np.array([(at.x() - b.left()) / b.width(), (b.bottom() - at.y()) / b.height()])
 
-    def _stroke(self, e):
-        u, v = self._uv(e.position())
-        self.h = brush(self.h + self.relief, u, v, self.radius, self.amount, self.mode, self.level) - self.relief
+    def _snapped(self, q):
+        if not self.brush.snap:
+            return q
+        if self.brush.line and self.ends:
+            d = [np.linalg.norm(q - e) for e in self.ends]
+            if min(d) * self._box().width() < 9:
+                return self.ends[int(np.argmin(d))]
+        return snap(q, self.brush.grid)
+
+    # ------------------------------------------------------------ strokes
+    def _begin(self):
+        self.started.emit()
+        self.before, self.cover = self.h + self.relief, np.zeros(self.h.shape)
+
+    def _along(self, a, b):
+        """The stroke goes on from a to b."""
+        n = self.h.shape[0]
+        P = np.linspace(a, b, int(2 * n * np.linalg.norm(b - a)) + 2)
+        if not self.brush.line:
+            P = np.unique(np.array([self._snapped(q) for q in P]), axis=0)
+        self.cover = np.maximum(self.cover, footprint(n, P, self.brush.radius, self.brush.square, self.brush.hard))
+        self.h = sculpted(self.before, self.cover, self.amount(), self.brush.mode, self.level) - self.relief
         self.update()
-        self.previewed.emit(self.h.copy())
+
+    def _end(self):
+        self.before = self.cover = None
+        self.sculpted.emit(self.h.copy())
+
+    def _line_to(self, q):
+        a, self.first = self.first, None
+        self._begin()
+        self.level = height_at(self.before, *a)
+        self._along(a, q)
+        self.ends = [*self.ends, a, q][-40:]
+        self._end()
+
+    def drop_line(self):
+        """Forget the first point of a line. True if there was one."""
+        had, self.first = self.first is not None, None
+        self.update()
+        return had
 
     def whole(self, level):
         """The whole tile brought to one height (m): 0 flattens it."""
+        self.started.emit()
         self.h = np.full_like(self.h, level) - self.relief
         self.update()
         self.sculpted.emit(self.h.copy())
 
     def mousePressEvent(self, e):
-        self.started.emit()
-        u, v = self._uv(e.position())
-        self.level = height_at(self.h + self.relief, u, v) if self.mode == "flatten" else None
-        self._stroke(e)
+        if e.button() != Qt.MouseButton.LeftButton:
+            self.drop_line()
+            return
+        self.at = e.position()
+        q = self._uv(self.at)
+        if self.brush.line:
+            if self.first is None:
+                self.first, self.fresh = self._snapped(q), True
+            else:
+                self.fresh = False
+            self.update()
+            return
+        self._begin()
+        self.level = height_at(self.before, *self._snapped(q))
+        self.last = q
+        self._along(q, q)
+        self.previewed.emit(self.h.copy())
 
     def mouseMoveEvent(self, e):
         self.at = e.position()
-        if e.buttons():
-            self._stroke(e)
+        q = self._uv(self.at)
+        self.pointed.emit(tuple(self._snapped(q)))
+        if self.before is not None:
+            self._along(self.last, q)
+            self.last = q
+            self.previewed.emit(self.h.copy())
         self.update()
 
     def mouseReleaseEvent(self, e):
-        self.sculpted.emit(self.h.copy())
+        if self.before is not None:
+            self._end()
+        elif self.brush.line and self.first is not None and e.button() == Qt.MouseButton.LeftButton:
+            q = self._snapped(self._uv(e.position()))
+            if not self.fresh or np.linalg.norm(q - self.first) * self._box().width() > 6:   # a second click, or a drag
+                self._line_to(q)
 
     def leaveEvent(self, e):
         self.at = None
+        self.pointed.emit(None)
         self.update()

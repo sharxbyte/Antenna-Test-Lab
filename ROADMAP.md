@@ -129,7 +129,7 @@ From the user's test of v0.1.5 and their answers (2026-12-14). Each item gives w
 **Virtual radar test chamber**
 
 - [ ] Live turntable previews for the whole model, geometry only, and an isolated material tile. *Now: Radar Test previews one angle after each change and scans the turntable on request, in a 20 m chamber with the model fitted to a centred 1 m test volume. The tile stands upright, face on to the radar at 0°. Results that go stale during a calculation are discarded.*
-- [ ] The chamber map with phase, so the fringes where the wave and the echo meet show, on more than one level, and with the power that passes into the model followed inside. *Now: Map the chamber adds the two as powers on the level plane through the model, marks the shadow, and the model can be coloured by the share each face absorbs (tested against the radar equation and a Salisbury screen).*
+- [ ] The chamber map with phase, so the fringes where the wave and the echo meet show, on more than one level, and with the power that passes into the model followed inside. *Now: Sharpen room colours adds the two as powers on the level plane through the model, marks the shadow, and the model can be coloured by the share each face absorbs (tested against the radar equation and a Salisbury screen).*
 
 - [ ] Johansen's correction for finite-length strips on flat faces
 - [ ] Coated edges, using impedance-wedge coefficients. *Now: approximated and labelled.*

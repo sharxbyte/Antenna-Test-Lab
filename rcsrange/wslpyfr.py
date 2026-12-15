@@ -50,13 +50,17 @@ def _wsl(args, distro=None, timeout=60, run=subprocess.run, script=None):
     """Run in a distribution. A script goes to `bash -s` on stdin: Windows quoting would mangle it as an argument."""
     cmd = ["wsl.exe"] + (["-d", distro] if distro else []) + ["--", *args]
     data = script.replace("\r\n", "\n").encode("utf-8") if script is not None else None
-    r = run(cmd, input=data, capture_output=True, timeout=timeout, creationflags=FLAGS)
+    # never this program's own stdin: without a console it has none, and Windows then says "The handle is invalid"
+    r = run(cmd, capture_output=True, timeout=timeout, creationflags=FLAGS, **({"stdin": subprocess.DEVNULL} if data is None else {"input": data}))
     return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
 
 
 def distros(run=subprocess.run):
     """Installed WSL distributions, the default first."""
-    r = run(["wsl.exe", "--list", "--quiet"], capture_output=True, timeout=30, creationflags=FLAGS)
+    try:
+        r = run(["wsl.exe", "--list", "--quiet"], stdin=subprocess.DEVNULL, capture_output=True, timeout=30, creationflags=FLAGS)
+    except FileNotFoundError:                             # WSL itself is not installed
+        return []
     if r.returncode != 0:
         return []
     return [n for n in r.stdout.decode("utf-16-le", "replace").replace("\x00", "").split() if n]

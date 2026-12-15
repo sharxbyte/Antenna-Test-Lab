@@ -78,7 +78,7 @@ class Wsl(Runner):
         exe = shutil.which("wsl")
         if not exe:
             return False, "WSL is not installed"
-        r = self._run([exe, "--list", "--quiet"], capture_output=True, timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        r = self._run([exe, "--list", "--quiet"], stdin=subprocess.DEVNULL, capture_output=True, timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         names = [n for n in r.stdout.decode("utf-16-le", "replace").replace("\x00", "").split() if n] if r.returncode == 0 else []
         if not names:
             return False, "WSL has no Linux distribution installed"
@@ -196,7 +196,7 @@ def kill_tree(p):
     if p.poll() is not None:
         return
     if sys.platform == "win32":
-        subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True,
+        subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], stdin=subprocess.DEVNULL, capture_output=True,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     else:
         os.killpg(p.pid, signal.SIGKILL)

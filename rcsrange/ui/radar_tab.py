@@ -1,34 +1,38 @@
 """A turntable radar view for whole models and isolated material tiles."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import QHBoxLayout, QSplitter, QVBoxLayout, QWidget
 
-from .. import chamber, openings, stealth
+from .. import chamber, openings, sphere, stealth
 from ..materials import PEC
 from ..model import Model
 from ..rcs import Body, direction, scatter
 from ..simulate import Cancelled
 from ..stack import Stack, flat_response
 from . import markers, theme
-from .plots import ColourKey, StealthScale, XYPlot
+from .plots import RADAR, ColourKey, StealthScale, XYPlot, radar_colours, radar_db
 from .view3d import View3D
 from .widgets import Choice, Number, Panel, button, check, label, remember, row
 
 TEST_VOLUME_SIDE = 1.0
-HEAT = ("s5", "s4", "s3", "s2", "s1")            # lowest fifth first, for the scan ring and the chamber map
+RING = len(RADAR)                          # the colours the ring of the turntable plot is drawn in, weakest first
+ECHO_WORDS = ["40 dB below or less (1/10,000)", "20 dB below (1/100)", "Strongest"]      # along the echo gradient
 
 
 POLS = [("Vertical", "V"), ("Horizontal", "H"), ("Circular, same sense (air traffic)", "CS"), ("Circular, opposite sense", "CO")]
 
 
+BALL_POINTS = 2500                         # directions the spiky ball is worked out in
+BALL_SPAN = 50.0                           # dB from its surface to its longest spike
 TURN_STEP = 10.0                           # degrees between the turntable animation's stored previews
 
 
 def echo_rgb(share):
     """Colours for each face's echo on the radar map, in dB: the strongest face white, 40 dB below it black."""
-    from .plots import radar_colours, radar_db
     return radar_colours(radar_db(share)[0])
 
 
@@ -60,6 +64,9 @@ class RadarTestTab(QWidget):
         self.last = None                   # (words of the last preview, of the last scan) shown as out of date after a change
         self.full = None                   # (angle, sigma of the full-size model) of the last preview
         self.sweep = None                  # dict of the last turntable scan
+        self.profile = None                # sphere.all_directions of the model, worked out with the scan
+        self.shown = "ball"                # what the view shows once there is a profile: "ball" or "room"
+        self._ball = None                  # (centre, tips, triangles, levels) of the ball as drawn, to read under the mouse
         self.field = None                  # chamber.field_map for the settings it was made with
         self.taken = None                  # (angle, chamber.absorbed) after a preview
         self.colour = "echo"
@@ -81,6 +88,7 @@ class RadarTestTab(QWidget):
         self._room_cube = None
         self._room_edges = None
         self.view.moved.connect(self.draw_chamber)
+        self.view.hovered.connect(self.read_ball)
 
         # what the tests found, under the view: three columns across the whole width (ROADMAP 0.4)
         self.echo_now = label("", wrap=True)
@@ -157,22 +165,30 @@ class RadarTestTab(QWidget):
 
     def set_value(self, key, value):
         setattr(self, key, value)
-        self.invalidate()
+        self.invalidate(key)
         if (model := self.selected_model()) is not None:
             self.material_note.setText(self.material_summary(model))
         self.update_scale_note()
         self.draw()
         self.preview_timer.start()
 
-    def invalidate(self):
+    def invalidate(self, changed=None):
+        """Drop what the changed setting touches. The echo from all sides does not depend on the angle shown, nor on the room
+        or the scale the model is drawn at, so it is kept when only those change."""
         self.stop_turning()
-        self.turns = None
+        if changed != "angle":
+            self.turns = None
+        if changed in ("angle", "model_scale") or str(changed).startswith(("chamber_", "pedestal_")):
+            self.last = (self.echo_now.text(), "") if self.result is not None else self.last
+            self.result = self.full = self.field = self.taken = None
+            return
         if self.result is not None or self.sweep is not None:     # shown, marked out of date, until the new figures come
             self.last = (self.echo_now.text() if self.result is not None else self.last[0] if self.last else "",
                          self.scan_out.text() if self.sweep is not None else self.last[1] if self.last else "")
         self.result = None
         self.full = None
         self.sweep = None
+        self.profile = None
         self.field = None
         self.taken = None
         self.plot.set(np.zeros(0), [], "", "")
@@ -308,16 +324,29 @@ class RadarTestTab(QWidget):
 
         self.panel.head("Run")
         self.panel.field("Turntable angle", self.angle_w)
+        self.shown_pick = Choice([("Echo from all sides, as a spiky ball", "ball"), ("Echo at this angle, on model and room", "room")],
+                                 self.shown, self.show_as)
+        self.panel.field("Show", self.shown_pick).setToolTip(
+            "The ball appears once you have pressed Echo from all sides. Until then the view shows the echo at this angle")
         if self.mode != "geometry":
             self.panel.field("Colour the model by", self.colour_pick)
-        self.panel.add(row(button("Preview this angle", self.preview), button("Scan turntable", self.scan)))
-        self.turn_b = button("Turn the model", self.toggle_turning, checkable=True)
+        now = button("Echo at this angle", lambda: self.show_as("room", self.preview))
+        now.setToolTip("Quick view: works out how strongly the model reflects the radar at the turntable angle above, and colours the model "
+                       "and the room by it. This runs by itself after every change")
+        all_round = button("Echo from all sides", self.scan)
+        all_round.setToolTip("Full view: works out the echo toward every direction, above and below too, and draws it as a ball round the model with "
+                             "spikes: the longer and hotter the spike, the stronger the echo that way. Also plots the echo round the turntable")
+        self.panel.add(row(now, all_round))
+        self.turn_b = button("Spin the model", self.toggle_turning, checkable=True)
         self.turn_b.setChecked(self.turn_timer.isActive())
-        self.turn_b.setToolTip(f"The turntable turns through 360°: the faces' colours and the reflection in the room follow it. "
-                               f"A preview every {TURN_STEP:g}° is worked out once, then played without more calculation")
-        self.panel.add(row(button("Map the chamber", self.map_chamber), self.turn_b))
-        self.panel.add(label("The map shows the power across the room on a level plane through the model, at this angle: the radar's wave and "
-                             "the model's echo, added without their phase. Grey points lie in the model's shadow, where only the echo is counted.", "muted"))
+        self.turn_b.setToolTip(f"Plays the model turning through 360°, with the colours on it and in the room following. Press again to stop. "
+                               f"The echo at every {TURN_STEP:g}° is worked out once, then played without more calculation")
+        sharper = button("Sharpen room colours", lambda: self.show_as("room", self.map_chamber))
+        sharper.setToolTip("Works out the reflection on the floor, walls and level plane again in finer steps, at this angle. "
+                           "The quick version shown after each change is coarser")
+        self.panel.add(row(self.turn_b, sharper))
+        self.panel.add(label("The colours in the room show where the model sends the radar's wave: on the floor, the walls and a level plane "
+                             "through the model. Grey lies in the model's shadow.", "muted"))
         self.material_note.setText(self.material_summary(model))
 
     def analysis_model(self, scale=1.0):
@@ -360,6 +389,17 @@ class RadarTestTab(QWidget):
     def set_colour(self, value):
         self.colour = value
         self.draw()
+
+    def show_as(self, what, then=None):
+        """Show the spiky ball or the colours on the model and in the room, then run `then`."""
+        self.shown = what
+        self.shown_pick.fill([(self.shown_pick.itemText(i), self.shown_pick.itemData(i)) for i in range(self.shown_pick.count())], what)
+        self.draw()
+        if then is not None:
+            then()
+
+    def ball_on(self):
+        return self.shown == "ball" and self.profile is not None
 
     def material_summary(self, model):
         if self.mode == "geometry":
@@ -410,7 +450,7 @@ class RadarTestTab(QWidget):
             return r, taken, float(r.sigma[0]), {**m, "x": m["x"] * k, "y": m["y"] * k, "coarse": True}
 
         self.win.start(run, lambda result: self.accept_if_current(key, self.accept_preview, *result, angle),
-                       "Calculating radar preview")
+                       "Working out the echo at this angle")
 
     def scan(self):
         self.preview_timer.stop()
@@ -419,27 +459,39 @@ class RadarTestTab(QWidget):
             return
         model, stacks = self.analysis_model()
         angles, f, pol, bounces = np.linspace(-180, 180, 73), self.frequency, self.pol, self.bounces
-        key = self.calculation_key()
-
+        key = self.scan_key()
         card = self.win.p.use_gpu()                    # the graphics card first; the processor without one
+        q = self.win.p.snapshot()                      # the same project with only the model tested, for the ball
+        q.models, q.calc = [replace(model, stacks=stacks)], dict(q.calc, edges=True, bounces=bounces)
 
         def run(progress, stop):
             # every angle in one call: the body, its tables and the card's ray tracer are set up once, not 73 times
             def tick(x):
                 if stop():
                     raise Cancelled()
-                progress(x)
+                progress(.1 * x)
             r = scatter(Body.of(model), f, direction(angles, 0), pol=pol, stacks=stacks, edges=True, bounces=bounces, gpu=card,
                         progress=tick)
             sigma = np.asarray(r.sigma, float)
             diffuse = np.asarray(r.diffuse, float) if r.diffuse is not None else np.zeros(len(angles))
-            progress(1.0)
-            return dict(angles=angles, sigma=sigma, edges=np.asarray(r.edge_only, float), diffuse=diffuse, full=sigma)
+            ball = sphere.all_directions(q, model.id, f, pol=pol, points=BALL_POINTS, progress=lambda x: progress(.1 + .9 * x), stop=stop)
+            return dict(angles=angles, sigma=sigma, edges=np.asarray(r.edge_only, float), diffuse=diffuse, full=sigma), ball
 
-        self.win.start(run, lambda result: self.accept_if_current(key, self.accept_scan, result),
-                       "Scanning radar turntable")
+        def done(result):
+            if self.scan_key() != key:
+                self.win.message("Radar result discarded because test settings changed during calculation", "warn")
+                return
+            self.profile = result[1]
+            self.accept_scan(result[0])
+            self.show_as("ball")
+        self.win.start(run, done,
+                       "Working out the echo from all sides")
 
     # ------------------------------------------------------------ turntable animation
+    def scan_key(self):
+        """The settings the echo from all sides depends on: not the angle shown, the room or the scale drawn at."""
+        return self.calculation_key()[:4] + (self.pol, self.bounces)
+
     def turn_key(self):
         """The settings a turntable animation was made for: every setting but the angle shown."""
         k = self.calculation_key()
@@ -539,12 +591,12 @@ class RadarTestTab(QWidget):
         def run(progress, stop):
             m = chamber.field_map(model, stacks, f, angle, room, pol=pol, bounces=bounces, progress=progress, stop=stop, gpu=card)
             return {**m, "x": m["x"] * k, "y": m["y"] * k}
-        self.win.start(run, lambda result: self.accept_if_current(key, self.accept_map, result), "Mapping the radar chamber")
+        self.win.start(run, lambda result: self.accept_if_current(key, self.accept_map, result), "Sharpening the room colours")
 
     def accept_map(self, field):
         self.field = field
         self.draw()
-        self.win.message("Chamber mapped")
+        self.win.message("Room colours sharpened")
 
     def accept_preview(self, result, taken, full, field, angle):
         if self.field is None or self.field.get("coarse"):    # a full map pressed for is kept until settings change
@@ -571,7 +623,7 @@ class RadarTestTab(QWidget):
     def sweep_bins(self):
         db = stealth.db(self.sweep["sigma"])
         lo, hi = float(db.min()), float(db.max())
-        return np.clip(((db - lo) / max(hi - lo, 1e-9) * 5).astype(int), 0, 4), lo, hi
+        return np.clip(((db - lo) / max(hi - lo, 1e-9) * RING).astype(int), 0, RING - 1), lo, hi
 
     def draw(self):
         self.view.remove("r_")
@@ -600,53 +652,90 @@ class RadarTestTab(QWidget):
                               [test_half, test_half, -test_half], [-test_half, test_half, -test_half],
                               [-test_half, -test_half, test_half], [test_half, -test_half, test_half],
                               [test_half, test_half, test_half], [-test_half, test_half, test_half]])
-        key = []
+        key, on_model = [], False
         if self.mode != "tile":
             self.view.lines("r_test_volume", test_cube, edges, "muted", .7, .35)
         if self.colour == "absorbed" and self.mode != "geometry" and self.taken and self.taken[0] == self.angle:
             self.view.mesh("r_model", v, F, rgb=absorbed_rgb(self.taken[1]["per_face"]), opacity=.96)
-            key.append(("Model: share of the power falling on each face that its layers absorb",
-                        [(_hex(absorbed_rgb(np.array([0.0]))[0]), "None absorbed"), (_hex(absorbed_rgb(np.array([.5]))[0]), "Half"),
-                         (_hex(absorbed_rgb(np.array([1.0]))[0]), "All absorbed"), (_hex(absorbed_rgb(np.array([np.nan]))[0]), "No layer on the face")]))
+            ends = [_hex(c) for c in absorbed_rgb(np.array([0.0, .5, 1.0, np.nan]))]
+            key.append(("Model: how much of the radar's power its layers absorb",
+                        [(ends[:3], ["None", "Half", "All"]), (ends[3], "No layer on the face")]))
         elif self.result and self.result[0] == self.angle and self.result[1].face_share is not None \
                 and len(self.result[1].face_share) == len(F):
             share = self.result[1].face_share
             self.view.mesh("r_model", v, F, rgb=echo_rgb(share), opacity=.96)
-            from .plots import radar_colours
-            ends = radar_colours(np.array([0.0, .5, 1.0]))
-            key.append(("Model: each face's echo at this angle, in dB below the strongest face",
-                        [(_hex(ends[0]), "40 dB below or less"), (_hex(ends[1]), "20 dB below"),
-                         (_hex(ends[2]), f"Strongest ({100 * float(share.max()):.2g}% of the echo)")]))
+            on_model = True
         else:
             self.view.mesh("r_model", v, F, "mesh", opacity=.96)
-            key.append(("Model", [("mesh", "Not coloured: preview an angle to colour it by its echo")]))
         turntable_radius = self.pedestal_radius * view_scale
         circle = np.c_[turntable_radius * np.cos(np.linspace(0, 2 * np.pi, 96)),
                        turntable_radius * np.sin(np.linspace(0, 2 * np.pi, 96)),
                        np.full(96, -.5 * TEST_VOLUME_SIDE * view_scale)]
         self.view.lines("r_turntable", circle, np.c_[np.arange(95), np.arange(1, 96)], "muted", 2, .8)
         self.draw_radar(wx, view_scale)
-        key.append(("Chamber", [("accent", "Radar dish, facing the model"), ("s2", "Radar beam"),
-                                ("muted", "1 m test volume and turntable" if self.mode != "tile" else "Turntable")]))
+        balls, self._ball = self.ball_on(), None
+        if balls:
+            key.insert(0, self.draw_ball(v))
         self.view.corner_text("tl", f"{self.chamber_width:g} × {self.chamber_depth:g} × {self.chamber_height:g} m virtual chamber")
         self.view.corner_text("br", f"{self.frequency / 1e9:g} GHz · {self.angle:g}° · {self.mode}")
-        if self.sweep is not None:
+        if self.sweep is not None and not balls:
             angles = self.sweep["angles"]
             bins, lo, hi = self.sweep_bins()
             pts = np.c_[.9 * wx * np.cos(np.radians(angles)), .9 * dy * np.sin(np.radians(angles)), np.zeros(len(angles))]
-            for i, name in enumerate(HEAT):
-                self.view.points(f"r_heat{i}", pts[bins == i], name, 9)
-            step = (hi - lo) / 5
-            key.append(("Ring: echo of the scan at each turntable angle, in fifths of its span, dBsm",
-                        [(name, f"{lo + i * step:.1f} to {lo + (i + 1) * step:.1f}") for i, name in enumerate(HEAT)]))
-        if self.field is not None:
-            key.append(self.draw_room_light(self.field, view_scale, wx, dy, hz))
+            for i, colour in enumerate(RADAR):
+                self.view.points(f"r_heat{i}", pts[bins == i], colour, 9)
+            key.append(("Ring round the model: the echo at each turntable angle",
+                        [(RADAR, [f"{lo:.1f} dBsm", f"{(lo + hi) / 2:.1f}", f"{hi:.1f} dBsm"])]))
+        room_lit = self.field is not None and not balls                  # the ball is the view of all sides: the room stays dark
+        if room_lit:
+            shade = self.draw_room_light(self.field, view_scale, wx, dy, hz)
+        if (on_model and not balls) or room_lit:                         # one gradient: both use the same colours and span
+            what = [w for w, on in (("on the model", on_model), ("in the room", room_lit)) if on]
+            key.insert(0, ("Strength of the echo " + " and ".join(what) + (", each against its own strongest point" if len(what) > 1 else ""),
+                           [(RADAR, ECHO_WORDS)] + ([(shade, "In the model's shadow")] if room_lit else [])))
         self.key.set(key)
         self.show_outputs()
-        framed = (model.id, self.mode)
-        if self.framed != framed:                                        # the model and the radar, not the whole room
+        framed = (model.id, self.mode, balls)
+        if self.framed != framed and balls:
+            self.view.look(self._ball[0], 3.4 * self._ball[5], -38, 24)
+            self.framed = framed
+        elif self.framed != framed:                                      # the model and the radar, not the whole room
             self.view.look([.46 * wx, 0, 0], max(1.6 * wx, 4 * test_half), -38, 24)
             self.framed = framed
+        self.view.redraw()
+
+    def draw_ball(self, v):
+        """The echo toward every direction: a ball that encloses the model as drawn, v, with a spike toward each direction. It
+        turns with the model and may reach past the room. Returns its part of the key."""
+        r = self.profile
+        lv = sphere.level(r, r["sigma"])
+        top = float(lv.max())
+        lo = max(float(lv.min()), top - BALL_SPAN)
+        x = np.clip((lv - lo) / max(top - lo, 1e-9), 0, 1)
+        centre = (v.min(0) + v.max(0)) / 2
+        ball = 1.1 * float(np.linalg.norm(v - centre, axis=1).max())
+        rise = 1.8 * ball
+        a = -np.radians(self.angle)
+        dirs = r["dirs"] @ np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]]).T
+        V, F, tip = sphere.spiky(dirs, r["tris"], x, ball, rise)
+        self.view.mesh("r_ball", centre + V, F, rgb=radar_colours(x)[tip])
+        self._ball = (centre, centre + dirs * (ball + rise * x)[:, None], r["tris"], lv, r["dirs"], ball + rise)
+        return ("Spiky ball: the echo toward each direction. The ball's surface is the weakest, the longest spikes the strongest",
+                [(RADAR, [f"{lo:.1f} dBsm" + (" or less" if lv.min() < lo else ""), f"{(lo + top) / 2:.1f}", f"{top:.1f} dBsm"])])
+
+    def read_ball(self, at):
+        """The direction and echo of the spike under the mouse."""
+        if self._ball is None:
+            return
+        from .studies import Studies
+        _, P, T, lv, d, _ = self._ball
+        got = Studies._hit(*self.view.ray(at), P, T)
+        words = "Point at a spike to read it"
+        if got is not None:
+            i = int(T[got[0]][np.argmax([1 - got[1] - got[2], got[1], got[2]])])
+            az, el = sphere.angles(d[i])
+            words = f"Seen from {az[0]:.0f}° round, {el[0]:.0f}° up: {lv[i]:.1f} dBsm ({10 ** (lv[i] / 10):.3g} m²)"
+        self.view.corner_text("tl", words, "text", 13)
         self.view.redraw()
 
     def draw_radar(self, wx, view_scale):
@@ -677,19 +766,19 @@ class RadarTestTab(QWidget):
         elif self.last and self.last[0]:
             self.echo_now.setText("Out of date, until the new preview: " + self.last[0])
         else:
-            self.echo_now.setText("Preview an angle to see its echo.")
+            self.echo_now.setText("The echo at this angle appears here.")
         if self.sweep is not None:
             a, s = self.sweep["angles"], db(self.sweep["sigma"])
             lin = np.mean(self.sweep["sigma"])
-            self.scan_out.setText(f"Scan of {where}: highest {s.max():.1f} dBsm at {a[np.argmax(s)]:g}°, "
+            self.scan_out.setText(f"From all sides, {where}: highest {s.max():.1f} dBsm at {a[np.argmax(s)]:g}°, "
                                   f"mean {db(lin):.1f} dBsm, lowest {s.min():.1f} dBsm at {a[np.argmin(s)]:g}°.")
         elif self.last and self.last[1]:
-            self.scan_out.setText("Out of date: scan again for these settings. " + self.last[1])
+            self.scan_out.setText("Out of date, press Echo from all sides again: " + self.last[1])
         else:
-            self.scan_out.setText("Scan the turntable for the echo at every angle.")
+            self.scan_out.setText("Press Echo from all sides for the echo at every angle.")
         if self.field is not None:
             echo = np.nanmax(self.field["scattered"])
-            self.map_out.setText(f"Chamber map: the model's echo is at most {echo:.1f} dB of the radar's wave at the model; "
+            self.map_out.setText(f"In the room, the model's echo is at most {echo:.1f} dB of the radar's wave at the model; "
                                  f"{int(self.field['shadow'].sum())} points lie in its shadow.")
         else:
             self.map_out.setText("")
@@ -708,9 +797,9 @@ class RadarTestTab(QWidget):
         now = self.full[1] if self.full and self.full[0] == self.angle else None
         span = (float(db(self.sweep["full"]).min()), float(db(self.sweep["full"]).max())) if self.sweep is not None else None
         self.stealth_scale.set(stealth.levels(), None if now is None else float(db(now)), span,
-                               "▲ this angle    ▬ range of the scan")
+                               "▲ this angle    ▬ range from all sides")
         if now is None:
-            self.verdict.setText("Preview an angle to place the model on the scale.")
+            self.verdict.setText("The model is placed on the scale once its echo is worked out.")
         else:
             ball = stealth.metal_ball(side)
             self.verdict.setText(f"At {self.angle:g}°: {db(now):.1f} dBsm at full size. {stealth.verdict(now)} "
@@ -718,7 +807,7 @@ class RadarTestTab(QWidget):
                                  f"{abs(db(now) - db(ball)):.1f} dB {'less' if now < ball else 'more'}.")
         if self.sweep is not None:
             worst = float(self.sweep["full"].max())
-            self.verdict.setText(self.verdict.text() + f"\nWorst angle of the scan: {db(worst):.1f} dBsm. {stealth.verdict(worst)}")
+            self.verdict.setText(self.verdict.text() + f"\nWorst of all sides: {db(worst):.1f} dBsm. {stealth.verdict(worst)}")
         limit = next(x[1] for x in stealth.levels() if x[3] == "limit")
         self.stealth_note.setText(
             f"Effective stealth here means an echo at full size of {limit:g} dBsm or less, the program's default limit and the "
@@ -737,8 +826,7 @@ class RadarTestTab(QWidget):
     def draw_room_light(self, f, view_scale, wx, dy, hz):
         """The model's reflection on the level plane, the floor and the four walls, on the radar colour map: the bistatic
         echo toward each point (sigma toward its bearing, over 4 pi r^2), in dB below the strongest point. Walls use the
-        echo in the level plane at each point's bearing: the scan is level, so heights are approximate. Returns the key."""
-        from .plots import RADAR, radar_colours
+        echo in the level plane at each point's bearing: the scan is level, so heights are approximate. Returns the shadow's colour."""
         k = self.model_scale if self.whole() else 1.0
         level = f["scattered"]
         walls = []
@@ -771,10 +859,7 @@ class RadarTestTab(QWidget):
         self.view.mesh("r_floor", floor, grid(n, n), rgb=rgb, opacity=.9, light=False, smooth=True)
         for j, (P, lv) in enumerate(walls):
             self.view.mesh(f"r_wall{j}", P * view_scale, grid(nu, nz), rgb=radar_colours(t(lv.ravel())), opacity=.55, light=False, smooth=True)
-        stops = len(RADAR) - 1
-        return ("The model's reflection on the level plane, floor and walls, dB below the strongest point" + (" (preview, 6° apart)" if f.get("coarse") else ""),
-                [(_hex(radar_colours(np.array([(i + .5) / stops]))[0]), f"{-40 + 40 * i / stops:.0f} to {-40 + 40 * (i + 1) / stops:.0f} dB")
-                 for i in range(stops)] + [(_hex(shade), "In the model's shadow")])
+        return _hex(shade)
 
     def draw_chamber(self, *_):
         if self._room_cube is None or self._room_edges is None:

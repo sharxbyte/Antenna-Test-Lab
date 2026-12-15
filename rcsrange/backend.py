@@ -76,7 +76,7 @@ def _tool(name, extra=()):
 
 def _run(path, args, errors, run):
     try:
-        r = run([path, *args], capture_output=True, text=True, timeout=TIMEOUT,
+        r = run([path, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=TIMEOUT,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.TimeoutExpired) as e:
         errors.append(f"{Path(path).name}: {e}")

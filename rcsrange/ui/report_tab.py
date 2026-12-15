@@ -7,12 +7,15 @@ from PySide6.QtWidgets import QFileDialog, QHeaderView, QSlider, QSplitter, QTab
 
 from .. import report
 from ..const import C0, DEFAULT_RADAR_HZ
-from ..project import preset
+from ..project import Item, preset, presets
 from ..rcs import dbsm
 from .plots import Scale
+from .radar_tab import POLS
 from .studies import Studies
 from .view3d import View3D
 from .widgets import AnglePlot, Choice, Number, Panel, button, check, documents, label, remember, row
+
+TYPE, BY_HAND = "type:", "by hand"          # "Seen by": a published type by name, or a radar typed in; a number is one on the range
 
 
 class Table(QTableWidget):
@@ -41,7 +44,8 @@ class ReportTab(QWidget):
     def __init__(self, win):
         super().__init__()
         self.win = win
-        self.opt = dict(model=None, seen=None, sector="All round", elevation=0.0, round=False, **Studies.OPT)
+        self.opt = dict(model=None, seen=None, sector="All round", elevation=0.0, round=False, seen_freq=DEFAULT_RADAR_HZ, seen_pol="V",
+                        **Studies.OPT)
         self.studies, self.paint, self.seen_model = Studies(self), None, None
         self.top = QWidget(objectName="panel")
         self.tl = QVBoxLayout(self.top)
@@ -148,8 +152,8 @@ class ReportTab(QWidget):
         if p.model(self.opt["model"]) is None:
             self.opt["model"] = p.models[0].id if p.models else None
         em = p.emitters()
-        if p.item(self.opt["seen"]) is None:
-            self.opt["seen"] = em[0].id if em else None
+        if self.seen() is None:
+            self.opt["seen"] = em[0].id if em else BY_HAND
         while self.tl.count():
             self.tl.takeAt(0).widget().deleteLater()
 
@@ -158,11 +162,21 @@ class ReportTab(QWidget):
                 self.opt[k] = v
                 self.show_result()
             return f
-        seen = [(f"{e.name} ({self.band(e.freq, e.kind == 'sonar')})", e.id) for e in em] or [("10 GHz radar", None)]
+
+        def pick(v):
+            self.opt["seen"] = v
+            QTimer.singleShot(0, self.refresh)         # the frequency and polarization boxes come and go with "Set by hand"
+        types = sorted(presets(), key=lambda q: q["kind"] != "radar")
+        seen = ([(f"{e.name}, on the range ({self.band(e.freq, e.kind == 'sonar')})", e.id) for e in em]
+                + [(f"{q['kind'].capitalize()}: {q['name']}, {self.band((q['f_min'] + q['f_max']) / 2, q['kind'] == 'sonar')}", TYPE + q["name"])
+                   for q in types] + [("Radar set by hand", BY_HAND)])
+        hand = []
+        if self.opt["seen"] == BY_HAND:
+            hand = [Number(self.opt["seen_freq"], "GHz", 1e-9, .001, 1000, 4, fn=put("seen_freq")), Choice(POLS, self.opt["seen_pol"], put("seen_pol"))]
         self.go = button("Calculate", self.run, primary=True)
         self.go.setEnabled(bool(p.models))
         w = row(label("Model", wrap=False), Choice([(m.name, m.id) for m in p.models] or [("No model yet", None)], self.opt["model"], put("model")),
-                label("Seen by", wrap=False), Choice(seen, self.opt["seen"], put("seen")),
+                label("Seen by", wrap=False), Choice(seen, self.opt["seen"], pick), *hand,
                 label("From", wrap=False), Choice(list(report.SECTORS), self.opt["sector"], put("sector")),
                 label("Elevation", wrap=False), Number(self.opt["elevation"], "°", 1, -89, 89, 1, fn=put("elevation")), self.go, stretch=True)
         for c in w.findChildren(Choice):
@@ -170,17 +184,31 @@ class ReportTab(QWidget):
         self.tl.addWidget(w)
         self.show_result()
 
+    def seen(self):
+        """The radar or sonar the model is seen by: one on the range, a published type, or one set by hand. None if it is gone."""
+        s = self.opt["seen"]
+        if s == BY_HAND:
+            return Item(-1, "Radar set by hand", "radar", freq=self.opt["seen_freq"], pol=self.opt["seen_pol"])
+        if isinstance(s, str) and s.startswith(TYPE):
+            q = preset(s[len(TYPE):])
+            return q and Item(-1, q["name"], q["kind"], preset=q["name"], freq=(q["f_min"] + q["f_max"]) / 2, pol=q["pol"] or "V")
+        return self.p.item(s)
+
     @staticmethod
     def band(f, sonar):
         return f"{f / 1e3:.4g} kHz" if sonar else f"{f / 1e9:.4g} GHz"
 
     def key(self):
         o = self.opt
-        return f"{self.p.fingerprint()}|{o['model']}|{o['seen']}|{o['sector']}|{o['elevation']}"
+        return f"{self.p.fingerprint()}|{o['model']}|{self.seen_key()}|{o['sector']}|{o['elevation']}"
+
+    def seen_key(self):
+        o = self.opt
+        return f"{o['seen']} {o['seen_freq']:g} {o['seen_pol']}" if o["seen"] == BY_HAND else str(o["seen"])
 
     def density(self):
         """W/m2 arriving at the model from the chosen radar, or None when its power is not known."""
-        e = self.p.item(self.opt["seen"])
+        e = self.p.item(self.opt["seen"])              # only one on the range has a power and a distance
         obj = next((i for i in self.p.items if i.kind == "object" and i.model == self.opt["model"]), None)
         if e and e.kind == "radar" and e.sens["mode"] == "power" and obj:
             r = max(np.linalg.norm(np.subtract(e.pos, obj.pos)), 1.0)
@@ -189,7 +217,7 @@ class ReportTab(QWidget):
 
     def run(self):
         q, o, key = self.p.snapshot(), dict(self.opt), self.key()
-        e = q.item(o["seen"])
+        e = self.seen()
         dens = self.density()
 
         def fn(prog, stop):
@@ -305,7 +333,7 @@ class ReportTab(QWidget):
                                  + [f"{x['stack']}: {n}" for x in r["fast"] for n in x["notes"]])
             P.add(label("\n".join("• " + x + "." for x in more), "muted"))
         P.head("Methods, warnings and assumptions")
-        ps = preset(self.p.item(self.opt["seen"]).preset) if self.p.item(self.opt["seen"]) else None
+        ps = preset(self.seen().preset) if self.seen() else None
         notes = r["methods"] + r["warnings"] + ([f"Sensor type: {ps['confidence']}"] if ps else [])
         P.add(label("\n".join("• " + x for x in notes), "muted"))
 

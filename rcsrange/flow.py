@@ -22,15 +22,16 @@ from . import wind as W
 LOW, HIGH = .01, W.TOP              # below Mach 0.01 dynamic pressure nears the rounding of 32-bit numbers
 # Even cells need these counts: the ONERA M6 wing at Mach 0.84 (test_wind) gave lift 0.247, 0.242, 0.258 and 0.260 at
 # 0.3, 0.8, 1.5 and 2.5 million cells against 0.27 measured; 2.5 million takes about 7 s on a Radeon RX 7900 XTX.
-CELLS = {"Quick": 2.5e6, "Normal": 1.2e7, "Fine": 4e7}
+# More than 8 million bought nothing (measured 2026-12-14 on the same wing): lift .260, .272, .276, .271 and .277 at 2.5, 4, 6, 8
+# and 12 million, with pressure errors above of .136, .115, .089, .078 and .097, in 8, 15, 22, 34 and 65 s.
+CELLS = {"Quick": 2.5e6, "Normal": 4e6, "Fine": 8e6}
 # Grading inside the box round the model: spacing grows from the finest at its ends (nose, tail, tips) to this many times
 # that in the middle, along x, y and z. Off (1): on the swept test wing at 1.5 million cells, 2.5 and 2.0 gave lift 0.223,
 # 1.6 and 1.4 gave 0.243, and even cells 0.254 (quick method 0.279), as the middle of the box holds the leading edge of
 # the middle of the span. Cells grow only outside the box, toward the tunnel walls.
 GRADE = (1.0, 1.0, 1.0)
 STEPS = {"Quick": 2500, "Normal": 3000, "Fine": 4000}
-SLOW = 25                                 # times fewer cells without a graphics card: the card is about 100 times faster
-                                          # (2026-12-14), so a processor run takes about twice the card's time
+SLOW = 10                                 # times fewer cells without a graphics card, which is about 100 times faster (2026-12-14)
 G = 1.4
 STAGES = (.1918, .4929, 1.0)
 CFL = .8

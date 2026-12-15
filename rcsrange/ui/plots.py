@@ -442,7 +442,7 @@ class StealthScale(QWidget):
 
     def fit_height(self):
         """Tall enough for the rows of labels at the present width."""
-        self.setMinimumHeight(self.ROW * (max((x[3] for x in self.placed()), default=0) + 1) + 66)
+        self.setMinimumHeight(self.ROW * (max((x[3] for x in self.placed()), default=0) + 1) + 76)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -481,34 +481,60 @@ class StealthScale(QWidget):
             p.drawLine(QPointF(self.x(t), axis), QPointF(self.x(t), axis + 4))
             p.drawText(QRectF(self.x(t) - 30, axis + 12, 60, 14), CENTER, f"{t:g}")
         p.drawText(QRectF(10, axis + 26, self.width() - 20, 14), CENTER, "Echo at full size, dBsm")
-        p.drawText(QRectF(10, axis + 42, self.width() - 20, 14), LEFT, self.note)
+        p.drawText(QRectF(10, axis + 41, self.width() - 20, 19), LEFT, self.note)
 
 
 class ColourKey(QWidget):
-    """Rows of (colour, words) for what the 3D view shows: a colour is never the only clue."""
+    """What the colours in the 3D view mean: a title, then swatches with words, or a gradient with words under it."""
 
     def __init__(self):
         super().__init__()
         self.rows = []
 
+    @staticmethod
+    def lines(items):
+        """The items in lines: a gradient has a line of its own, swatches go three to a line."""
+        out = []
+        for colour, words in items:
+            if isinstance(colour, (list, tuple)):
+                out.append([(colour, words)])
+            elif out and len(out[-1]) < 3 and not isinstance(out[-1][0][0], (list, tuple)):
+                out[-1].append((colour, words))
+            else:
+                out.append([(colour, words)])
+        return out
+
     def set(self, rows):
-        """rows: [(title, [(colour key or None, text)])], one per coloured thing in the view."""
+        """rows: [(title, [(colour key or None, text) or ([colours, weakest first], [texts along the bar])])]."""
         self.rows = rows
-        self.setFixedHeight(8 + 18 * sum(1 + (len(items) + 2) // 3 for _, items in rows) if rows else 0)
+        self.setFixedHeight(8 + 18 * sum(1 + sum(2 if isinstance(line[0][0], (list, tuple)) else 1 for line in self.lines(items))
+                                         for _, items in rows) if rows else 0)
         self.update()
 
     def paintEvent(self, _):
         p = QPainter(self)
-        y, w = 4.0, (self.width() - 16) / 3
+        y, full = 4.0, self.width() - 16
+        w = full / 3
         for title, items in self.rows:
             p.setPen(theme.q("text"))
-            p.drawText(QRectF(8, y, self.width() - 16, 16), LEFT | MIDDLE, title)
+            p.drawText(QRectF(8, y - 1, full, 19), LEFT | MIDDLE, title)
             y += 18
-            for i, (colour, text) in enumerate(items):
-                x = 8 + w * (i % 3)
-                if colour:
-                    p.fillRect(QRectF(x, y + 3, 12, 10), theme.q(colour))
+            for line in self.lines(items):
                 p.setPen(theme.q("muted"))
-                p.drawText(QRectF(x + 16, y, w - 18, 16), LEFT | MIDDLE, text)
-                if i % 3 == 2 or i == len(items) - 1:
-                    y += 18
+                if isinstance(line[0][0], (list, tuple)):
+                    stops, words = line[0]
+                    g = QLinearGradient(8, 0, 8 + full, 0)
+                    for i, c in enumerate(stops):
+                        g.setColorAt(i / (len(stops) - 1), theme.q(c))
+                    p.fillRect(QRectF(8, y + 2, full, 13), g)
+                    p.drawRect(QRectF(8, y + 2, full, 13))
+                    for i, text in enumerate(words):
+                        al = LEFT if i == 0 else RIGHT if i == len(words) - 1 else CENTER
+                        p.drawText(QRectF(8, y + 17, full, 19), al | MIDDLE, text)
+                    y += 36
+                    continue
+                for i, (colour, text) in enumerate(line):
+                    if colour:
+                        p.fillRect(QRectF(8 + w * i, y + 3, 12, 10), theme.q(colour))
+                    p.drawText(QRectF(24 + w * i, y - 1, w - 18, 19), LEFT | MIDDLE, text)
+                y += 18

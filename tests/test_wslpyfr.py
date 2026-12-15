@@ -74,3 +74,19 @@ def test_every_pinned_package_has_a_wheel_when_built():
 def test_status_on_this_pc():
     s = P.status()
     assert s.ready, s.problems
+
+
+def test_a_program_without_a_console_can_still_ask_wsl():
+    """Windows refused to start wsl.exe ("The handle is invalid") when the program's own input was not a real handle."""
+    import ctypes
+    if sys.platform != "win32":
+        pytest.skip("Windows only")
+    k = ctypes.windll.kernel32
+    k.GetStdHandle.restype, k.SetStdHandle.argtypes = ctypes.c_void_p, (ctypes.c_ulong, ctypes.c_void_p)
+    old = k.GetStdHandle(0xFFFFFFF6)                      # STD_INPUT_HANDLE, -10
+    k.SetStdHandle(0xFFFFFFF6, 0x7FFC)
+    try:
+        assert isinstance(P.distros(), list)
+        assert P.status().distro or P.status().problems
+    finally:
+        k.SetStdHandle(0xFFFFFFF6, old)

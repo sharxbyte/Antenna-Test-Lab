@@ -13,7 +13,7 @@ from .plots import RADAR, RAMP, HeatMap, RingPlot, XYPlot, radar_colours, radar_
 from .widgets import Choice, Number, button, documents, label, row
 
 VIEWS = [("All directions, with a limit", "all"), ("Frequency and angle", "freq"), ("Separate emitter and receiver", "two"), ("Map of all directions", "map"), ("Parts of the model", "parts")]
-WHAT = {"all": "The echo in every direction, back to the sensor: round the side, round the top, and as a surface around the model.",
+WHAT = {"all": "The echo in every direction, back to the sensor: round the side, round the top, and in 3D as a ball around the model with a spike toward each direction. The ball is the weakest echo; the longest, hottest spikes are the strongest.",
         "freq": "How the echo changes with frequency, over the angles chosen at the top.",
         "two": "The emitter stays in one place and the receiver goes all the way round.",
         "map": "The echo over half of all directions at once, for one emitter.",
@@ -22,7 +22,7 @@ WHAT = {"all": "The echo in every direction, back to the sensor: round the side,
 
 class Studies:
     """Builds its sections into the report's panel. Results are kept with the project, each with the state it belongs to."""
-    OPT = dict(view="all", fineness="Normal", limit_radar=None, limit_sonar=None, fill=None, see=45, pattern3d=True, cause=None, f1=None, f2=None, steps=31, tx_az=0.0, rx_el=0.0, behind=False, band="8–14 µm", meas_az=0.0, meas_stack=0)
+    OPT = dict(view="all", fineness="Normal", limit_radar=None, limit_sonar=None, fill=None, see=0, pattern3d=True, cause=None, f1=None, f2=None, steps=31, tx_az=0.0, rx_el=0.0, behind=False, band="8–14 µm", meas_az=0.0, meas_stack=0)
 
     def __init__(self, tab):
         self.tab, self.win = tab, tab.win
@@ -37,7 +37,7 @@ class Studies:
 
     def sensor(self):
         """(frequency, sonar, polarization) of the chosen emitter."""
-        e = self.p.item(self.o["seen"])
+        e = self.tab.seen()
         return (e.freq, e.kind == "sonar", e.pol) if e else (10e9, False, "V")
 
     def put(self, k, rebuild=True):
@@ -51,7 +51,7 @@ class Studies:
         o = self.o
         use = {"all": ("fineness",), "cause": ("cause",), "freq": ("sector", "elevation", "f1", "f2", "steps"), "two": ("tx_az", "elevation", "rx_el"), "map": ("tx_az", "elevation", "behind"),
                "parts": ("tx_az", "elevation"), "ir": ("tx_az", "elevation", "band")}[kind]
-        return "|".join([self.p.fingerprint(), str(o["model"]), str(o["seen"]), *(str(o[k]) for k in use)])
+        return "|".join([self.p.fingerprint(), str(o["model"]), self.tab.seen_key(), *(str(o[k]) for k in use)])
 
     def result(self, kind):
         """(result, whether it still belongs to what is set now)."""
@@ -123,7 +123,7 @@ class Studies:
         if v == "map":
             ws.append(Choice([("Back toward the emitter", False), ("Onward, past the model", True)], o["behind"], self.put("behind")))
             ws[-1].setSizeAdjustPolicy(Choice.SizeAdjustPolicy.AdjustToContents)
-        self.go = button("Calculate view", lambda: self.run(v))
+        self.go = button("Calculate 3D profile" if v == "all" else "Calculate view", lambda: self.run(v))
         P.add(row(*ws, self.go, stretch=True))
         P.add(label(WHAT[v] + (" Azimuth 0° is ahead of the nose and 90° is to the left." if v not in ("freq", "all") else ""), "muted"))
         r, fresh = self.result(v)
@@ -267,7 +267,8 @@ class Studies:
                                                          (0 * ring, np.cos(ring), np.sin(ring)))])
         v.lines("p_shell", c + shell * k, [(i, i + 1) for i in range(3 * n - 1) if (i + 1) % n], "error", 1, .8)
         if self.o["pattern3d"]:
-            v.mesh("p_echo", P, r["tris"], rgb=radar_colours(x), opacity=1 - self.o["see"] / 100, smooth=True)
+            V, F, tip = sphere.spiky(r["dirs"], r["tris"], x, .6 * s, 1.1 * s)
+            v.mesh("p_echo", c + V, F, rgb=radar_colours(x)[tip], opacity=1 - self.o["see"] / 100)
         self._cut = (P, x, c, r["dirs"])
         self.draw_cut()
         if not r["sonar"]:                             # the radar the study looks from, as a line out of the model

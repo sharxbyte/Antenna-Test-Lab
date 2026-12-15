@@ -145,3 +145,14 @@ def test_sonar_uses_target_strength():
     r = S.all_directions(p, m, 2e4, sonar=True, points=700)
     assert S.level(r, r["sigma"]).mean() == pytest.approx(20 * np.log10(.5 / 2), abs=.6)       # a hard ball: a quarter of its radius squared
     assert S.default_limit(True)[0] == 15 and S.default_limit(False)[0] == -30
+
+
+def test_spiky_ball_is_a_closed_ball_with_a_spike_per_direction():
+    import trimesh
+    d = S.ball(2)
+    x = np.linspace(0, 1, len(d))
+    V, F, tip = S.spiky(d, S.web(d), x, 2.0, 3.0)
+    r = np.linalg.norm(V, axis=1)
+    assert np.allclose(r[:len(d)], 2 + 3 * x) and np.allclose(r[len(d):], 2.0)      # the ball is the weakest, the tip the level
+    m = trimesh.Trimesh(V, F, process=False)
+    assert m.is_watertight and m.volume > 0 and (F == tip[:, None]).any(1).all()

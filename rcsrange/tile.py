@@ -543,8 +543,8 @@ def suggest_tile(wavelengths):
 
 
 def snap(u, grid):
-    """A point on the tile (0..1) moved to the nearest line of a grid with this many divisions; 0: no grid."""
-    return u if not grid else (np.round(np.asarray(u, float) * grid) / grid) % 1
+    """A place on the tile moved to the nearest line of a grid with this many divisions; 0: no grid. 1 is the far edge."""
+    return u if not grid else np.round(np.asarray(u, float) * grid) / grid
 
 
 def height_at(h, cx, cy):
@@ -553,21 +553,36 @@ def height_at(h, cx, cy):
     return float(h[int(cx * n) % n, int(cy * n) % n])
 
 
-def brush(h, cx, cy, radius, amount, mode, level=None):
-    """Sculpt a height map. The brush wraps round the tile's edges. cx, cy, radius in 0..1. "flatten" brings the
-    heights under the brush to `level` (the height under the cursor when the stroke began), or else to their mean."""
-    n = h.shape[0]
-    u = (np.arange(n) + .5) / n
-    dx, dy = np.abs(u - cx), np.abs(u - cy)
-    dx, dy = np.minimum(dx, 1 - dx), np.minimum(dy, 1 - dy)
-    w = np.exp(-2.5 * (dx[:, None] ** 2 + dy[None, :] ** 2) / max(radius, 1e-3) ** 2)
-    w[w < 0.05] = 0
+def footprint(n, path, radius, square=False, hard=False):
+    """How strongly a brush led along path, (k, 2) in tile sides, covers each cell of an n x n map: 0 to 1.
+
+    A cell takes the strongest cover any place on the path gives it, so going over it again adds nothing. The brush
+    wraps round the tile's edges. radius: half the width. hard: full strength up to the rim, else fading toward it.
+    """
+    u, P = (np.arange(n) + .5) / n, np.asarray(path, float).reshape(-1, 2)
+    r = max(radius, (.5 if square else .71) / n)       # never so small that it misses every cell
+    x, y = (np.abs(u[:, None] - P[:, i]) % 1 for i in (0, 1))
+    x, y = np.minimum(x, 1 - x)[:, None] / r, np.minimum(y, 1 - y)[None] / r
+    d = (np.maximum(x, y) if square else np.hypot(x, y)).min(-1)
+    if hard:
+        return (d <= 1 + 1e-9).astype(float)
+    if square:
+        t = np.clip(2 * (1 - d), 0, 1)                 # level over the inner half, then down to the rim
+        return t * t * (3 - 2 * t)
+    w = np.exp(-2.5 * d ** 2)
+    w[w < .05] = 0
+    return w
+
+
+def sculpted(h, w, amount, mode, level=0.0):
+    """Heights h after one stroke that covers them by w (see footprint). "flatten" brings them to level."""
     if mode == "raise":
         return h + w * amount
     if mode == "lower":
         return h - w * amount
     if mode == "smooth":
-        m = sum(np.roll(h, (a, b), (0, 1)) for a in (-1, 0, 1) for b in (-1, 0, 1)) / 9
+        m = h
+        for _ in range(4):
+            m = sum(np.roll(m, (a, b), (0, 1)) for a in (-1, 0, 1) for b in (-1, 0, 1)) / 9
         return h + w * (m - h)
-    target = (h * w).sum() / max(w.sum(), 1e-12) if level is None else level
-    return h + w * (target - h)
+    return h + w * (level - h)

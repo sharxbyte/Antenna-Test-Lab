@@ -2,14 +2,14 @@
 from __future__ import annotations
 
 import time
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QBrush, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QInputDialog, QLineEdit,
-                               QListWidget, QMessageBox, QSplitter, QStackedWidget, QVBoxLayout, QWidget)
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
+from PySide6.QtGui import QBrush, QIcon, QImage, QPainter, QPen, QPixmap, QPolygonF
+from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGridLayout, QInputDialog, QLineEdit,
+                               QListWidget, QMessageBox, QSizePolicy, QSplitter, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
 from .. import cad, design, flight, hot, loadtime, openings, parts, presets, sparam, surfaces
 from ..const import C0
@@ -18,18 +18,20 @@ from ..model import (IMPORT_TYPES, KNOWN_UNIT, PRINTED, SHAPES, UNITS, Model, re
                      find_symmetry, finer, import_model, join_parts, merge_close, mirror_half, morph, new_shape, put_inside, refine, repair,
                      round_edges, sharp_edges, solid_of, split_at_mirror, tidy, tile_map, whole_parts, FRONTS, FrontUnsure, facing)
 from ..openings import body_of, build as cut_openings, painted, scaled, through, turned
-from ..project import under_water
+from ..project import load_skin, save_skin, under_water
 from ..rcs import Body, best_direction, dbsm, direction, scatter
 from ..stack import Layer, Stack, flat_response, preset_stacks, rozanov_thickness
-from ..tile import METHODS, N, PATTERNS, formula_heights, interfaces, pattern_heights, shared_tile, suggest_tile
+from ..tile import METHODS, N, PATTERNS, formula_heights, interfaces, pattern_heights, raw_heights, shared_tile, suggest_tile
 from . import shape_tools, theme
 from .choosing import SHAPES as OUTLINES, Choosing
 from .openings_panel import Openings
 from .dialogs import DesignDialog, DesignResults, MaterialDialog, PresetDialog, StackPlots, TouchstoneDialog
 from .view3d import View3D
-from .widgets import Choice, Number, Panel, Tabs, TileCanvas, button, check, documents, height_image, label, remember, row
+from .widgets import Brush, Choice, Number, Panel, Tabs, TileCanvas, button, check, documents, free_name, height_image, label, projects, remember, row
 
 NAMES = {"cut-off pyramids": "Pyramids, cut off", "random": "Random, repeating", "rough": "Rough surface"}
+SHORT = {"cut-off pyramids": "Cut-off", "image": "Image…"}                   # under the pictures of the patterns
+SKIN, SKINS = "Stealth skin presets (*.rcsskin)", "Stealth Skins"         # the files, and their folder among the projects
 PART_COLOURS = {"Window": ("s1", "blue"), "Intake": ("s3", "green"), "Exhaust": ("s2", "orange"), "Control surface": ("s4", "purple"), "Intake cover": ("s5", "yellow")}
 LOOKS = direction(np.arange(0, 360, 15.0) + .7, 0)       # for the quick figure while dragging
 
@@ -50,7 +52,8 @@ class ModelTab(QWidget):
         self.quick = None
         self.stack_i, self.layer_i = 0, None
         self._tile_sculpt_drafts = {}
-        self.tile_apply_b = self.tile_discard_b = None
+        self.tile_apply_b = self.tile_discard_b = self.tile_clear_b = None
+        self.tool, self.canvas = Brush(), None          # the sculpting tool, as the user set it, and the map it draws on
         self.detail = 0
         self.fast_height = 11000.0
         self.drag = None
@@ -90,10 +93,10 @@ class ModelTab(QWidget):
         bar.setObjectName("panel")
         self.pick.setMinimumWidth(180)
 
-        self.tabs = Tabs(["Manipulate", "Layers", "Import & symmetry"])
+        self.tabs = Tabs(["Manipulate", "Layers", "Symmetry", "Import"])
         self.tabs.changed.connect(self.on_tab)
         self.shape_panel = Panel()
-        self.import_panel = Panel()
+        self.symmetry_panel, self.import_panel = Panel(), Panel()
         self.sandwich = Sandwich()
         self.sandwich.setMinimumHeight(230)
         self.sandwich.picked.connect(self.pick_layer)
@@ -115,6 +118,7 @@ class ModelTab(QWidget):
         self.stack = QStackedWidget()
         self.stack.addWidget(self.shape_panel)
         self.stack.addWidget(layers)
+        self.stack.addWidget(self.symmetry_panel)
         self.stack.addWidget(self.import_panel)
         side = QWidget(objectName="panel")
         sv = QVBoxLayout(side)
@@ -152,7 +156,7 @@ class ModelTab(QWidget):
     def get_state(self):
         return dict(side=self.tabs.index(), model=self.mid, mode=self.mode, nodes=sorted(map(int, self.nodes)), reach=self.reach,
                     faces=sorted(map(int, self.faces)), edges=sorted([int(a), int(b)] for a, b in self.edges),
-                    outline=self.view.shape, rigid=self.rigid, even=self.even_mesh, live=self.live, cut=self.cut, stack=self.stack_i, layer=self.layer_i, detail=self.detail,
+                    outline=self.view.shape, rigid=self.rigid, even=self.even_mesh, live=self.live, cut=self.cut, stack=self.stack_i, layer=self.layer_i, detail=self.detail, brush=asdict(self.tool),
                     camera=self.view.camera_state() if self.framed else None)
 
     def set_state(self, s):
@@ -165,6 +169,8 @@ class ModelTab(QWidget):
         self.two.setCurrentIndex(int(self.cut))
         self.stack_i, self.layer_i = s.get("stack", 0), s.get("layer")
         self.detail, self.reach = s.get("detail", 0), s.get("reach", 0.0)
+        if s.get("brush"):
+            self.tool = Brush(**s["brush"])
         self.framed = None
         if s.get("camera"):
             self.view.set_camera(s["camera"])
@@ -194,7 +200,7 @@ class ModelTab(QWidget):
         self.draw()
 
     def build(self):
-        (self.build_shape, self.build_layers, self.build_import)[self.tabs.index()]()
+        (self.build_shape, self.build_layers, self.build_symmetry, self.build_import)[self.tabs.index()]()
 
     def later(self):
         QTimer.singleShot(0, self.refresh)
@@ -232,7 +238,32 @@ class ModelTab(QWidget):
         else:
             self.home()
 
+    # ------------------------------------------------------------ undo inside this tab
+    def activity(self):
+        """What the open side tab is for. Symmetry set in Import is the same setting, so the two share their undo."""
+        return ("Manipulate", "Layers", "Symmetry and Import", "Symmetry and Import")[self.tabs.index()]
+
+    def own_steps(self, back=True):
+        """Whether the open sketch or stack draft has a step of its own to take."""
+        k = "past" if back else "future"
+        if self.tabs.index() == 0 and self.op.sketch is not None:
+            return bool(getattr(self.op, k))
+        d = self._tile_sculpt_drafts.get((self.mid, self.stack_i)) if self.tabs.index() == 1 else None
+        return bool(d and d[k])
+
+    def own_step(self, back=True):
+        """Undo or redo in the open sketch or stack draft. False: the step is the project's."""
+        if self.tabs.index() == 0 and self.op.sketch is not None:
+            return self.op.step(back)
+        return self.tabs.index() == 1 and (back and self.drop_line() or self.draft_undo(back))
+
+    def drop_line(self):
+        """Forget a line begun on the sculpting map. True if there was one."""
+        return self.canvas is not None and self.canvas.drop_line()
+
     def escape(self):
+        if self.tabs.index() == 1 and self.drop_line():
+            return
         if self.seam_pending is not None:
             self.seam_pending = None
             self.win.message("Seam drawing cancelled")
@@ -288,10 +319,7 @@ class ModelTab(QWidget):
         self.selection_changed()
 
     def selection_changed(self):
-        if self.tabs.index() == 1 and self.faces:
-            s = np.bincount(self.m.face_stack[list(self.faces)]).argmax()
-            if s != self.stack_i and self.settle_draft():
-                self.stack_i, self.layer_i = int(s), None
+        # The stack on show stays while faces are chosen for it; "Show that stack" under Covering goes to theirs.
         QTimer.singleShot(0, self.build)
         self.draw()
 
@@ -521,7 +549,9 @@ class ModelTab(QWidget):
             self.build_shape()
 
     def mouse(self, kind, pt, buttons, mods):
-        """Drag a selected node to bend the surface."""
+        """Drag a point of the open sketch, or a selected node to bend the surface."""
+        if self.op.sketch is not None:
+            return self.m is not None and self.tabs.index() == 0 and not self.tools.active() and self.op.mouse(kind, pt, buttons, mods)
         if self.m is None or self.tabs.index() != 0 or self.mode != "Node" or self.tools.active():
             return False
         if kind == "press" and buttons & Qt.MouseButton.LeftButton and not mods:
@@ -710,6 +740,7 @@ class ModelTab(QWidget):
         then it is added beside it, and the other tabs keep theirs (ROADMAP 0.2)."""
         self.sel.drop()
         self.op.sel = self.op.sketch = None
+        self.tabs.set(3)                               # its name, front, size and symmetry; undone there too
         self.win.begin(name)
         old = self.mid
         self.p.models.append(model)
@@ -721,7 +752,6 @@ class ModelTab(QWidget):
                 if it.kind == "object" and old is not None and it.model == old:
                     it.model = model.id
         self.win.touch()
-        self.tabs.set(2)
         self.refresh()
 
     def import_another(self):
@@ -902,7 +932,7 @@ class ModelTab(QWidget):
         P, m = self.shape_panel, self.m
         P.reset()
         if m is None:
-            P.add(label("Import a model or make a basic shape in Import & symmetry.", "muted"))
+            P.add(label("Import a model or make a basic shape in the Import tab.", "muted"))
             return
         s = cad.extent(solid_of(m)) * m.cad["scale"] if m.cad else np.ptp(m.V, axis=0)
         closed = self.known("closed", lambda x: x.mesh().is_watertight)
@@ -1112,6 +1142,7 @@ class ModelTab(QWidget):
             put(p)
             self.win.message(f"The halves differ by up to {100 * u:.2g}% of half the width" + (
                 ". Copy one half to make them match, or every edit may move the other side a little" if u > 1e-4 else ", so they match"), "warn" if u > .05 else None)
+        P.head("Symmetry")
         P.add(check("Symmetrical: edit both sides together", m.mirror is not None, switch, "An edit on one side of the plane is made on the other side too"))
         if m.mirror is None:
             return
@@ -1124,6 +1155,14 @@ class ModelTab(QWidget):
         a, b = {"Left and right": ("left", "right"), "Front and back": ("front", "back"), "Top and bottom": ("top", "bottom")}.get(now, ("first", "second"))
         P.add(row(*(button(f"Copy {k} half", lambda q=q: self.mirror_to(q),
                            f"Make the other half an exact mirror image of the {k} one") for k, q in ((a, 1), (b, -1)))))
+
+    def build_symmetry(self):
+        P = self.symmetry_panel
+        P.reset()
+        if self.m is None:
+            P.add(label("Import a model or make a basic shape in the Import tab.", "muted"))
+            return
+        self.symmetry(P)
 
     def build_import(self):
         P, m = self.import_panel, self.m
@@ -1216,10 +1255,11 @@ class ModelTab(QWidget):
         self.quick = None
         self.show_stack()
         pending = self.has_pending_tile_sculpt(self.mid, self.stack_i)
-        for b in (self.tile_apply_b, self.tile_discard_b):
+        drawn = self.layer_i is not None and self.layer_i < len(self.s.layers) and self.s.layers[self.layer_i].sculpt is not None
+        for b, on in ((self.tile_apply_b, pending), (self.tile_discard_b, pending), (self.tile_clear_b, drawn)):
             try:
                 if b is not None:
-                    b.setEnabled(pending)
+                    b.setEnabled(on)
             except RuntimeError:                        # the panel was rebuilt
                 pass
 
@@ -1283,12 +1323,16 @@ class ModelTab(QWidget):
         return any(k[0] == mid and (stack_i is None or k[1] == stack_i) for k in keys)
 
     def stage_tile_sculpt(self, sculpt, step=False):
-        """The sculpt of the chosen layer, into the draft. Brush moves join the step begun at the press (draft_mark)."""
+        """The sculpt of the chosen layer, into the draft. Brush moves join the step begun at the press (draft_mark).
+
+        A layer's thickness is its average, so it changes with what is added or taken away: the rest of the skin stays
+        where it was, instead of sinking as one place is raised."""
         if self.m is None or self.layer_i is None:
             return
         value = None if sculpt is None else np.asarray(sculpt, float).copy()
         ls = list(self.s.layers)
-        ls[self.layer_i] = replace(ls[self.layer_i], sculpt=value)
+        l, mean = ls[self.layer_i], lambda a: 0.0 if a is None else float(np.mean(a))
+        ls[self.layer_i] = replace(l, sculpt=value, thickness=max(l.thickness + mean(value) - mean(l.sculpt), 1e-6))
         self.put_stack(replace(self.s, layers=ls), "Sculpt", step=step)
 
     def apply_tile_sculpt(self, all_stacks=False):
@@ -1335,6 +1379,8 @@ class ModelTab(QWidget):
 
     def build_layers(self):
         T, P, m = self.layer_top, self.layer_panel, self.m
+        self.canvas = None
+        self.point_brush(None)
         T.reset()
         P.reset()
         if m is None:
@@ -1349,7 +1395,9 @@ class ModelTab(QWidget):
             self.stack_i, self.layer_i = i, None
             self.later()
         T.add(row(label("Stack", wrap=False), Choice([(s.name, i) for i, s in enumerate(m.stacks)], self.stack_i, choose),
-                  button("New…", self.new_stack), button("Rename", self.rename_stack)))
+                  button("New…", self.new_stack, "An empty stack, a copy, a published pattern, or one of your stealth skins"), button("Rename", self.rename_stack),
+                  export := button("Export…", self.export_skin, "Save this stack as a stealth skin preset. New… then offers it in every project")))
+        export.setEnabled(bool(self.s.layers) and not self.s.special())
         self.show_stack()
         if self.s.special() and self.s.part != "Body":
             P.add(label(f"The faces of “{self.s.name}” are marked as an intake. They echo like an engine face, in place of layers.", "muted"))
@@ -1427,13 +1475,19 @@ class ModelTab(QWidget):
         self.win.start(lambda prog, stop: design.search(mats=mats, progress=prog, stop=stop, **o), done, "Searching for a design")
 
     def new_stack(self):
-        more = "Published pattern…"
-        opts = ["Empty", f"Copy of {self.s.name}", more] + list(preset_stacks())
+        more, other = "Published pattern…", "Stealth skin from a file…"
+        skins = {f"Stealth skin: {f.stem}": f for f in sorted(Path(projects(SKINS)).glob("*.rcsskin"))}
+        opts = ["Empty", f"Copy of {self.s.name}", more, *skins, other] + list(preset_stacks())
         t, ok = QInputDialog.getItem(self, "New stack", "Start from", opts, 0, False)
         if not ok:
             return
         if t == more:
             self.use_preset()
+            return
+        if t == other or t in skins:
+            f = skins.get(t) or QFileDialog.getOpenFileName(self, "Stealth skin", projects(SKINS), SKIN)[0]
+            if f:
+                self.add_skin(f)
             return
         if t == "Empty":
             s = Stack(f"Stack {len(self.m.stacks) + 1}")
@@ -1443,10 +1497,37 @@ class ModelTab(QWidget):
             s = Stack(t, AIR if "glass" in t.lower() or "see-through" in t.lower() else PEC, preset_stacks()[t])
         self.add_stack(s)
 
-    def add_stack(self, s):
+    def export_skin(self):
+        """The stack as shown, draft included, as a stealth skin preset."""
+        name = "".join(c for c in self.s.name if c not in '<>:"/\\|?*').strip() or "Skin"
+        f, _ = QFileDialog.getSaveFileName(self, "Export as a stealth skin preset", str(free_name(projects(SKINS), name, ".rcsskin")), SKIN)
+        if f:
+            f = Path(f).with_suffix(".rcsskin")
+            try:
+                save_skin(f, replace(self.s, name=f.stem), self.p.materials)
+            except (ValueError, OSError) as e:
+                self.win.message(f"The skin could not be saved: {e}", "error")
+                return
+            self.win.message(f"Saved {f}. New… in Layers offers it")
+
+    def add_skin(self, f):
+        try:
+            s, own = load_skin(f)
+        except (ValueError, OSError) as e:
+            self.win.message(str(e), "error")
+            return
+        for k in list(own):                            # a material of the same name here may be another one
+            if k in self.p.mats() and self.p.mats()[k].to_dict() != own[k].to_dict():
+                new = f"{k} ({s.name})"
+                own[new] = replace(own.pop(k), name=new)
+                s = replace(s, base=new if s.base == k else s.base, layers=[replace(l, material=new) if l.material == k else l for l in s.layers])
+        self.add_stack(s, own)
+
+    def add_stack(self, s, materials=None):
         if not self.settle_draft():
             return
         self.win.begin("New stack")
+        self.p.materials.update(materials or {})
         self.put(replace(self.m, stacks=[*self.m.stacks, s]))
         self.stack_i, self.layer_i = len(self.m.stacks) - 1, None
         self.refresh()
@@ -1789,7 +1870,8 @@ class ModelTab(QWidget):
                 self.put_layer("Change pattern", True, pattern=v, image=im, depth=l.depth or l.thickness / 2)
             else:
                 self.put_layer("Change pattern", True, pattern=v, depth=0.0 if v == "flat" else l.depth or l.thickness / 2)
-        P.field("Pattern", Choice([(NAMES.get(k, k.capitalize()), k) for k in PATTERNS], l.pattern, pat))
+        P.head("Preset patterns")
+        P.add(gallery(l, pat))
         if l.pattern == "rough":
             P.field("RMS height", Number(l.depth, "mm", 1000, 0, 1e4, 4, fn=lambda v: self.put_layer("Change roughness", True, depth=v)))
             P.field("Correlation length", Number(l.corr, "mm", 1000, 1e-4, 1e5, 4, fn=lambda v: self.put_layer("Change roughness", True, corr=v))).setToolTip(
@@ -1840,46 +1922,63 @@ class ModelTab(QWidget):
             P.field("Method", Choice([(n, k) for k, n in METHODS.items()], self.s.method, method)).setToolTip(
                 "How relief is calculated for the whole stack. Automatic suits nearly every case")
         P.head("Sculpt")
-        c = TileCanvas()
+        o = self.tool
+        c = self.canvas = TileCanvas(o, l.thickness)
         c.set(l.sculpt, pattern_heights(replace(l, sculpt=None)))
-        c.amount = l.thickness / 25
-        bs = {}
 
-        def mode(k):
-            c.mode = k
-            for n, b in bs.items():
-                b.setChecked(n == k)
-        for k in ("raise", "lower", "smooth", "flatten"):
-            bs[k] = button(k.capitalize(), lambda k=k: mode(k), checkable=True)
-        bs["raise"].setChecked(True)
-        P.add(row(*bs.values()))
+        def choose(k, names, tips=None):
+            """Buttons of which one is down, for the setting k of the tool."""
+            bs = {}
+
+            def pick(v):
+                setattr(o, k, v)
+                for n, b in bs.items():
+                    b.setChecked(n == v)
+                c.drop_line()
+            for v, t in names.items():
+                bs[v] = button(t, lambda v=v: pick(v), (tips or {}).get(v), checkable=True)
+                bs[v].setChecked(getattr(o, k) == v)
+            return bs.values()
+        P.add(row(*choose("mode", {k: k.capitalize() for k in ("raise", "lower", "smooth", "flatten")},
+                          {"flatten": "Levels what the brush covers to the height under the cursor where you pressed"})))
+        P.add(row(*choose("square", {False: "Round", True: "Square"}),
+                  *choose("hard", {False: "Soft edge", True: "Hard edge"}, {False: "Fades out toward the rim", True: "Full strength up to the rim"})))
+        P.add(row(*choose("line", {False: "Freehand", True: "Straight line"},
+                          {True: "Click two points, or drag from one to the other. With Snap on, they jump to the grid or to the end of an earlier line"})))
         P.add(c)
         c.started.connect(self.draft_mark)
         c.previewed.connect(self.stage_tile_sculpt)
         c.sculpted.connect(self.stage_tile_sculpt)
+        c.pointed.connect(self.point_brush)
         pending = self.has_pending_tile_sculpt(self.mid, self.stack_i)
         self.tile_apply_b = button("Apply stack to model", lambda: self.apply_tile_sculpt(), primary=True)
         self.tile_discard_b = button("Discard changes", lambda: self.discard_tile_sculpt(), "Every change to this stack since it was last applied")
         self.tile_apply_b.setEnabled(pending)
         self.tile_discard_b.setEnabled(pending)
         P.add(row(self.tile_apply_b, self.tile_discard_b))
-        P.field("Brush size", Number(c.radius, "% of tile", 100, 1, 100, 0, fn=lambda v: setattr(c, "radius", v)))
-        P.field("Strength", Number(c.amount, "mm per dab", 1000, 1e-5, 1e4, 4, fn=lambda v: setattr(c, "amount", v)))
-        bs["flatten"].setToolTip("Levels what the brush covers to the height under the cursor where you pressed")
+        P.field("Brush size", Number(o.radius, "% of tile", 100, 1, 100, 0, fn=lambda v: setattr(o, "radius", v)))
+        P.field("Strength", Number(c.amount(), "mm per stroke", 1000, 1e-5, 1e4, 4, fn=lambda v: setattr(o, "amount", v))).setToolTip(
+            "How far one stroke raises or lowers. Passing over a place again before you let go adds nothing")
 
         def grid(v):
-            c.grid = int(v)
+            o.grid = int(v)
             c.update()
-        P.field("Grid", row(Choice([("None", 0)] + [(str(k), k) for k in (2, 4, 8, 16, 32)], c.grid, grid),
-                            check("Snap", c.snap, lambda on: setattr(c, "snap", on), "The brush's centre jumps to the nearest grid line")))
+        P.field("Grid", row(Choice([("None", 0)] + [(str(k), k) for k in (2, 4, 8, 16, 32)], o.grid, grid),
+                            check("Snap", o.snap, lambda on: setattr(o, "snap", on), "The brush's centre jumps to the nearest crossing of the grid")))
         fill = Number(0.0, "mm", 1000, -1e4, 1e4, 4)
         P.add(row(button("Flatten tile", lambda: c.whole(0.0), "The whole tile level, with no relief"),
-                  button("Fill to height", lambda: c.whole(fill.value() / 1000), "The whole tile at the height typed beside"), fill))
-        clear = button("Clear sculpting", lambda: self.stage_tile_sculpt(None, True))
-        clear.setEnabled(l.sculpt is not None)
-        P.add(clear)
+                  button("Fill to height", lambda: c.whole(fill.value() / 1000), "The whole tile level, this far above the unsculpted layer"), fill))
+        self.tile_clear_b = button("Clear sculpting", lambda: (self.stage_tile_sculpt(None, True), self.later()))
+        self.tile_clear_b.setEnabled(l.sculpt is not None)
+        P.add(self.tile_clear_b)
         for w in interfaces(self.s)[1]:
             P.add(label(w, "warn"))
+
+    def point_brush(self, at):
+        """Mark the place of the brush on the layer preview. at: (u, v) in tile sides, or None."""
+        mark = None if at is None else (*at, self.tool.radius, self.tool.square)
+        for w in (self.sandwich, self.section):
+            w.point(mark)
 
     def set_length(self, v):
         """Give this layer's pattern its own length, and find a tile that all the patterns fit."""
@@ -1908,6 +2007,16 @@ class ModelTab(QWidget):
         a = button(f"Apply to selection ({k:,} face{'' if k == 1 else 's'})", lambda: self.put_on(sorted(self.faces), self.stack_i))
         a.setEnabled(bool(self.faces))
         P.add(a)
+        if self.faces:
+            on = np.bincount(m.face_stack[sorted(self.faces)], minlength=len(m.stacks))
+            i = int(on.argmax())
+            if i != self.stack_i:
+                def show():
+                    if self.settle_draft():
+                        self.stack_i, self.layer_i = i, None
+                        self.later()
+                P.add(row(label(f"The chosen faces {'mostly ' if (on > 0).sum() > 1 else ''}have “{m.stacks[i].name}” now.", "muted"),
+                          button("Show that stack", show, "Open the stack that is on these faces, instead of putting this one on them")))
         if s.part == "Body" and not s.special():
             P.add(button("Apply to whole body", lambda: self.put_on(parts.body_faces(m), self.stack_i),
                          "Windows, intakes and exhausts keep theirs, and so do control surfaces and covers that were given their own"))
@@ -1925,6 +2034,8 @@ class ModelTab(QWidget):
 
     def put_on(self, faces, i):
         """Give faces a stack. A stack for windows or engines also says what the faces are."""
+        if i == self.stack_i and not self.apply_tile_sculpt():       # as shown here, with the changes not yet applied
+            return
         faces = both_faces(self.m, faces)
         self.win.begin("Apply stack")
         self.put(parts.lay(self.m, faces, i))
@@ -2125,6 +2236,46 @@ def round_normals(m, n, a):
     return (s / np.maximum(np.linalg.norm(s, axis=1, keepdims=True), 1e-300))[at]
 
 
+def pattern_icon(k, l):
+    """Picture of a pattern, lit from the side."""
+    n = 64
+    x = replace(l, pattern=k, depth=1.0, repeats=2 if k in ("bumps", "dimples", "pyramids", "cut-off pyramids", "ribs", "waves") else 1,
+                offset=(0.0, 0.0), sheet_ohm=None, geometry_on=True)
+    if k == "rough":
+        h = np.random.default_rng(3).normal(size=(n, n))
+        for _ in range(3):
+            h = sum(np.roll(h, (a, b), (0, 1)) for a in (-1, 0, 1) for b in (-1, 0, 1)) / 9
+    elif k == "image" and l.image is None:
+        u = np.linspace(-1, 1, n)
+        h = (np.hypot(*np.meshgrid(u, u + .35, indexing="ij")) < .5) * 1.0 + (np.abs(u)[:, None] < .25 + .5 * (u < 0)[None]) * .5
+    else:
+        h = raw_heights(x, n)
+    a = np.ascontiguousarray(height_image(h)[:, ::-1].transpose(1, 0, 2))
+    return QIcon(QPixmap.fromImage(QImage(a.tobytes(), n, n, 3 * n, QImage.Format.Format_RGB888)))
+
+
+def gallery(l, pick):
+    """The built-in patterns as pictures, the layer's own one down. pick(name) is called with the one clicked."""
+    w = QWidget()
+    g = QGridLayout(w)
+    g.setContentsMargins(0, 0, 0, 0)
+    g.setSpacing(4)
+    for i, k in enumerate(PATTERNS):
+        b = QToolButton()
+        b.setText(SHORT.get(k, k.capitalize()))
+        b.setToolTip(NAMES.get(k, k.capitalize()))
+        b.setIcon(pattern_icon(k, l))
+        b.setIconSize(QSize(40, 40))
+        b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        b.setStyleSheet("padding: 3px;")
+        b.setCheckable(True)
+        b.setChecked(k == l.pattern)
+        b.clicked.connect(lambda *_, k=k, b=b: (b.setChecked(k == l.pattern), pick(k)))
+        g.addWidget(b, i // 4, i % 4)
+    return w
+
+
 class Sandwich(View3D):
     """The stack as isometric tiles. The layer under the mouse separates from the rest."""
     from PySide6.QtCore import Signal as _S
@@ -2134,6 +2285,7 @@ class Sandwich(View3D):
         super().__init__()
         self.camera.ParallelProjectionOn()
         self.st, self.sel, self.hot, self.slabs, self.closed = None, None, None, [], []
+        self.mark = self.top = None                      # the brush (u, v, radius, square), and the surface it is on
         self.hovered.connect(self.on_hover)
         self.clicked.connect(lambda p, m: self.picked.emit(self.at(p)))
         self.min_dist, self.max_dist = .2, 5
@@ -2153,15 +2305,16 @@ class Sandwich(View3D):
     def build(self):
         self.restyle()
         self.remove("l", "t")
-        self.slabs, self.closed = [], []
+        self.slabs, self.closed, self.top = [], [], None
         st = self.st
         if st is None:
             self.redraw()
             return
         z = interfaces(st)[0]
         tile = st.tile or 1.0
-        total = max(z[-1].max(), 1e-9)
-        k = .62 / total                                   # heights are stretched so thin layers can be seen
+        k = 1 / tile                                      # the tile is drawn 1 wide, and heights to the same scale
+        high = np.ceil(4 * z[-1].max() * k) / 4 if st.tile else 0.0      # in steps, so the view holds still under the brush
+        k = k if st.tile else .62 / max(z[-1].max(), 1e-9)
         n = len(z[0])
         i = np.linspace(0, n - 1, 33).round().astype(int)
         u = i / (n - 1) - .5
@@ -2190,15 +2343,44 @@ class Sandwich(View3D):
             self.mesh(f"l{j}", V, F, rgb=(np.clip(c * sh[:, None], 0, 1) * 255).astype(np.uint8), light=False)
             self.slabs.append((j, V, F))
             if j == show and j >= 0:
+                self.top = hi
                 r = np.concatenate([np.arange(33), np.arange(33) * 33 + 32, 32 * 33 + np.arange(32, -1, -1), np.arange(32, -1, -1) * 33])
                 self.lines("lrim", V[r], np.c_[np.arange(len(r) - 1), np.arange(1, len(r))], "accent", 2, front=True)
-        self.camera.SetParallelScale(.48 + .52 * (1.46 + .035 * len(st.layers)))    # the same whether open or shut
+        self.camera.SetParallelScale(1.25 * (.35 + .433 * (max(high, .25 if st.tile else .62) + .84 + .035 * len(st.layers))))    # the same whether open or shut
         name = "" if show is None else "Body" if show < 0 else f"{show + 1}. {st.layers[show].label()}" + (
             "" if st.layers[show].sheet_ohm else f", {st.layers[show].thickness * 1000:.3g} mm")
         self.corner_text("tl", name, "text", 13)
-        self.corner_text("br", f"Tile {tile * 1000:.4g} mm. Heights stretched" if st.tile and st.layers else "", size=11)
+        self.corner_text("br", f"Tile {tile * 1000:.4g} mm. Heights to scale" if st.tile and st.layers else "", size=11)
         self.corner_text("bl", f"Total {st.thickness() * 1000:.4g} mm" if st.layers else "Body only", size=11)
+        self.draw_mark()
         self.redraw()
+
+    def point(self, mark):
+        """Where the brush is on the sculpting map: (u, v, radius, square), or None."""
+        if mark != self.mark:
+            self.mark = mark
+            self.draw_mark()
+            self.redraw()
+
+    def draw_mark(self):
+        """The brush's rim and centre on the chosen layer. It wraps round the tile's edges, as the brush does."""
+        self.remove("lbrush")
+        if self.mark is None or self.top is None:
+            return
+        u, v, r, square = self.mark
+        t = np.linspace(0, 2 * np.pi, 97)
+        c, s = np.cos(t), np.sin(t)
+        if square:
+            c, s = np.array([c, s]) / np.maximum(np.abs(c), np.abs(s))
+        P = np.c_[np.r_[u, u + r * c], np.r_[v, v + r * s]]
+        Q, n = P % 1, len(self.top) - 1
+        i = np.round(Q * n).astype(int)
+        V = np.c_[Q - .5, self.top[i[:, 0], i[:, 1]] + .004]
+        e = np.c_[np.arange(1, 97), np.arange(2, 98)]
+        e = e[(np.floor(P[e[:, 0]]) == np.floor(P[e[:, 1]])).all(1)]          # not across the tile where it wraps
+        if len(e):
+            self.lines("lbrush", V, e, "weak", 2.5, front=True)
+        self.points("lbrushc", V[:1], "weak", 8)
 
     def at(self, p, slabs=None):
         """Layer under a widget position."""
@@ -2236,7 +2418,7 @@ class Section(QWidget):
 
     def __init__(self):
         super().__init__()
-        self.st, self.sel, self.row = None, None, 0
+        self.st, self.sel, self.row, self.mark = None, None, 0, None
         self.setMinimumHeight(230)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
@@ -2250,17 +2432,35 @@ class Section(QWidget):
             self.row = int(np.argmax(n)) if np.max(n) > 0 else len(self.z[0]) // 2     # cut through the worst place
         self.update()
 
+    def point(self, mark):
+        """Where the brush is: the cut goes through it, with a line at its place."""
+        self.mark = mark
+        self.update()
+
+    def _row(self):
+        n = len(self.z[0])
+        return self.row if self.mark is None else int(self.mark[1] * n) % n
+
     def _scale(self):
-        w, h = self.width() - 24, self.height() - 130
-        return w, h / max(float(self.z[-1].max()), 1e-9), self.height() - 56
+        """(width drawn, px for each m of height, y of the body's surface, how many times heights are enlarged).
+
+        To scale. Only a stack too thin to see is enlarged, by a round number that follows its average thickness, so
+        the picture does not stretch as the relief grows."""
+        w, h, top = self.width() - 24, max(self.height() - 130, 20), max(float(self.z[-1].max()), 1e-9)
+        if not self.st.tile:
+            return w, h / top, self.height() - 56, None
+        k, thick = w / self.st.tile, max(self.st.thickness(), 1e-9)
+        s = next((s for s in (a * 10 ** b for b in range(7) for a in (1, 2, 5)) if thick * k * s >= 30), 1)
+        fit = min(1.0, h / (top * k * s))
+        return w * fit, k * s * fit, self.height() - 56, s
 
     def paintEvent(self, _):
         if self.st is None:
             return
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        w, k, base = self._scale()
-        j, n, bad = self.row, len(self.z[0]), []
+        w, k, base, large = self._scale()
+        j, n, bad, full = self._row(), len(self.z[0]), [], self.width() - 24
         x = 12 + np.linspace(0, w, n)
         line = lambda a: [QPointF(u, base - v * k) for u, v in zip(x, a[:, j])]
         p.fillRect(QRectF(12, base, w, 22), theme.q("hidden"))
@@ -2281,29 +2481,35 @@ class Section(QWidget):
             p.setBrush(QBrush(theme.q("error"), Qt.BrushStyle.BDiagPattern))
             for a in np.nonzero(t[:, j])[0]:
                 p.drawRect(QRectF(x[a] - w / n / 2, base - self.z[i + 1][a, j] * k - 9, w / n + 1, 18))
+        if self.mark is not None:
+            u = 12 + self.mark[0] % 1 * w
+            r = self.mark[2] * w
+            y = base - self.z[-1][:, j].max() * k - 10
+            p.setPen(QPen(theme.q("weak"), 2))
+            p.drawLine(QPointF(u, y), QPointF(u, base))
+            p.drawLine(QPointF(max(u - r, 12), y), QPointF(min(u + r, 12 + w), y))
         s = self.sel
         p.setPen(theme.q("text"))
         left = Qt.AlignmentFlag.AlignLeft
-        p.drawText(QRectF(12, 6, w, 18), left, "Cut through the tile" if s is None or s >= len(self.st.layers) else f"{s + 1}. {self.st.layers[s].label()}")
+        p.drawText(QRectF(12, 6, full, 18), left, "Cut through the tile" if s is None or s >= len(self.st.layers) else f"{s + 1}. {self.st.layers[s].label()}")
         if bad:
             p.setPen(theme.q("error"))
-            p.drawText(QRectF(12, 24, w, 18), left, "Hatched: too thin, so thickened. " + ", ".join(bad))
+            p.drawText(QRectF(12, 24, full, 18), left, "Hatched: too thin, so thickened. " + ", ".join(bad))
         p.setPen(theme.q("window"))
         p.drawText(QRectF(16, base + 2, w, 18), left, "Body")
         p.setPen(theme.q("muted"))
         if self.st.layers and self.st.tile:
-            true = self.st.tile / w * k
-            p.drawText(QRectF(12, base + 28, w, 18), left, f"Tile {self.st.tile * 1000:.4g} mm wide. Heights are drawn "
-                       + (f"{true:.2g} times larger" if true > 1.05 else f"at {100 * true:.2g}% of their size" if true < .95 else "to scale"))
+            p.drawText(QRectF(12, base + 28, full, 18), left, f"Tile {self.st.tile * 1000:.4g} mm wide. Heights are drawn "
+                       + (f"{large:,} times larger" if large > 1 else "to scale"))
 
     def mousePressEvent(self, e):
         if self.st is None:
             return
-        w, k, base = self._scale()
+        w, k, base, _ = self._scale()
         n = len(self.z[0])
         a = int(np.clip((e.position().x() - 12) / w * n, 0, n - 1))
         h = (base - e.position().y()) / k
-        hit = [i for i in range(len(self.st.layers)) if self.z[i][a, self.row] <= h <= self.z[i + 1][a, self.row]]
+        hit = [i for i in range(len(self.st.layers)) if self.z[i][a, self._row()] <= h <= self.z[i + 1][a, self._row()]]
         self.picked.emit(hit[0] if hit else None)
 
 

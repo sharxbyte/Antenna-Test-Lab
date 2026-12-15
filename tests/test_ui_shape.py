@@ -58,8 +58,8 @@ def press(tab, text, panel=None):
 
 
 def import_panel(tab):
-    """Front, size and symmetry live on the Import & symmetry tab only."""
-    tab.tabs.set(2)
+    """Front and size live on the Import tab only."""
+    tab.tabs.set(3)
     spin(.1)
     return tab.import_panel
 
@@ -373,7 +373,7 @@ def test_sketch_then_mark(win, ball):                                      # noq
     press(ball, "Circle")
     QTest.mouseClick(ball.view, L, pos=c)
     QTest.mouseClick(ball.view, L, pos=c + QPoint(40, 0))
-    spin(.2)
+    press(ball, "Finish")
     assert ball.mode == "Face" and ball.faces and ball.op.sketch is None and ball.m.mesh().is_watertight
     chosen = set(ball.faces)
     choose(field(ball.shape_panel, "These faces are", Choice), "Intake")
@@ -393,6 +393,35 @@ def test_draw_freely_on_the_surface(ball):
     QTest.mouseClick(ball.view, L, pos=c)
     press(ball, "Finish")                                                  # too few points: nothing changes
     assert ball.op.sketch is None
+
+
+def test_sketch_points_undo_one_by_one_and_can_be_dragged(win, ball):         # noqa: F811
+    s, c, n = ball.op, middle(ball), len(ball.m.F)
+    press(ball, "Polygon")
+    at = [c + QPoint(*q) for q in ((-40, 30), (40, 30), (0, -40))]
+    for p in at:
+        QTest.mouseClick(ball.view, L, pos=p)
+    assert len(s.sketch) == 3
+    old = [np.array(q) for q in s.sketch]
+    pull(ball.view, L, [at[2] + QPoint(0, -2 * i) for i in range(8)])       # on a point: moves it
+    assert len(s.sketch) == 3 and not np.allclose(s.sketch[2], old[2]) and np.allclose(s.sketch[:2], old[:2])
+    pull(ball.view, L, [c + QPoint(-60 + i, -10 + 3 * i) for i in range(0, 14)])   # elsewhere: adds, and replaces nothing
+    assert len(s.sketch) > 3 and np.allclose(s.sketch[:2], old[:2])
+    win.undo()
+    assert len(s.sketch) == 3
+    win.undo()
+    assert np.allclose(s.sketch, old)
+    win.undo()
+    assert len(s.sketch) == 2
+    win.redo()
+    assert len(s.sketch) == 3
+    press(ball, "Finish")
+    assert s.sketch is None and len(ball.m.F) > n
+    win.undo()                                                              # the cut goes, the sketch is open again
+    spin(.1)
+    assert len(ball.m.F) == n and len(s.sketch) == 3
+    win.redo()
+    assert s.sketch is None and len(ball.m.F) > n
 
 
 def test_marked_intake_and_exhaust_stay_openings_without_thrust(win, box):  # noqa: F811

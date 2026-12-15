@@ -19,6 +19,11 @@ def layers(win):  # noqa: F811
     return m
 
 
+def pattern(panel, text):
+    from PySide6.QtWidgets import QToolButton
+    next(b for b in panel.findChildren(QToolButton) if b.text() == text).click()
+
+
 def test_bad_files_give_a_message(win, tmp_path, monkeypatch):  # noqa: F811
     for n in ("a.rcsproj", "a.stl", "a.3mf", "a.tif", "a.hgt", "a.asc", "a.png", "a.csv"):
         (tmp_path / n).write_bytes(b"this is not a real file")
@@ -59,7 +64,7 @@ def test_every_stack_preset_and_kind(layers, win, monkeypatch):  # noqa: F811
 
 
 def test_image_pattern_sculpt_and_directions(layers, win, tmp_path, monkeypatch):  # noqa: F811
-    from rcsrange.ui.widgets import Choice, TileCanvas
+    from rcsrange.ui.widgets import TileCanvas
     im = QImage(32, 20, QImage.Format.Format_Grayscale8)
     im.fill(0)
     for x in range(16):
@@ -70,8 +75,7 @@ def test_image_pattern_sculpt_and_directions(layers, win, tmp_path, monkeypatch)
     monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(f), ""))
     layers.layer_i, layers.detail = 0, 1
     layers.refresh()
-    c = next(c for c in layers.layer_panel.findChildren(Choice) if c.findData("image") >= 0)
-    c.setCurrentIndex(c.findData("image"))
+    pattern(layers.layer_panel, "Image…")
     spin()
     assert layers.s.layers[0].pattern == "image" and layers.s.textured()
     t = layers.layer_panel.findChildren(TileCanvas)[-1]
