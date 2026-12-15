@@ -35,6 +35,7 @@ Aircraft geometry stays static. Control surfaces, engine operation and thrust ca
 ## 0. Requests for 0.1.7
 
 - [ ] **Quick airflow: the fin's wake.** On models solved on their own faces, only trailing edges over 10% of the span shed a wake (`wind.OWN_TAIL`), so a fin whose rear edge is broken into short runs gives no side force. Use the Detailed method for sideslip until then.
+- [ ] **Helper left running after the program closes.** A `--multiprocessing-fork` helper from 0.1.6.5 was still holding 2.4 GB after its window had gone. Likely source, not confirmed: the processes started in `tunnel.measure_apart` or `fine._tets_in_time`. Helpers must end when the program does, even if it is killed.
 
 ## 0a. Left from the requests for 0.1.6
 
