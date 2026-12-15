@@ -80,6 +80,30 @@ def test_card_agrees_with_the_processor(water):
         assert np.abs(slow - fast).max() < .02 * max(np.abs(look).max(), np.abs(slow).max())
 
 
+@pytest.mark.parametrize("water", [None, (1025.0, 1500.0)])
+def test_many_receivers_in_one_launch_equal_one_launch_each(water, monkeypatch):
+    """The heat map asks the card for every spot at once (2026-12-14: one call per spot cost about 2 ms each, and left
+    the card 83% idle). The sums must be those of one call per spot, in batches too."""
+    from tests.aircraft import jet
+    b = Body.of(jet())
+    f = 2e4 if water else 3e9
+    k = 2 * np.pi * f / (1500.0 if water else C0)
+    t = gpu.Tracer(b, b.model.stacks, {}, list(np.unique(b.model.face_stack)), f, water, library())
+    dt = unit(np.array([.8, .3, .5]))
+    drs = unit(np.random.default_rng(5).normal(size=(9, 3)))
+    drs[0] = dt                                                         # one receiver beside the emitter
+    for rt, rrs in ((np.inf, np.full(9, np.inf)), (60.0, np.r_[np.full(4, 90.0), np.full(5, np.inf)])):
+        for pol in ("V", "H"):
+            one = np.array([t.faces(k, dt, d, rt, r, pol, pol, water) for d, r in zip(drs, rrs)])
+            assert np.allclose(t.faces_many(k, dt, drs, rt, rrs, pol, pol, water), one, rtol=1e-6, atol=1e-12)
+            one = np.array([t.bounces(k, dt, d, rt, r, pol, pol, water, 20_000)[0] for d, r in zip(drs, rrs)])
+            assert np.abs(one).max() > 0
+            monkeypatch.setattr(gpu, "BATCH_BYTES", 8 * 20_000 * 2)    # small batches: two receivers a launch
+            many, warn = t.bounces_many(k, dt, drs, rt, rrs, pol, pol, water, 20_000)
+            monkeypatch.undo()
+            assert np.allclose(many, one, rtol=1e-6, atol=1e-12)
+
+
 def test_three_graphs(rep):                                                # noqa: F811
     t = rep
     t.opt["fineness"] = "Quick"

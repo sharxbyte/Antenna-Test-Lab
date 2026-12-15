@@ -1,4 +1,4 @@
-"""The Test Results tab's further views: sweeps, parts of the model, heat and infrared, and measured results."""
+"""The Radar Profile tab's further views: sweeps, parts of the model, heat and infrared, and measured results."""
 from __future__ import annotations
 
 import numpy as np
@@ -6,10 +6,10 @@ from PySide6.QtWidgets import QFileDialog, QVBoxLayout, QWidget
 
 from .. import sparam, sphere, sweep
 from ..physics import spectral_emission
-from ..rcs import dbsm
+from ..rcs import dbsm, direction
 from ..report import BANDS
 from . import theme
-from .plots import POLES, RAMP, HeatMap, RingPlot, XYPlot, shade, two_sided
+from .plots import RADAR, RAMP, HeatMap, RingPlot, XYPlot, radar_colours, radar_db, shade
 from .widgets import Choice, Number, button, documents, label, row
 
 VIEWS = [("All directions, with a limit", "all"), ("Frequency and angle", "freq"), ("Separate emitter and receiver", "two"), ("Map of all directions", "map"), ("Parts of the model", "parts")]
@@ -22,7 +22,7 @@ WHAT = {"all": "The echo in every direction, back to the sensor: round the side,
 
 class Studies:
     """Builds its sections into the report's panel. Results are kept with the project, each with the state it belongs to."""
-    OPT = dict(view="all", fineness="Normal", limit_radar=None, limit_sonar=None, fill=None, see=45, cause=None, f1=None, f2=None, steps=31, tx_az=0.0, rx_el=0.0, behind=False, band="8–14 µm", meas_az=0.0, meas_stack=0)
+    OPT = dict(view="all", fineness="Normal", limit_radar=None, limit_sonar=None, fill=None, see=45, pattern3d=True, cause=None, f1=None, f2=None, steps=31, tx_az=0.0, rx_el=0.0, behind=False, band="8–14 µm", meas_az=0.0, meas_stack=0)
 
     def __init__(self, tab):
         self.tab, self.win = tab, tab.win
@@ -266,18 +266,75 @@ class Studies:
         shell = np.concatenate([np.stack(a, 1) for a in ((np.cos(ring), np.sin(ring), 0 * ring), (np.cos(ring), 0 * ring, np.sin(ring)),
                                                          (0 * ring, np.cos(ring), np.sin(ring)))])
         v.lines("p_shell", c + shell * k, [(i, i + 1) for i in range(3 * n - 1) if (i + 1) % n], "error", 1, .8)
-        v.mesh("p_echo", P, r["tris"], rgb=shade(x), opacity=1 - self.o["see"] / 100, smooth=True)
+        if self.o["pattern3d"]:
+            v.mesh("p_echo", P, r["tris"], rgb=radar_colours(x), opacity=1 - self.o["see"] / 100, smooth=True)
+        self._cut = (P, x, c, r["dirs"])
+        self.draw_cut()
+        if not r["sonar"]:                             # the radar the study looks from, as a line out of the model
+            d = direction(self.o["tx_az"], self.o["elevation"])[0]
+            v.lines("p_radar", [c, c + d * s * 2.2], [[0, 1]], "accent", 2.5, .9)
+            v.label("p_radar_label", c + d * s * 2.3, "Radar", "accent", 12)
         for name, d in (("Nose", (1, 0, 0)), ("Left", (0, 1, 0)), ("Above", (0, 0, 1))):
             v.label("p_at" + name, c + np.array(d) * s * 1.85, name, "muted", 12)
-        t.side_scale.set(RAMP[theme.name()], [f"{lo:.0f} {unit}", f"{(lo + top) / 2:.0f}", f"{top:.0f} {unit}"])
+        t.side_scale.set(RADAR, [f"{lo:.0f} {unit}", f"{(lo + top) / 2:.0f}", f"{top:.0f} {unit}"])
         self._pick = (P, r["tris"], sphere.level(r, r["sigma"]), r["dirs"], unit)
 
-    def point(self, at):
-        """Direction and level of the echo surface under the mouse."""
-        if self.tab.paint != "all" or getattr(self, "_pick", None) is None:
-            return None
-        P, T, lv, d, unit = self._pick
-        o, u = self.tab.view.ray(at)
+    def draw_cut(self):
+        """With the 3D pattern hidden, its cut in the plane across the line of sight, as a line round the model."""
+        v = self.tab.view
+        v.remove("p_cut")
+        if self.o["pattern3d"] or getattr(self, "_cut", None) is None or self.tab.paint != "all":
+            return
+        P, x, c, dirs = self._cut
+        n = v.eye() - v.focus()
+        n = n / max(np.linalg.norm(n), 1e-12)
+        u = np.cross(n, [0, 0, 1.0] if abs(n[2]) < .9 else [1.0, 0, 0])
+        u /= np.linalg.norm(u)
+        w = np.cross(n, u)
+        t = np.linspace(0, 2 * np.pi, 181)
+        ring = np.cos(t)[:, None] * u + np.sin(t)[:, None] * w
+        near = np.argmax(ring @ dirs.T, 1)              # the nearest worked-out direction to each point of the cut
+        pts = c + ring * np.linalg.norm(P[near] - c, axis=1)[:, None]
+        mid = (x[near][:-1] + x[near][1:]) / 2
+        v.lines("p_cut", pts, np.c_[np.arange(180), np.arange(1, 181)], "accent", 3, 1, rgb=radar_colours(mid))
+        self.colour_faces(n)
+
+    def colour_faces(self, n):
+        """With the pattern hidden, the model's faces in the radar colours by their echo toward the viewer (direction n),
+        worked out away from the window; a newer view replaces a colouring still running."""
+        from .widgets import Job
+        from .. import rcs
+        m = self.p.model(self.o["model"])
+        if m is None:
+            return
+        f, sonar, pol = self.sensor()
+        if sonar:
+            return
+        q, card = self.p.snapshot(), self.p.use_gpu()
+        old = getattr(self, "_faces_job", None)
+        if old is not None and old.isRunning():
+            old.stopped = True
+            old.finished_ok.disconnect()
+            self._retired = getattr(self, "_retired", set()) | {old}
+            old.finished.connect(lambda x=old: self._retired.discard(x))
+        mm = q.model(m.id)
+        j = Job(lambda prog, stop: rcs.scatter(rcs.Body.of(mm), f, np.asarray(n, float)[None], pol=pol, stacks=mm.stacks,
+                                               mats=q.mats(), edges=False, bounces=False, gpu=card).face_share)
+
+        def done(share):
+            v = self.tab.view
+            if self.o["pattern3d"] or share is None or len(share) != len(m.F) or self.tab.paint != "all":
+                return
+            v.mesh("p_body", m.V, m.F, rgb=radar_colours(radar_db(share)[0]))
+            self._face_share = (m, np.asarray(share, float))
+            v.redraw()
+        j.finished_ok.connect(done)
+        self._faces_job = j
+        j.start()
+
+    @staticmethod
+    def _hit(o, u, P, T):
+        """(nearest triangle hit by the ray o + t u, its barycentric x and y), or None."""
         a, e1, e2 = P[T[:, 0]], P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]]
         h = np.cross(u, e2)
         det = (e1 * h).sum(1)
@@ -288,13 +345,50 @@ class Studies:
         y, z = f * (q @ u), f * (e2 * q).sum(1)
         ok = np.nonzero((x >= 0) & (y >= 0) & (x + y <= 1) & (z > 0))[0]
         if not len(ok):
-            self.tab.view.corner_text("tl", "")
             return None
         i = ok[np.argmin(z[ok])]
-        w = np.array([1 - x[i] - y[i], x[i], y[i]])
+        return i, x[i], y[i]
+
+    def point_face(self, at):
+        """With the pattern hidden: the face under the mouse, its share of the echo toward the viewer and its layers."""
+        m, share = self._face_share
+        o, u = self.tab.view.ray(at)
+        got = self._hit(o, u, m.V, m.F)
+        if got is None:
+            self.tab.view.corner_text("tl", "")
+            return None
+        i = int(got[0])
+        st = m.stacks[int(m.face_stack[i])]
+        layers = ", ".join(f"{l.material} {1000 * l.thickness:.3g} mm" for l in st.layers) or "no layers"
+        words = (f"Face {i:,}: {100 * share[i]:.3g}% of the echo toward you ({10 * np.log10(max(share[i] / share.max(), 1e-30)):.1f} dB "
+                 f"below the strongest face). Stack “{st.name}”: {layers}, on {st.base}")
+        self.tab.view.corner_text("tl", words, "text", 13)
+        return i, float(share[i])
+
+    def point(self, at):
+        """Direction and level of the echo surface under the mouse; with the pattern hidden, the face under it."""
+        if self.tab.paint != "all":
+            return None
+        fs = getattr(self, "_face_share", None)
+        if not self.o["pattern3d"] and fs is not None and fs[0] is self.p.model(self.o["model"]) and len(fs[1]) == len(fs[0].F):
+            return self.point_face(at)
+        if getattr(self, "_pick", None) is None:
+            return None
+        P, T, lv, d, unit = self._pick
+        o, u = self.tab.view.ray(at)
+        got = self._hit(o, u, P, T)
+        if got is None:
+            self.tab.view.corner_text("tl", "")
+            return None
+        i, xi, yi = got
+        w = np.array([1 - xi - yi, xi, yi])
         az, el = sphere.angles((w @ d[T[i]])[None] / np.linalg.norm(w @ d[T[i]]))
         out = float(az[0]), float(el[0]), float(w @ lv[T[i]])
-        self.tab.view.corner_text("tl", f"Azimuth {out[0]:.0f}°, elevation {out[1]:.0f}°: {out[2]:.1f} {unit}", "text", 13)
+        words = f"Azimuth {out[0]:.0f}°, elevation {out[1]:.0f}°: {out[2]:.1f} {unit}"
+        if unit == "dBsm":
+            m2 = 10 ** (out[2] / 10)
+            words += f" ({m2:.3g} m²); a radar sees it at {m2 ** .25:.2f} × the range of a 1 m² target"
+        self.tab.view.corner_text("tl", words, "text", 13)
         return out
 
     def show(self, kind):
@@ -340,7 +434,7 @@ class Studies:
         if kind != "ir":
             d = r["faces"] / a
             top = max(float(np.percentile(np.abs(d), 99)), 1e-12)
-            rgb, stops = two_sided(d / top), POLES[theme.name()]
+            rgb, stops = radar_colours((d / top + 1) / 2), (RADAR[1], RADAR[len(RADAR) // 2], RADAR[-2])
             texts = ["Works against", "Adds nothing", "Adds to the echo"]
             t.side_title.setText("What makes the echo" + (f" toward azimuth {r['tx'][0]:.0f}°, elevation {r['tx'][1]:.0f}°" if kind == "cause" else ""))
             e = r["edges"]

@@ -37,7 +37,8 @@ def presets():
             lo, hi, lim = float(r["f_min_khz"]) * 1e3, float(r["f_max_khz"]) * 1e3, float(r["limit_range_m"])
             out.append(dict(name=r["preset"], kind=r["mode"], f_min=lo, f_max=hi, limit=lim,
                             published=float(r["published_range_m"]) if r["published_range_m"] else lim,
-                            meaning=r["range_meaning"], ref=float(r["target_m2"] or 1), source=r["source_url"], confidence=r["confidence"]))
+                            meaning=r["range_meaning"], ref=float(r["target_m2"] or 1), source=r["source_url"], confidence=r["confidence"],
+                            pol={"circular": "CS", "vertical": "V", "horizontal": "H"}.get((r.get("polarization") or "").strip().lower())))
     return out
 
 
@@ -239,7 +240,7 @@ class Project:
             it.system = defence.first("shoulder") if kind == "defence" else defence.RADAR_SYSTEM
         if it.emitter():
             ps = [p for p in presets() if p["kind"] == kind]
-            apply_preset(it, preset_name or (ps[1] if kind == "radar" else ps[3])["name"])
+            apply_preset(it, preset_name or (ps[0] if kind == "radar" else ps[3])["name"])     # radar: the ARSR-4 (user, 2026-12-14)
         self.items.append(it)
         return it
 
@@ -320,6 +321,8 @@ class Project:
                     d["tags"] = put(k + "_tags", o.tags)
             if not for_hash and (o.groups or o.marks):
                 d["groups"], d["marks"] = o.groups, o.marks
+            if not for_hash and o.printed:
+                d["printed"] = o.printed
             d["stacks"] = []
             for i, s in enumerate(o.stacks):
                 q = dict(name=s.name, base=s.base, tile=s.tile, direction=s.direction, fade=s.fade, method=s.method, layers=[])
@@ -414,7 +417,7 @@ class Project:
                 stacks.append(Stack(q["name"], now(q["base"]), ls, q["tile"], q["direction"], q["fade"], q.get("method"), q.get("fixed_db"),
                                     Grid(**q["grid"]) if q.get("grid") else None, q.get("preset"), q.get("preset_scale", 1.0), q.get("rough"), q.get("bond"), q.get("glue"),
                                     q.get("part", "Body"), q.get("jet"), q.get("recovery")))
-            body = replace(_load_model(d, get, stacks, A), groups=d.get("groups", []), marks=d.get("marks", []))
+            body = replace(_load_model(d, get, stacks, A), groups=d.get("groups", []), marks=d.get("marks", []), printed=d.get("printed"))
             models.append(replace(openings.build(body, d.get("features")), air=d.get("air")))
         res = {k: _join(v, A) for k, v in meta.get("results", {}).items()}
         mats = {m["name"]: Material.from_dict(m) for m in meta["materials"]}
@@ -469,6 +472,8 @@ def apply_preset(it: Item, name):
     if p is None:
         return
     it.preset, it.freq, it.limit = name, (p["f_min"] + p["f_max"]) / 2, p["limit"]
+    if p.get("pol"):                                  # published polarisation; others keep theirs (shown as assumed)
+        it.pol = p["pol"]
     it.sens = dict(mode="range", range_m=p["published"], ref=p["ref"])
 
 

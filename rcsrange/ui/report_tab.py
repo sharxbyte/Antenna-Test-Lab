@@ -1,4 +1,4 @@
-"""Test Results tab: how well the layers work, and why."""
+"""Radar Profile tab: how well the layers work, and why."""
 from __future__ import annotations
 
 import numpy as np
@@ -12,7 +12,7 @@ from ..rcs import dbsm
 from .plots import Scale
 from .studies import Studies
 from .view3d import View3D
-from .widgets import AnglePlot, Choice, Number, Panel, button, documents, label, remember, row
+from .widgets import AnglePlot, Choice, Number, Panel, button, check, documents, label, remember, row
 
 
 class Table(QTableWidget):
@@ -59,10 +59,20 @@ class ReportTab(QWidget):
         self.see.setToolTip("How see-through the echo surface is")
         self.see.valueChanged.connect(self.set_see)
         self.full = button("Fill", self.flip_full, "Use the whole tab for this graph")
-        self.tools = row(*(button(n, lambda a=a: self.look_from(*a)) for n, a in (("Front", (0, 0)), ("Side", (90, 0)), ("Top", (-90, 89)))),
-                         label("See-through", wrap=False), self.see, self.full, stretch=True)
+        looks = (("Front", (0, 0)), ("Back", (180, 0)), ("Left", (90, 0)), ("Right", (-90, 0)), ("Top", (-90, 89)), ("Bottom", (-90, -89)))
+        self.pattern_b = check("3D pattern", True, self.set_pattern,
+                               "On: the echo in every direction as a surface round the model. Off: only its cut across your line of sight, "
+                               "as a line round the model, redrawn as the view turns")
+        self.tools = row(*(button(n, lambda a=a: self.look_from(*a), f"Look from the {n.lower()}: the cut of the pattern is the classic polar plot")
+                           for n, a in looks),
+                         self.pattern_b, label("See-through", wrap=False), self.see, self.full, stretch=True)
         sv.addWidget(self.tools)
         sv.addWidget(self.view, 1)
+        self.view.setToolTip("Hover over the pattern to read it. dBsm: the echo compared with a 1 m² flat plate facing the radar; "
+                             "every 10 dB is ten times stronger. A radar sees a target 16 times stronger at twice the range")
+        self.cut_timer = QTimer(self, singleShot=True, interval=120)
+        self.cut_timer.timeout.connect(lambda: (self.studies.draw_cut(), self.view.redraw()))
+        self.view.moved.connect(lambda: None if self.studies.o["pattern3d"] else self.cut_timer.start())
         self.view.hovered.connect(lambda at: (self.studies.point(at), self.view.redraw()) if self.paint == "all" else None)
         sv.addWidget(self.side_scale)
         self.side.setMinimumWidth(380)
@@ -98,7 +108,14 @@ class ReportTab(QWidget):
         self.see.blockSignals(True)
         self.see.setValue(int(self.opt["see"]))
         self.see.blockSignals(False)
+        self.pattern_b.blockSignals(True)
+        self.pattern_b.setChecked(bool(self.opt["pattern3d"]))
+        self.pattern_b.blockSignals(False)
         self.full.setText("Show all" if big else "Fill")
+
+    def set_pattern(self, on):
+        self.opt["pattern3d"] = bool(on)
+        QTimer.singleShot(0, self.studies.paint)
 
     def set_see(self, v):
         self.opt["see"] = v

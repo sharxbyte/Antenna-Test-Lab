@@ -77,13 +77,14 @@ def test_image_pattern_sculpt_and_directions(layers, win, tmp_path, monkeypatch)
     t = layers.layer_panel.findChildren(TileCanvas)[-1]
     sculpt = np.full((48, 48), 1e-4)
     t.sculpted.emit(sculpt)
-    assert layers.s.layers[0].sculpt is None
+    on_model = lambda: next(iter(l.sculpt for l in layers.m.stacks[layers.stack_i].layers), None)
+    assert on_model() is None                                   # waits for Apply
     assert np.array_equal(layers.preview_stack().layers[0].sculpt, sculpt)
     assert layers.has_pending_tile_sculpt() and layers.apply_tile_sculpt()
-    assert np.array_equal(layers.s.layers[0].sculpt, sculpt)
+    assert np.array_equal(on_model(), sculpt)
     layers.stage_tile_sculpt(np.full((48, 48), 2e-4))
     layers.discard_tile_sculpt()
-    assert not layers.has_pending_tile_sculpt() and np.array_equal(layers.s.layers[0].sculpt, sculpt)
+    assert not layers.has_pending_tile_sculpt() and np.array_equal(on_model(), sculpt)
     saved = np.full((48, 48), 3e-4)
     layers.stage_tile_sculpt(saved)
     assert win.write(tmp_path / "tile-preview.rcsproj")

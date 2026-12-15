@@ -33,8 +33,8 @@ RECALL = 12                                        # recent runs kept in memory
 
 class WindTab(QWidget):
     OPT = dict(what="model", model=None, method="Quick", detail="Normal", mach=.23, unit="Mach", alpha=4.0, beta=0.0, height=0.0, warmer=0.0, curve=True,
-               flight="aerodynamics", ground=5.0, lines=True, shocks=True, contours=False, vortices=False, colour="pressure", edges=False, arrows=True, animate=False, freq=10e9, pol="V", seen=45.0,
-               source="cut", at=.25, code="0012", chord=1.0, smach=.2, through=True, **tunnel.SMOOTH)
+               flight="aerodynamics", ground=5.0, lines=True, shocks=True, contours=False, vortices=False, colour="pressure", edges=False, arrows=True, animate=True, freq=10e9, pol="V", seen=45.0,
+               source="cut", at=.25, code="0012", chord=1.0, smach=.2, through=True, speeds="", diff=None, **tunnel.SMOOTH)
 
     def __init__(self, win):
         super().__init__()
@@ -124,17 +124,20 @@ class WindTab(QWidget):
             self.animation_timer.stop()
 
     def prepare_animation(self, lines):
+        """Each line timed by the air's own speed along it, so the dashes move fast where the air is fast."""
         points = np.asarray(lines["points"], float)
         counts = np.asarray(lines["count"], int)
+        speed = np.asarray(lines.get("speed", np.ones(len(points))), float)
         paths, start = [], 0
         for count in counts:
-            line = points[start:start + count]
+            line, v = points[start:start + count], speed[start:start + count]
             start += count
             if len(line) < 2:
                 continue
-            distance = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(line, axis=0), axis=1))]
-            if distance[-1] > 0:
-                paths.append((line, distance))
+            step = np.linalg.norm(np.diff(line, axis=0), axis=1) / np.maximum(.5 * (v[1:] + v[:-1]), .05)
+            when = np.r_[0.0, np.cumsum(step)]
+            if when[-1] > 0:
+                paths.append((line, when))
         stride = max(1, int(np.ceil(len(paths) / 200)))
         self._flow_paths = paths[::stride]
 
@@ -147,7 +150,7 @@ class WindTab(QWidget):
         if self._flow_paths:
             lines, distances = zip(*self._flow_paths)
             total = np.array([d[-1] for d in distances])
-            dash = total * .06
+            dash = total * .06                        # in time along each line
             shift = np.arange(len(lines)) * .61803398875
             start = ((phase + np.array([0, .5])[None] + shift[:, None]) % 1.0) * (total - dash)[:, None]
             at = np.stack([start, start + dash[:, None]], -1).reshape(len(lines), 4)   # two dashes per line
@@ -198,10 +201,37 @@ class WindTab(QWidget):
         air = m.air
         if "flight" in names and air:                  # the aerodynamic analysis does not use the mass
             air = {k: v for k, v in air.items() if k != "mass"}
+        elif air:                                      # nor does the airflow use the mass or the centre of gravity: a
+            air = {k: v for k, v in air.items() if k not in ("mass", "cg")}     # change of them keeps its result
         return json.dumps([self.shape_key(), air, hot.key(m), None, {k: o[k] for k in ("mach", "height", "warmer", "through", *self.smooth_names(), *names)}], sort_keys=True, default=str)
 
     def wind_key(self):
         return self.key("alpha", "beta", "method", "detail", "curve")
+
+    def speeds_key(self):
+        """The settings of a run at several speeds: every setting of one run but the speed."""
+        k = json.loads(self.wind_key())
+        k[4].pop("mach", None)
+        return json.dumps(k, sort_keys=True, default=str)
+
+    def speeds(self):
+        """The speeds to run, as Mach numbers: the one set, and any others typed under "Several speeds"."""
+        out = {round(float(self.opt["mach"]), 4)}
+        for t in str(self.opt["speeds"]).replace(";", ",").split(","):
+            t = t.strip()
+            if t:
+                v = float(t)                           # a typing error is caught where it is typed
+                if not 0 < v <= flow.HIGH:
+                    raise ValueError(f"Mach {v:g} is outside 0 to {flow.HIGH:g}")
+                out.add(round(v, 4))
+        return sorted(out)
+
+    def speed_runs(self):
+        """{Mach: result} of the last run at several speeds, if it was made with the settings shown now."""
+        r = self.p.results.get("wind_speeds")
+        if not r or r["key"] != self.speeds_key() or self.measuring():
+            return {}
+        return {float(a): x for a, x in zip(r["data"]["machs"], r["data"]["runs"])}
 
     def fly_key(self):
         return self.key("flight", "alpha")
@@ -212,6 +242,10 @@ class WindTab(QWidget):
         r = self.p.results.get(name)
         if r and r["key"] != key and (name, key) in self.recall:
             self.p.results[name] = r = dict(key=key, data=self.recall[(name, key)])
+        if name == "wind" and (not r or r["key"] != key):         # one of the speeds of a run at several: shown at once
+            got = self.speed_runs().get(round(float(self.opt["mach"]), 4))
+            if got is not None:
+                self.p.results[name] = r = dict(key=key, data=got)
         return (r["data"], r["key"] == key) if r else (None, False)
 
     def change(self, name, **k):
@@ -358,6 +392,24 @@ class WindTab(QWidget):
         P.field("Speed in", Choice(["Mach", "knots"], o["unit"], self.put("unit")))
         k = 1.0 if o["unit"] == "Mach" else a.a / tunnel.KNOT
         P.field("Speed", Number(o["mach"], "" if k == 1 else "kn", k, 0, flow.HIGH * k, 3 if k == 1 else 0, .05 * k, self.put("mach")))
+        more = QLineEdit(str(o["speeds"]))
+        more.setPlaceholderText("for example 0.3, 0.6, 0.9")
+        more.setToolTip("Other Mach numbers to run with the same settings, in one go. Each is kept, and the speed shown "
+                        "can then be switched without calculating again")
+
+        def typed():
+            old = o["speeds"]
+            o["speeds"] = more.text()
+            try:
+                self.speeds()
+            except ValueError as e:
+                o["speeds"] = old
+                self.win.message(f"Several speeds: {e}" if "Mach" in str(e) else "Several speeds: type Mach numbers with commas between them", "warn")
+                more.setText(str(old))
+                return
+            QTimer.singleShot(0, self.build)
+        more.editingFinished.connect(typed)
+        P.field("Several speeds (Mach)", more)
         P.field("Height", Number(o["height"], "m", 1, -400, 30000, 0, 500, self.put("height")))
         P.field("Warmer than standard", Number(o["warmer"], "°C", 1, -60, 60, 0, fn=self.put("warmer")))
         P.field("Angle of attack", Number(o["alpha"], "°", 1, -20, 35, 1, fn=self.put("alpha")))
@@ -510,7 +562,7 @@ class WindTab(QWidget):
     #     for x in surfaces.problems(self.m):
     #         P.add(label(x + ".", "warn"))
     #     if surfaces.turned(self.m):
-    #         P.add(label("The radar sees the surfaces at these angles too, in the Test Range and Test Results tabs. The model itself stays as it is.", "muted"))
+    #         P.add(label("The radar sees the surfaces at these angles too, in the Test Range and Radar Profile tabs. The model itself stays as it is.", "muted"))
     #     if not ks:
     #         if not surfaces.marked(self.m):
     #             P.head("Control surfaces")
@@ -573,6 +625,8 @@ class WindTab(QWidget):
         P.field("Colour", Choice([("Pressure", "pressure"), ("Lift", "lift"), ("Forward force and drag", "drag")], o["colour"],
                                  self.put("colour", False)))
         P.add(check("Airflow lines", o["lines"], self.put("lines", False)))
+        if o["lines"]:
+            P.add(check("Animate the airflow", o["animate"], self.set_animation, "Dashes run along the lines at the air's own speed"))
         if tunnel.method_for(o["mach"], o["method"])[0] == "Detailed":
             P.add(check("Shock waves", o["shocks"], self.put("shocks", False),
                         "Drawn as surfaces where the detailed run kept its airflow data, else as dots"))
@@ -642,7 +696,24 @@ class WindTab(QWidget):
 
     def run(self):
         m, o, card, mats = self.m, dict(self.opt), self.p.use_gpu(), self.p.mats()
-        self.win.start(lambda prog, stop: tunnel.run(m, o, prog, stop, card, mats), self.store("wind", self.wind_key(), "Airflow finished"), "Calculating the airflow")
+        machs = self.speeds()
+        if len(machs) == 1:
+            self.win.start(lambda prog, stop: tunnel.run(m, o, prog, stop, card, mats), self.store("wind", self.wind_key(), "Airflow finished"), "Calculating the airflow")
+            return
+        key, one = self.speeds_key(), self.store("wind", self.wind_key(), f"Airflow finished at {len(machs)} speeds")
+
+        def work(prog, stop):
+            runs, warm = [], None
+            for i, a in enumerate(machs):                # slowest first, each detailed run from the air of the one before
+                r = tunnel.run(m, dict(o, mach=a, warm=warm, keep_state=True), lambda x, i=i: prog((i + x) / len(machs)), stop, card, mats)
+                warm = r.pop("_state", None)
+                runs.append(r)
+            return runs
+
+        def done(runs):
+            self.p.results["wind_speeds"] = dict(key=key, data=dict(machs=machs, runs=runs))
+            one(runs[machs.index(round(float(o["mach"]), 4))])
+        self.win.start(work, done, f"Calculating the airflow at {len(machs)} speeds")
 
     def run_flight(self):
         m, o, mats = self.m, dict(self.opt), self.p.mats()
@@ -692,6 +763,13 @@ class WindTab(QWidget):
             cs.append(w)
         P.add(row(*cs, stretch=True))
 
+    def printed_words(self):
+        """" The file is printed at 1:N; these are the real craft's sizes." for a model enlarged from a print, else ""."""
+        from ..model import scale_words
+        m = self.m
+        w = scale_words(m) if m is not None else ""
+        return f" The file is {w}; these are the real craft's sizes." if w.startswith("printed") else ""
+
     def show_wind(self, P):
         r, fresh = self.result("wind", self.wind_key())
         P.head("Airflow")
@@ -702,6 +780,19 @@ class WindTab(QWidget):
             P.add(label("Out of date: the model or the settings have changed. Press Calculate again.", "warn"))
         P.add(label(f"{r['model']}, {r['method'].lower()} method, Mach {r['mach']:.3g} ({r['speed']:.0f} m/s, {r['speed'] / tunnel.KNOT:.0f} kn) at {r['height']:.0f} m, angle of attack {r['alpha']:g}°"
                     + (f", sideslip {r['beta']:g}°" if r["beta"] else ""), "muted"))
+        runs = self.speed_runs()
+        if len(runs) > 1:
+            o = self.opt
+            others = [(f"Mach {a:g}", a) for a in runs if abs(a - o["mach"]) > 1e-9]
+
+            def show(a):
+                o["mach"] = a
+                if o["diff"] is not None and abs(o["diff"] - a) < 1e-9:
+                    o["diff"] = None
+                QTimer.singleShot(0, self.build)
+            P.add(row(label("Speed shown", wrap=False), Choice([(f"Mach {a:g}", a) for a in runs], round(float(o["mach"]), 4), show),
+                      label("Colour the difference from", wrap=False),
+                      Choice([("None", None)] + others, o["diff"], self.put("diff", False)), stretch=True))
         n = r["q"] * r["area"]
         self.cards(P, [("Lift", self.force(r["lift"] * n), f"coefficient {r['lift']:.3f}"), ("Drag", self.force(r["drag"] * n), f"coefficient {r['drag']:.4f}"),
                        ("Lift over drag", f"{r['lift'] / max(r['drag'], 1e-9):.1f}", "")])
@@ -715,7 +806,7 @@ class WindTab(QWidget):
         for k, v in (r.get("hinge") or {}).items():
             rows += [[f"Air on the hinge of {k}", f"{abs(v):.3g} N·m, pushing it {'down' if v > 0 else 'up'}", ""]]
         P.add(Table(["Part", "Amount", "Coefficient"], rows))
-        P.add(label(f"Area seen from above {r['area']:.4g} m², span {r['span']:.4g} m, mean chord {r['chord']:.4g} m, Reynolds number {r['re']:.3g}. Moments are about a quarter of the mean chord.", "muted"))
+        P.add(label(f"Area seen from above {r['area']:.4g} m², span {r['span']:.4g} m, mean chord {r['chord']:.4g} m, Reynolds number {r['re']:.3g}. Moments are about a quarter of the mean chord." + self.printed_words(), "muted"))
         c = r["curve"]
         if len(c["alpha"]) > 2:
             a = np.asarray(c["alpha"], float)
@@ -872,7 +963,11 @@ class WindTab(QWidget):
 
     def colour_model(self, r, kind):
         """The model coloured by pressure, by the lift on each part, or by the forward force and drag on each part."""
-        if kind == "pressure":
+        base = self.speed_runs().get(self.opt["diff"]) if self.opt["diff"] is not None else None
+        if base is not None and len(base["cp"]) == len(r["cp"]) and kind == "pressure":
+            val = np.asarray(r["cp"], float) - np.asarray(base["cp"], float)
+            words = (f"less than at Mach {self.opt['diff']:g}", f"more than at Mach {self.opt['diff']:g}")
+        elif kind == "pressure":
             val, words = np.asarray(r["cp"], float), ("suction", "pressure")
         else:
             lift, drag = airview.surface_loads(r["V"], r["F"], r["cp"], r["alpha"], r["beta"])
@@ -909,15 +1004,17 @@ class WindTab(QWidget):
         v, o = self.view, self.opt
         v.remove("w_")
         self._flow_paths, self._lift_path = [], None
-        r, fresh = self.result("wind", self.wind_key())
-        r = r if fresh else None
+        r, fresh = self.result("wind", self.wind_key())     # an older run stays drawn, marked out of date: never a blank
         m = self.m
+        if r and not fresh and r.get("model") != m.name:    # ... but only one of this model
+            r = None
         size = m.size() or 1.0
         if r:
             self.colour_model(r, o["colour"])
             shock_words = (" Grey sheets: shock waves." if self.airflow(r) is not None else " Dots: shock waves.") if o["shocks"] and len(r["shocks"]) else ""
             what = {"pressure": "pressure coefficient", "lift": "lift on each part, per area", "drag": "forward force and drag on each part, per area"}
-            self.key_text.setText(f"Colour: {what[o['colour']]}." + shock_words
+            self.key_text.setText(("" if fresh else "Out of date: the last run, for other settings. Calculate again for these. ")
+                                  + f"Colour: {what[o['colour']]}." + shock_words
                                   + (" Lines across the air: Mach number, middle plane." if o["contours"] and self.airflow(r) is not None else ""))
             if o["lines"] and len(r["lines"]["points"]):
                 k = np.cumsum(r["lines"]["count"])

@@ -351,3 +351,12 @@ def test_surface_rays():
     s = Surface(ball(3))
     h = s.hit(np.array([[0, 0, 5.0], [3, 3, 5]]), np.array([[0, 0, -1.0]]))
     assert h[0] >= 0 and h[1] == -1 and not s.open
+
+
+def test_a_distance_too_large_is_eased_so_the_surface_stays_whole():
+    """User, 2026-12-14: simplifying keeps the model watertight with nearly the same volume and shape."""
+    t = trimesh.creation.icosphere(4)
+    m = Model(1, "ball", np.asarray(t.vertices), np.asarray(t.faces))
+    r = S.simplify(m, .4, flat=True)                                   # 20% of the size: would crush the ball
+    assert r.keeps and r.closed and abs(r.volume) <= S.KEEP_SHAPE
+    assert r.asked == .4 and r.distance < .4 and r.after < r.before

@@ -1,4 +1,4 @@
-"""The Test Results tab's further views: sweeps, parts, heat, infrared and measured results."""
+"""The Radar Profile tab's further views: sweeps, parts, heat, infrared and measured results."""
 import pytest
 from PySide6.QtWidgets import QLabel
 
@@ -48,3 +48,29 @@ def test_every_view_calculates_and_goes_stale(rep):
     assert "Out of date" in text(t) and t.side_old.text()
     t.close_side()
     assert not t.side.isVisible()
+
+
+def test_the_echo_pattern_in_3d_and_its_cut_across_the_line_of_sight(rep):
+    t = rep
+    t.opt["fineness"] = "Quick"
+    t.studies.run("all")
+    wait(t.win)
+    assert t.paint == "all" and "p_echo" in t.view.actors and "p_radar" in t.view.actors
+    t.pattern_b.setChecked(False)                          # the 3D surface hidden: its cut is drawn round the model
+    spin(.1)
+    assert "p_echo" not in t.view.actors and "p_cut" in t.view.actors
+    before = t.view.actors["p_cut"].GetMapper().GetInput().GetPoints().GetPoint(0)
+    t.look_from(-90, 89)                                  # from above: the cut follows the view
+    spin(.3)
+    after = t.view.actors["p_cut"].GetMapper().GetInput().GetPoints().GetPoint(0)
+    assert before != after
+    import time
+    end = time.time() + 30
+    while t.studies._faces_job.isRunning() and time.time() < end:     # the faces coloured by their echo toward the viewer
+        spin(.05)
+    spin(.1)
+    body = t.view.actors["p_body"].GetMapper().GetInput()
+    assert body.GetCellData().GetScalars() is not None or body.GetPointData().GetScalars() is not None
+    from PySide6.QtCore import QPointF
+    got = t.studies.point(QPointF(t.view.width() / 2, t.view.height() / 2))     # over the model: the face and its share
+    assert got is not None and 0 <= got[1] <= 1

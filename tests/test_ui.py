@@ -154,14 +154,13 @@ def test_layers_tile_and_report(win):
     for _ in range(4):                                    # a still mouse must not make it flicker
         s.on_hover(QPointF(p))
         assert s.hot == 1
-    m.layer_i, m.detail = 1, 0                            # flat fill is offered over a textured layer, and levels the top
+    m.layer_i, m.detail = 1, 0                            # a new layer over a textured one starts level; it may follow the texture
     m.refresh()
     spin()
     from PySide6.QtWidgets import QCheckBox
-    box = next(b for b in m.findChildren(QCheckBox) if b.text() == "Flat fill" and b.isVisible())
-    box.click()
-    spin(.4)
     assert m.s.layers[1].flat
+    box = next(b for b in m.findChildren(QCheckBox) if b.text() == "Follow the texture below" and b.isVisible())
+    assert not box.isChecked()
     from rcsrange.tile import interfaces
     assert np.ptp(interfaces(m.s)[0][-1]) < 1e-12
     m.layer_i, m.detail = 0, 1

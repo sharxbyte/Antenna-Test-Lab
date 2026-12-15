@@ -76,7 +76,10 @@ def test_bent_paths_on_the_map():
     p = sea()
     p.site.rays = True
     r = glow.make(p, p.emitters()[0].id, [0.0], "Quick", "slice", 60.0)
-    assert np.isfinite(r["level"]).all()
+    e = p.emitters()[0]
+    X, Y = np.meshgrid(r["x"], r["y"], indexing="ij")
+    reach = np.hypot(X - e.pos[0], Y - e.pos[1]) < .4 * e.limit      # the map covers the whole grid; spots within reach are lit
+    assert np.isfinite(r["level"][0][reach]).all()
     against_receivers(p, r, [(3, 3), (16, 20), (28, 8)], 5)        # fans between bearings and distances are joined by lines
 
 
@@ -115,3 +118,19 @@ def test_map_in_the_window(win):                                           # noq
     assert "glow" not in t.view.actors and any("Out of date" in w.text() for w in t.sim_panel.findChildren(QLabel))
     t.tabs.set(1)
     assert "glow" not in t.view.actors
+
+
+def test_the_map_covers_the_whole_grid_and_adds_every_radar():
+    p = still(demo())
+    a = p.emitters()[0]
+    b = p.add_item("radar", -3000, 2000)
+    b.freq, b.limit, b.aim = a.freq, a.limit, "track"
+    one, two = (glow.make(p, e.id, [0.0], "Quick") for e in (a, b))
+    both = glow.make(p, "radars", [0.0], "Quick")
+    half = p.extent()
+    assert both["x"][0] == pytest.approx(-half) and both["x"][-1] == pytest.approx(half)     # the whole grid
+    assert np.diff(both["x"]).min() < .5 * np.diff(both["x"]).max()                          # finer round radars and objects
+    with np.errstate(divide="ignore"):
+        want = 10 * np.log10(10 ** (one["level"][0] / 10) + 10 ** (two["level"][0] / 10))
+    lit = np.isfinite(want)
+    assert lit.any() and np.allclose(both["level"][0][lit], want[lit], atol=.01)

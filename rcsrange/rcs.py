@@ -241,6 +241,27 @@ class Result:
     diffuse: np.ndarray | None = None      # m2, scattered by rough surfaces without phase; part of sigma
 
 
+CIRCULAR = {"CS": "circular, same sense", "CO": "circular, opposite sense"}
+
+
+def circular(run, sense):
+    """A circular-polarisation Result from the four linear ones (run(pol, pol_rx) -> Result), H and V as _pol_vectors
+    gives them. Same sense S = (HH - VV + i(HV + VH)) / 2, opposite O = (HH + VV) / 2 (backscatter alignment; Mott,
+    Remote Sensing with Polarimetric Radar, 2007, ch. 2): one bounce (a sphere, a plate face-on) comes back in the
+    opposite sense, two bounces (a corner of two plates) in the same. Rough surfaces' power without phase is split
+    evenly."""
+    hh, hv, vh, vv = (run(a, b) for a, b in (("H", "H"), ("H", "V"), ("V", "H"), ("V", "V")))
+    fld = (hh.field - vv.field + 1j * (hv.field + vh.field)) / 2 if sense == "CS" else (hh.field + vv.field) / 2
+    edge = (hh.edge_only + vv.edge_only) / 2          # edges alone, without their phase: the mean of the two linear ones
+    loose = None if hh.diffuse is None else (hh.diffuse + vv.diffuse) / 4
+    sigma = 4 * np.pi * np.abs(fld) ** 2 + (0 if loose is None else loose)
+    share = None
+    if hh.face_share is not None and vv.face_share is not None:
+        share = (hh.face_share + vv.face_share) / 2
+    return Result(sigma, fld, edge, sorted(set(hh.methods) | {"Circular polarisation from the four linear returns"}),
+                  sorted(set(hh.warnings) | set(vv.warnings)), share, None, loose)
+
+
 def _guides(st, f, lam, mats):
     """True for a coat thick enough to hold a surface wave and too clear to absorb it."""
     if sum(l.thickness for l in st.layers if l.material != AIR and not l.sheet_ohm) < .02 * lam:
@@ -251,7 +272,14 @@ def _guides(st, f, lam, mats):
 def scatter(body: Body, f: float, to_tx, to_rx=None, r_tx=np.inf, r_rx=np.inf, pol="V", water=None, mats=None,
             edges=True, bounces=True, stacks: list[Stack] | None = None, progress=None, max_rays=MAX_RAYS,
             pol_rx=None, gpu=False, ducts=True) -> Result:
-    """RCS for a list of looks. water = (density, sound speed) selects sonar. pol_rx: the receiver's, if different."""
+    """RCS for a list of looks. water = (density, sound speed) selects sonar. pol_rx: the receiver's, if different.
+    pol "CS" or "CO": circular, received in the same sense as sent (an air-traffic radar's rain-rejecting mode) or the
+    opposite sense, built from the four linear returns (circular())."""
+    if pol in CIRCULAR or pol_rx in CIRCULAR:
+        if water:
+            raise ValueError("Sound has no polarization: choose V or H for sonar")
+        run = lambda a, b: scatter(body, f, to_tx, to_rx, r_tx, r_rx, a, water, mats, edges, bounces, stacks, progress, max_rays, b, gpu, ducts)
+        return circular(run, pol_rx if pol_rx in CIRCULAR else pol)
     pol_rx = pol_rx or pol
     to_tx = np.atleast_2d(np.asarray(to_tx, float))
     to_rx = to_tx if to_rx is None else np.atleast_2d(np.asarray(to_rx, float))

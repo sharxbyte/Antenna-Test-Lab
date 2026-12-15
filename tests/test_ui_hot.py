@@ -40,7 +40,7 @@ def test_layers_tab_says_what_a_stack_bears(win):  # noqa: F811
     t.tabs.set(1)
     spin(.1)
     panel = t.layer_panel
-    assert "Choose what the body's skin is made of" in words(panel) and not has(panel, "Thickness of the skin")
+    assert "(default)" in field(panel, "Body's skin", Choice).currentText() and has(panel, "Thickness of the skin")   # aluminium alloy
     choose(field(panel, "Body's skin", Choice), INCONEL)
     assert t.m.air["skin"] == INCONEL and has(panel, "Thickness of the skin") and "Holds up to Mach" in words(panel)
     epoxy, silicone = (g.name for g in hot.glues())
@@ -59,7 +59,9 @@ def test_layers_tab_says_what_a_stack_bears(win):  # noqa: F811
     field(panel, "Energy to peel a layer").setValue(50.0)
     spin(.1)
     assert t.s.bond == 50.0 and "With each glue" not in words(panel)
-    for _ in range(5):
+    for _ in range(10):
+        if t.s.rough is None and t.s.bond is None:
+            break
         win.undo()
     assert t.s.rough is None and t.s.bond is None
 

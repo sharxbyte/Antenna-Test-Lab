@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 from PySide6.QtCore import QTimer, Qt
-from PySide6.QtWidgets import QSplitter, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QSplitter, QVBoxLayout, QWidget
 
 from .. import chamber, openings, stealth
 from ..materials import PEC
@@ -11,7 +11,7 @@ from ..model import Model
 from ..rcs import Body, direction, scatter
 from ..simulate import Cancelled
 from ..stack import Stack, flat_response
-from . import markers
+from . import markers, theme
 from .plots import ColourKey, StealthScale, XYPlot
 from .view3d import View3D
 from .widgets import Choice, Number, Panel, button, check, label, remember, row
@@ -20,10 +20,16 @@ TEST_VOLUME_SIDE = 1.0
 HEAT = ("s5", "s4", "s3", "s2", "s1")            # lowest fifth first, for the scan ring and the chamber map
 
 
+POLS = [("Vertical", "V"), ("Horizontal", "H"), ("Circular, same sense (air traffic)", "CS"), ("Circular, opposite sense", "CO")]
+
+
+TURN_STEP = 10.0                           # degrees between the turntable animation's stored previews
+
+
 def echo_rgb(share):
-    """Colours for each face's share of the echo: blue for the least, red for the most."""
-    t = np.clip((share - share.min()) / max(np.ptp(share), 1e-12), 0, 1)
-    return np.c_[255 * t, 80 * (1 - t), 255 * (1 - t)].astype(np.uint8)
+    """Colours for each face's echo on the radar map, in dB: the strongest face white, 40 dB below it black."""
+    from .plots import radar_colours, radar_db
+    return radar_colours(radar_db(share)[0])
 
 
 def absorbed_rgb(share):
@@ -43,12 +49,15 @@ class RadarTestTab(QWidget):
         self.model_id = None
         self.fitted_for = None             # the model the present scale was fitted (or restored) for
         self.mode, self.stack_i = "layers", 0
-        self.frequency, self.angle, self.pol = 10e9, 0.0, "V"
+        from ..project import presets
+        first = next(p for p in presets() if p["kind"] == "radar")      # the default radar: the ARSR-4 (user, 2026-12-14)
+        self.frequency, self.angle, self.pol = (first["f_min"] + first["f_max"]) / 2, 0.0, first.get("pol") or "V"
         self.bounces = False
         self.chamber_width, self.chamber_depth, self.chamber_height = 20.0, 20.0, 20.0
         self.model_scale = 1.0
         self.pedestal_height, self.pedestal_radius = 0.0, .12
         self.result = None                 # (angle, rcs result) of the last preview
+        self.last = None                   # (words of the last preview, of the last scan) shown as out of date after a change
         self.full = None                   # (angle, sigma of the full-size model) of the last preview
         self.sweep = None                  # dict of the last turntable scan
         self.field = None                  # chamber.field_map for the settings it was made with
@@ -59,6 +68,10 @@ class RadarTestTab(QWidget):
         self.scale_note = None
         self.preview_timer = QTimer(self, singleShot=True, interval=350)
         self.preview_timer.timeout.connect(self.preview)
+        self.turns = None                  # dict(key, frames) of the turntable animation: one preview every TURN_STEP degrees
+        self.turn_i = 0
+        self.turn_timer = QTimer(self, interval=150)
+        self.turn_timer.timeout.connect(self.next_turn)
         self.view = View3D()
         self.key = ColourKey()
         self.key.set([])
@@ -69,7 +82,7 @@ class RadarTestTab(QWidget):
         self._room_edges = None
         self.view.moved.connect(self.draw_chamber)
 
-        self.out = Panel()                 # what the tests found, under the view
+        # what the tests found, under the view: three columns across the whole width (ROADMAP 0.4)
         self.echo_now = label("", wrap=True)
         self.scan_out = label("", "muted")
         self.stealth_title = label("How stealthy is this model?")
@@ -78,13 +91,18 @@ class RadarTestTab(QWidget):
         self.stealth_note = label("", "muted")
         self.map_out = label("", "muted")
         self.material_note = label("", "muted")
-        self.out.head("Results")
-        self.out.add(self.echo_now, self.scan_out)
-        self.out.head("Stealth")
-        self.out.add(self.stealth_title, self.stealth_scale, self.verdict, self.stealth_note)
-        self.out.head("Chamber and materials")
-        self.out.add(self.map_out, self.material_note)
-        self.out.setMinimumWidth(360)
+        self.out = QWidget()
+        oh = QHBoxLayout(self.out)
+        oh.setContentsMargins(0, 0, 0, 0)
+        oh.setSpacing(0)
+        for title, ws in (("Results", (self.echo_now, self.scan_out)),
+                          ("Stealth", (self.stealth_title, self.stealth_scale, self.verdict, self.stealth_note)),
+                          ("Chamber and materials", (self.map_out, self.material_note))):
+            col = Panel()
+            col.head(title)
+            col.add(*ws)
+            col.setMinimumWidth(220)
+            oh.addWidget(col, 1)
 
         shown = QWidget()
         sv = QVBoxLayout(shown)
@@ -96,7 +114,8 @@ class RadarTestTab(QWidget):
         below.addWidget(self.plot)
         below.addWidget(self.out)
         below.setStretchFactor(0, 1)
-        below.setStretchFactor(1, 1)
+        below.setStretchFactor(1, 3)
+        self.plot.hide()                   # the scan plot takes room only once there is a scan
         right = QSplitter(Qt.Orientation.Vertical)
         right.addWidget(shown)
         right.addWidget(below)
@@ -123,7 +142,7 @@ class RadarTestTab(QWidget):
         self.stack_pick = Choice([], fn=self.select_stack)
         self.frequency_w = Number(self.frequency, "GHz", 1e-9, .001, 1000, 4, fn=lambda v: self.set_value("frequency", v))
         self.angle_w = Number(self.angle, "°", 1, -180, 180, 1, fn=lambda v: self.set_value("angle", v))
-        self.pol_pick = Choice([("Vertical", "V"), ("Horizontal", "H")], self.pol, lambda v: self.set_value("pol", v))
+        self.pol_pick = Choice(POLS, self.pol, lambda v: self.set_value("pol", v))
         self.bounces_w = check("Include multiple bounces", self.bounces, lambda v: self.set_value("bounces", v))
         self.chamber_width_w = Number(self.chamber_width, "m", 1, 1, 100, 2, fn=lambda v: self.set_value("chamber_width", v))
         self.chamber_depth_w = Number(self.chamber_depth, "m", 1, 1, 100, 2, fn=lambda v: self.set_value("chamber_depth", v))
@@ -146,12 +165,18 @@ class RadarTestTab(QWidget):
         self.preview_timer.start()
 
     def invalidate(self):
+        self.stop_turning()
+        self.turns = None
+        if self.result is not None or self.sweep is not None:     # shown, marked out of date, until the new figures come
+            self.last = (self.echo_now.text() if self.result is not None else self.last[0] if self.last else "",
+                         self.scan_out.text() if self.sweep is not None else self.last[1] if self.last else "")
         self.result = None
         self.full = None
         self.sweep = None
         self.field = None
         self.taken = None
         self.plot.set(np.zeros(0), [], "", "")
+        self.plot.hide()
 
     def calculation_key(self):
         return (id(self.selected_model()), self.mode, self.stack_i, self.frequency, self.angle, self.pol, self.bounces,
@@ -188,6 +213,7 @@ class RadarTestTab(QWidget):
         self.model_id = mid
         self.stack_i = 0
         self.invalidate()
+        self.last = None                   # another model or test: the old figures are not about it
         self.build_controls()
         self.fit_model()
         self.draw()
@@ -196,6 +222,7 @@ class RadarTestTab(QWidget):
     def change_mode(self, mode):
         self.mode = mode
         self.invalidate()
+        self.last = None                   # another model or test: the old figures are not about it
         self.build_controls()
         self.draw()
         self.preview_timer.start()
@@ -229,7 +256,7 @@ class RadarTestTab(QWidget):
                      (self.model_scale_w, self.model_scale), (self.pedestal_height_w, self.pedestal_height),
                      (self.pedestal_radius_w, self.pedestal_radius)):
             w.set(v)
-        self.pol_pick.fill([("Vertical", "V"), ("Horizontal", "H")], self.pol)
+        self.pol_pick.fill(POLS, self.pol)
         self.bounces_w.blockSignals(True)
         self.bounces_w.setChecked(self.bounces)
         self.bounces_w.blockSignals(False)
@@ -253,6 +280,19 @@ class RadarTestTab(QWidget):
             self.update_scale_note()
 
         self.panel.head("Radar")
+        from ..project import presets
+        radars = [p for p in presets() if p["kind"] == "radar"]
+        now = next((p["name"] for p in radars if p["f_min"] <= self.frequency <= p["f_max"] and (p.get("pol") or self.pol) == self.pol), None)
+
+        def use(name):
+            p = next(q for q in radars if q["name"] == name)
+            self.frequency, self.pol = (p["f_min"] + p["f_max"]) / 2, p.get("pol") or self.pol
+            self.frequency_w.set(self.frequency)
+            self.pol_pick.fill(POLS, self.pol)
+            self.set_value("frequency", self.frequency)
+        self.panel.field("Radar type", Choice([("Set by hand", None)] + [(p["name"], p["name"]) for p in radars], now,
+                                              lambda n: n and use(n))).setToolTip(
+            "A published radar: its middle frequency and, where published, its polarisation")
         self.panel.field("Frequency", self.frequency_w)
         self.panel.field("Polarization", self.pol_pick)
         self.panel.add(self.bounces_w)
@@ -271,13 +311,19 @@ class RadarTestTab(QWidget):
         if self.mode != "geometry":
             self.panel.field("Colour the model by", self.colour_pick)
         self.panel.add(row(button("Preview this angle", self.preview), button("Scan turntable", self.scan)))
-        self.panel.add(row(button("Map the chamber", self.map_chamber)))
+        self.turn_b = button("Turn the model", self.toggle_turning, checkable=True)
+        self.turn_b.setChecked(self.turn_timer.isActive())
+        self.turn_b.setToolTip(f"The turntable turns through 360°: the faces' colours and the reflection in the room follow it. "
+                               f"A preview every {TURN_STEP:g}° is worked out once, then played without more calculation")
+        self.panel.add(row(button("Map the chamber", self.map_chamber), self.turn_b))
         self.panel.add(label("The map shows the power across the room on a level plane through the model, at this angle: the radar's wave and "
                              "the model's echo, added without their phase. Grey points lie in the model's shadow, where only the echo is counted.", "muted"))
         self.material_note.setText(self.material_summary(model))
 
-    def analysis_model(self, scale=None):
-        """The model the radar sees, with the stacks to use. scale: None for the chamber's scale, 1 for full size.
+    def analysis_model(self, scale=1.0):
+        """The model the radar sees, with the stacks to use: at full size unless a scale is given. The radar method works
+        face by face, so a full-size run costs the same as a small one; every echo is the full-size echo, and the chamber
+        only draws the model at its scale (user rule, 2026-12-14).
 
         A tile stands upright facing +x, so the radar at 0° meets it face on and the turntable sweeps its incidence angle.
         A whole model is scaled with its openings. A monostatic echo does not depend on where the model stands, so it is
@@ -344,22 +390,24 @@ class RadarTestTab(QWidget):
         if self.selected_model() is None:
             return
         model, stacks = self.analysis_model()
-        full_model, full_stacks = self.analysis_model(1.0) if self.whole() and self.model_scale != 1 else (None, None)
         angle, f, pol, bounces = self.angle, self.frequency, self.pol, self.bounces
         key = self.calculation_key()
         layers = self.mode != "geometry"
+        card = self.win.p.use_gpu()                    # the graphics card first; the processor without one
+
+        k = self.model_scale if self.whole() else 1.0
+        room = (self.chamber_width / k, self.chamber_depth / k, self.chamber_height / k)
 
         def run(progress, stop):
             if stop():
                 raise Cancelled()
-            r = scatter(Body.of(model), f, direction(angle, 0), pol=pol, stacks=stacks, edges=True, bounces=bounces, gpu=False)
-            full = float(r.sigma[0])
-            if full_model is not None:
-                if stop():
-                    raise Cancelled()
-                full = float(scatter(Body.of(full_model), f, direction(angle, 0), pol=pol, stacks=full_stacks, edges=True,
-                                     bounces=bounces, gpu=False).sigma[0])
-            return r, chamber.absorbed(model, stacks, f, angle, pol) if layers else None, full
+            r = scatter(Body.of(model), f, direction(angle, 0), pol=pol, stacks=stacks, edges=True, bounces=bounces, gpu=card)
+            taken = chamber.absorbed(model, stacks, f, angle, pol) if layers else None
+            progress(.3)
+            # every preview lights the room with the model's reflection: a coarse map, 6 degrees apart (ROADMAP 0.4)
+            m = chamber.field_map(model, stacks, f, angle, room, pol=pol, n=25, step=6.0, bounces=bounces,
+                                  progress=lambda x: progress(.3 + .7 * x), stop=stop, gpu=card)
+            return r, taken, float(r.sigma[0]), {**m, "x": m["x"] * k, "y": m["y"] * k, "coarse": True}
 
         self.win.start(run, lambda result: self.accept_if_current(key, self.accept_preview, *result, angle),
                        "Calculating radar preview")
@@ -370,29 +418,105 @@ class RadarTestTab(QWidget):
             self.win.message("Add or import a model first", "warn")
             return
         model, stacks = self.analysis_model()
-        full_model, full_stacks = self.analysis_model(1.0) if self.whole() and self.model_scale != 1 else (None, None)
         angles, f, pol, bounces = np.linspace(-180, 180, 73), self.frequency, self.pol, self.bounces
         key = self.calculation_key()
 
+        card = self.win.p.use_gpu()                    # the graphics card first; the processor without one
+
         def run(progress, stop):
-            body = Body.of(model)
-            full_body = Body.of(full_model) if full_model is not None else None
-            sigma, edges, diffuse, full = [], [], [], []
-            for i, angle in enumerate(angles):
+            # every angle in one call: the body, its tables and the card's ray tracer are set up once, not 73 times
+            def tick(x):
                 if stop():
                     raise Cancelled()
-                result = scatter(body, f, direction(angle, 0), pol=pol, stacks=stacks, edges=True, bounces=bounces, gpu=False)
-                sigma.append(float(result.sigma[0]))
-                edges.append(float(result.edge_only[0]))
-                diffuse.append(float(result.diffuse[0]) if result.diffuse is not None else 0.0)
-                full.append(sigma[-1] if full_body is None else
-                            float(scatter(full_body, f, direction(angle, 0), pol=pol, stacks=full_stacks, edges=True, bounces=bounces,
-                                          gpu=False).sigma[0]))
-                progress((i + 1) / len(angles))
-            return dict(angles=angles, sigma=np.asarray(sigma), edges=np.asarray(edges), diffuse=np.asarray(diffuse), full=np.asarray(full))
+                progress(x)
+            r = scatter(Body.of(model), f, direction(angles, 0), pol=pol, stacks=stacks, edges=True, bounces=bounces, gpu=card,
+                        progress=tick)
+            sigma = np.asarray(r.sigma, float)
+            diffuse = np.asarray(r.diffuse, float) if r.diffuse is not None else np.zeros(len(angles))
+            progress(1.0)
+            return dict(angles=angles, sigma=sigma, edges=np.asarray(r.edge_only, float), diffuse=diffuse, full=sigma)
 
         self.win.start(run, lambda result: self.accept_if_current(key, self.accept_scan, result),
                        "Scanning radar turntable")
+
+    # ------------------------------------------------------------ turntable animation
+    def turn_key(self):
+        """The settings a turntable animation was made for: every setting but the angle shown."""
+        k = self.calculation_key()
+        return k[:4] + k[5:]
+
+    def toggle_turning(self):
+        if self.turn_timer.isActive():
+            self.stop_turning()
+            return
+        if self.selected_model() is None:
+            self.win.message("Add or import a model first", "warn")
+            self.stop_turning()
+            return
+        if self.turns is not None and self.turns["key"] == self.turn_key():
+            self.start_turning()
+            return
+        self.preview_timer.stop()
+        model, stacks = self.analysis_model()
+        f, pol, bounces, layers = self.frequency, self.pol, self.bounces, self.mode != "geometry"
+        k = self.model_scale if self.whole() else 1.0
+        room = (self.chamber_width / k, self.chamber_depth / k, self.chamber_height / k)
+        angles = np.arange(-180, 180, TURN_STEP)
+        key, card = self.turn_key(), self.win.p.use_gpu()
+
+        def run(progress, stop):
+            body, frames = Body.of(model), []
+            for i, a in enumerate(angles):
+                if stop():
+                    raise Cancelled()
+                r = scatter(body, f, direction(a, 0), pol=pol, stacks=stacks, edges=True, bounces=bounces, gpu=card)
+                taken = chamber.absorbed(model, stacks, f, a, pol) if layers else None
+                m = chamber.field_map(model, stacks, f, a, room, pol=pol, n=17, step=10.0, bounces=bounces, gpu=card)
+                frames.append((float(a), r, taken, float(r.sigma[0]), {**m, "x": m["x"] * k, "y": m["y"] * k, "coarse": True}))
+                progress((i + 1) / len(angles))
+            return frames
+
+        def done(frames):
+            if self.turn_key() != key:
+                self.win.message("Turntable discarded because test settings changed during calculation", "warn")
+                return
+            self.turns = dict(key=key, frames=frames)
+            self.turn_i = int(np.argmin(np.abs(angles - self.angle)))
+            self.start_turning()
+        self.win.start(run, done, f"Turning the model: a preview every {TURN_STEP:g}°")
+
+    def start_turning(self):
+        self.turn_timer.start()
+        if getattr(self, "turn_b", None) is not None:
+            try:
+                self.turn_b.setChecked(True)
+            except RuntimeError:
+                pass
+
+    def stop_turning(self):
+        self.turn_timer.stop()
+        if getattr(self, "turn_b", None) is not None:
+            try:
+                self.turn_b.setChecked(False)
+            except RuntimeError:                          # the panel was rebuilt
+                pass
+
+    def next_turn(self):
+        """One step of the animation: the stored preview for the next angle, shown as a preview of that angle."""
+        if not self.turns or self.turns["key"] != self.turn_key():
+            self.stop_turning()
+            return
+        frames = self.turns["frames"]
+        self.turn_i = (self.turn_i + 1) % len(frames)
+        a, r, taken, full, field = frames[self.turn_i]
+        self.angle = a
+        self.angle_w.set(a)
+        self.result, self.full = (a, r), (a, full)
+        self.taken = (a, taken) if taken else None
+        if self.field is None or self.field.get("coarse"):
+            self.field = field
+        self.turns["key"] = self.turn_key()                 # the angle is not part of the key, so it stays current
+        self.draw()
 
     def accept_if_current(self, key, fn, *args):
         if self.calculation_key() != key:
@@ -406,18 +530,25 @@ class RadarTestTab(QWidget):
             self.win.message("Add or import a model first", "warn")
             return
         model, stacks = self.analysis_model()
-        room = (self.chamber_width, self.chamber_depth, self.chamber_height)
+        k = self.model_scale if self.whole() else 1.0     # the room at full size round the full-size model, drawn back at k
+        room = (self.chamber_width / k, self.chamber_depth / k, self.chamber_height / k)
         angle, f, pol, bounces = self.angle, self.frequency, self.pol, self.bounces
         key = self.calculation_key()
-        self.win.start(lambda progress, stop: chamber.field_map(model, stacks, f, angle, room, pol=pol, bounces=bounces, progress=progress, stop=stop),
-                       lambda result: self.accept_if_current(key, self.accept_map, result), "Mapping the radar chamber")
+        card = self.win.p.use_gpu()
+
+        def run(progress, stop):
+            m = chamber.field_map(model, stacks, f, angle, room, pol=pol, bounces=bounces, progress=progress, stop=stop, gpu=card)
+            return {**m, "x": m["x"] * k, "y": m["y"] * k}
+        self.win.start(run, lambda result: self.accept_if_current(key, self.accept_map, result), "Mapping the radar chamber")
 
     def accept_map(self, field):
         self.field = field
         self.draw()
         self.win.message("Chamber mapped")
 
-    def accept_preview(self, result, taken, full, angle):
+    def accept_preview(self, result, taken, full, field, angle):
+        if self.field is None or self.field.get("coarse"):    # a full map pressed for is kept until settings change
+            self.field = field
         self.result = (angle, result)
         self.full = (angle, full)
         self.taken = (angle, taken) if taken else None
@@ -428,6 +559,7 @@ class RadarTestTab(QWidget):
 
     def accept_scan(self, result):
         self.sweep = result
+        self.plot.show()
         db = stealth.db
         self.plot.set(result["angles"], [("RCS", db(result["sigma"]), "s1", False),
                                          ("Edge diffraction", db(result["edges"]), "s2", True),
@@ -480,9 +612,11 @@ class RadarTestTab(QWidget):
                 and len(self.result[1].face_share) == len(F):
             share = self.result[1].face_share
             self.view.mesh("r_model", v, F, rgb=echo_rgb(share), opacity=.96)
-            ends = echo_rgb(np.array([0.0, .5, 1.0]))
-            key.append(("Model: each face's share of the echo at this angle",
-                        [(_hex(ends[0]), "Least"), (_hex(ends[1]), "Middle"), (_hex(ends[2]), f"Most ({100 * float(share.max()):.2g}% of the echo)")]))
+            from .plots import radar_colours
+            ends = radar_colours(np.array([0.0, .5, 1.0]))
+            key.append(("Model: each face's echo at this angle, in dB below the strongest face",
+                        [(_hex(ends[0]), "40 dB below or less"), (_hex(ends[1]), "20 dB below"),
+                         (_hex(ends[2]), f"Strongest ({100 * float(share.max()):.2g}% of the echo)")]))
         else:
             self.view.mesh("r_model", v, F, "mesh", opacity=.96)
             key.append(("Model", [("mesh", "Not coloured: preview an angle to colour it by its echo")]))
@@ -506,18 +640,7 @@ class RadarTestTab(QWidget):
             key.append(("Ring: echo of the scan at each turntable angle, in fifths of its span, dBsm",
                         [(name, f"{lo + i * step:.1f} to {lo + (i + 1) * step:.1f}") for i, name in enumerate(HEAT)]))
         if self.field is not None:
-            fx, fy = np.meshgrid(self.field["x"], self.field["y"], indexing="ij")
-            level, shadow = self.field["level"].ravel(), self.field["shadow"].ravel()
-            pts = np.c_[fx.ravel(), fy.ravel(), np.full(fx.size, self.pedestal_height)] * view_scale
-            ok = np.isfinite(level)
-            hi = np.nanmax(level)
-            bins = np.clip((np.nan_to_num(level - (hi - 40), nan=0.0) / 40 * 5).astype(int), 0, 4)   # the top 40 dB in five steps
-            for i, name in enumerate(HEAT):
-                self.view.points(f"r_field{i}", pts[ok & ~shadow & (bins == i)], name, 6)
-            self.view.points("r_field_shadow", pts[ok & shadow], "muted", 6)
-            key.append(("Chamber map: power on the level plane, dB below its strongest point",
-                        [(name, f"{-40 + 8 * i:g} to {-32 + 8 * i:g} dB" if i else "−32 dB or less") for i, name in enumerate(HEAT)]
-                        + [("muted", "In the model's shadow")]))
+            key.append(self.draw_room_light(self.field, view_scale, wx, dy, hz))
         self.key.set(key)
         self.show_outputs()
         framed = (model.id, self.mode)
@@ -534,7 +657,7 @@ class RadarTestTab(QWidget):
         self.view.mesh("r_radar", V, F, "accent", opacity=1)
         self.view.lines("r_beam", [[.92 * wx - .22 * size, 0, 0], [.72 * wx, 0, 0]], [[0, 1]], "s2", 2, .75)
         self.view.label("r_radar_label", [.92 * wx, 0, .6 * size],
-                        f"Radar · {self.frequency / 1e9:g} GHz · {'vertical' if self.pol == 'V' else 'horizontal'}", "text", 12)
+                        f"Radar · {self.frequency / 1e9:g} GHz · {dict((v, k.lower()) for k, v in POLS)[self.pol]}", "text", 12)
 
     def show_outputs(self):
         """Fill the strip under the view with what the last preview, scan and map found."""
@@ -545,13 +668,14 @@ class RadarTestTab(QWidget):
                 w.setText("")
             self.stealth_scale.set([])
             return
-        scaled = self.whole() and self.model_scale != 1
-        where = f"the model at × {self.model_scale:.3g}" if scaled else "the tile" if self.mode == "tile" else "the model at full size"
+        where = "the tile" if self.mode == "tile" else "the model at full size"
         if self.result and self.result[0] == self.angle:
             r = self.result[1]
             s = float(r.sigma[0])
             self.echo_now.setText(f"Echo at {self.angle:g}°: {db(s):.1f} dBsm ({s:.3g} m²), for {where}. "
                                   f"Edge diffraction {db(r.edge_only[0]):.1f} dBsm.")
+        elif self.last and self.last[0]:
+            self.echo_now.setText("Out of date, until the new preview: " + self.last[0])
         else:
             self.echo_now.setText("Preview an angle to see its echo.")
         if self.sweep is not None:
@@ -559,6 +683,8 @@ class RadarTestTab(QWidget):
             lin = np.mean(self.sweep["sigma"])
             self.scan_out.setText(f"Scan of {where}: highest {s.max():.1f} dBsm at {a[np.argmax(s)]:g}°, "
                                   f"mean {db(lin):.1f} dBsm, lowest {s.min():.1f} dBsm at {a[np.argmin(s)]:g}°.")
+        elif self.last and self.last[1]:
+            self.scan_out.setText("Out of date: scan again for these settings. " + self.last[1])
         else:
             self.scan_out.setText("Scan the turntable for the echo at every angle.")
         if self.field is not None:
@@ -598,9 +724,57 @@ class RadarTestTab(QWidget):
             f"Effective stealth here means an echo at full size of {limit:g} dBsm or less, the program's default limit and the "
             f"middle of the reported figures for stealth aircraft (press estimates, mostly nose-on). Other marks are typical echoes for a "
             f"centimetre wave radar. Sources: data/aircraft/echo_thresholds.csv. "
-            + (f"The chamber shows the model at × {self.model_scale:.3g}; the scale uses the full-size model ({side:.3g} m), "
-               f"calculated separately at the same {self.frequency / 1e9:g} GHz." if self.model_scale != 1 else
-               "The model is tested at full size."))
+            + (f"Every echo is calculated for the full-size model ({side:.3g} m) at {self.frequency / 1e9:g} GHz; the chamber "
+               f"only draws it at × {self.model_scale:.3g}, in a room enlarged to match." if self.model_scale != 1 else
+               "The model is tested at full size.") + self.printed_words())
+
+    def printed_words(self):
+        from ..model import scale_words
+        m = self.selected_model()
+        w = scale_words(m) if m is not None else ""
+        return f" Its file is {w}: the echo is for the real size." if w.startswith("printed") else ""
+
+    def draw_room_light(self, f, view_scale, wx, dy, hz):
+        """The model's reflection on the level plane, the floor and the four walls, on the radar colour map: the bistatic
+        echo toward each point (sigma toward its bearing, over 4 pi r^2), in dB below the strongest point. Walls use the
+        echo in the level plane at each point's bearing: the scan is level, so heights are approximate. Returns the key."""
+        from .plots import RADAR, radar_colours
+        k = self.model_scale if self.whole() else 1.0
+        level = f["scattered"]
+        walls = []
+        nu, nz = 41, 15
+        W, D, H = self.chamber_width, self.chamber_depth, self.chamber_height
+        z = np.linspace(-H / 2, H / 2, nz)
+        for a0, a1, fixed, axis in ((-W / 2, W / 2, -D / 2, 0), (-W / 2, W / 2, D / 2, 0), (-D / 2, D / 2, -W / 2, 1), (-D / 2, D / 2, W / 2, 1)):
+            u = np.linspace(a0, a1, nu)
+            U, Z = np.meshgrid(u, z, indexing="ij")
+            P = np.c_[U.ravel(), np.full(U.size, fixed), Z.ravel()] if axis == 0 else np.c_[np.full(U.size, fixed), U.ravel(), Z.ravel()]
+            r = np.linalg.norm(P, axis=1) / k
+            sig = np.interp(np.degrees(np.arctan2(P[:, 1], P[:, 0])), f["sigma_az"], f["sigma"])
+            walls.append((P, 10 * np.log10(np.maximum(sig / (4 * np.pi * np.maximum(r, 1e-9) ** 2), 1e-30)).reshape(nu, nz)))
+        hi = max(float(np.nanmax(level)), max(float(w[1].max()) for w in walls))
+        t = lambda lv: np.clip((np.nan_to_num(lv, nan=-1e9) - (hi - 40)) / 40, 0, 1)
+
+        def grid(n, m):
+            i = np.arange(n * m).reshape(n, m)
+            a, b, c, d = i[:-1, :-1].ravel(), i[1:, :-1].ravel(), i[1:, 1:].ravel(), i[:-1, 1:].ravel()
+            return np.concatenate([np.c_[a, b, c], np.c_[a, c, d]])
+        fx, fy = np.meshgrid(f["x"], f["y"], indexing="ij")
+        n = len(f["x"])
+        V = np.c_[fx.ravel(), fy.ravel(), np.full(fx.size, self.pedestal_height)] * view_scale
+        rgb = radar_colours(t(level.ravel()))
+        shade = (np.array(theme.rgb("hidden")) * 255).astype(np.uint8)
+        rgb[f["shadow"].ravel() | ~np.isfinite(level.ravel())] = shade
+        self.view.mesh("r_field", V, grid(n, n), rgb=rgb, opacity=.8, light=False, smooth=True)
+        floor = V.copy()
+        floor[:, 2] = -hz
+        self.view.mesh("r_floor", floor, grid(n, n), rgb=rgb, opacity=.9, light=False, smooth=True)
+        for j, (P, lv) in enumerate(walls):
+            self.view.mesh(f"r_wall{j}", P * view_scale, grid(nu, nz), rgb=radar_colours(t(lv.ravel())), opacity=.55, light=False, smooth=True)
+        stops = len(RADAR) - 1
+        return ("The model's reflection on the level plane, floor and walls, dB below the strongest point" + (" (preview, 6° apart)" if f.get("coarse") else ""),
+                [(_hex(radar_colours(np.array([(i + .5) / stops]))[0]), f"{-40 + 40 * i / stops:.0f} to {-40 + 40 * (i + 1) / stops:.0f} dB")
+                 for i in range(stops)] + [(_hex(shade), "In the model's shadow")])
 
     def draw_chamber(self, *_):
         if self._room_cube is None or self._room_edges is None:
@@ -651,7 +825,7 @@ class RadarTestTab(QWidget):
         self.frequency = float(np.clip(state.get("frequency", self.frequency), 1e6, 1e12))
         self.angle = float(np.clip(state.get("angle", self.angle), -180, 180))
         self.pol = state.get("pol", self.pol)
-        if self.pol not in ("V", "H"):
+        if self.pol not in dict((v, k) for k, v in POLS):
             self.pol = "V"
         self.bounces = bool(state.get("bounces", self.bounces))
         self.chamber_width = float(np.clip(state.get("chamber_width", self.chamber_width), 1, 100))
@@ -676,5 +850,6 @@ class RadarTestTab(QWidget):
 
     def escape(self):
         self.preview_timer.stop()
+        self.stop_turning()
         if self.win.job:
             self.win.stop()

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from . import limits
 from . import ocean, rcs
 from .const import C0
 from .physics import SEAWATER_DENSITY, ridge_loss
@@ -16,13 +17,26 @@ BLOCKED = 45.0                    # dB lost behind a ridge from which a spot cou
 SURFACES = {"surface": "Sea surface", "seabed": "Seabed", "slice": "Level slice"}
 
 
+FINER = .25                        # share of the spots, per axis, packed round each radar and object
+NEAR = 1 / 8                       # half-width of that finer patch, as a share of the map's half-width
+
+
+def axis(lo, hi, n, at):
+    """n spots from lo to hi, and more close round each value in `at`: finer near radars and objects."""
+    half, extra = (hi - lo) / 2, max(2, int(n * FINER))
+    parts = [np.linspace(lo, hi, n)] + [a + np.linspace(-1, 1, extra) * half * NEAR for a in at]
+    v = np.unique(np.clip(np.concatenate(parts), lo, hi))
+    keep = np.r_[True, np.diff(v) > (hi - lo) * 1e-6]
+    return v[keep]
+
+
 def spots(p, e, n, where="surface", depth=50.0):
-    """(x, y, heights (n, n), usable (n, n)) of the receivers: a square round everything on the range, seen from emitter e."""
+    """(x, y, heights, usable) of the receivers: the whole grid of the range (`Project.extent`), finer round the radars and
+    objects (ROADMAP 0.3: heat map over the whole map)."""
     t = np.linspace(0, p.sim["duration"], 25)
-    P = np.concatenate([i.position(t) for i in p.items])
-    c, half = (P.min(0) + P.max(0))[:2] / 2, max(float(np.ptp(P[:, :2], axis=0).max()) * .7, 4 * float(np.abs(P[:, 2]).max()), 200.0)
-    half = min(half, 1.5 * e.limit)
-    x, y = c[0] + np.linspace(-half, half, n), c[1] + np.linspace(-half, half, n)
+    half = max(p.extent(), 200.0)
+    at = np.concatenate([i.position(t)[::6, :2] for i in p.items])
+    x, y = axis(-half, half, n, at[:, 0]), axis(-half, half, n, at[:, 1])
     X, Y = np.meshgrid(x, y, indexing="ij")
     if e.kind != "sonar":
         return x, y, p.site.surface(X, Y) + ABOVE, np.ones(X.shape, bool)
@@ -66,9 +80,9 @@ def _bent_loss(site, a, G, f):
 class Scene:
     """One emitter and everything its signal reflects from, ready for any time."""
 
-    def __init__(self, p, e, n=56, where="surface", depth=50.0):
+    def __init__(self, p, e, n=56, where="surface", depth=50.0, grid=None):
         self.p, self.e, self.warn = p, e, set()
-        self.x, self.y, self.z, self.ok = spots(p, e, n, where, depth)
+        self.x, self.y, self.z, self.ok = grid if grid is not None else spots(p, e, n, where, depth)
         X, Y = np.meshgrid(self.x, self.y, indexing="ij")
         self.G = np.stack([X, Y, self.z], -1)
         self.objs = [o for o in p.items if o.kind == "object" and p.model(o.model)]
@@ -83,7 +97,8 @@ class Scene:
         p, e, k = self.p, self.e, 2 * np.pi * self.e.freq / self.c
         m = body.model
         tab = {i: rcs.tile_table(m.stacks[i], e.freq, p.mats(), self.water) for i in np.unique(m.face_stack) if m.stacks[i].textured()}
-        plain = p.use_gpu() and not any(len(t.orders) or t.rough is not None for t in tab.values()) and (self.sonar or not rcs.has_hidden(body))
+        plain = p.use_gpu() and not any(len(t.orders) or t.rough is not None for t in tab.values()) and (self.sonar or not rcs.has_hidden(body)) \
+            and e.pol not in rcs.CIRCULAR                 # circular is built from four linear runs, in scatter
         D0 = np.broadcast_to(d0, d1.shape)
         if not plain:
             r = rcs.scatter(body, e.freq, D0, d1, np.full(len(d1), r0), r1, e.pol, self.water, p.mats(), p.calc["edges"], p.calc["bounces"],
@@ -96,17 +111,31 @@ class Scene:
             self.warn |= set(rcs.scatter(body, e.freq, d0, d1[:1], pol=e.pol, water=self.water, mats=p.mats(), bounces=False).warnings)
         card, w, far = self.cards[id(body)], [], 2 * body.size ** 2 * k / (2 * np.pi)
         a, out = r0 if 2 * body.size < r0 <= 4 * far else np.inf, np.zeros(len(d1), complex)
-        for j, (u, r) in enumerate(zip(d1, r1)):
-            if j % 32 == 0:
-                tick(j / len(d1))
-            b = r if r <= 4 * far else np.inf
-            out[j] = card.faces(k, d0, u, a, b, e.pol, e.pol, self.water)
-            if p.calc["edges"] and len(body.edges["a"]):
-                out[j] += rcs._edge_field(body, m.stacks, e.freq, k, d0, u, r0, r, far, e.pol, e.pol, self.water, p.mats(), w).sum()
-            if p.calc["bounces"] and not body.convex:
-                x, more = card.bounces(k, d0, u, a, b, e.pol, e.pol, self.water, 60_000)
-                out[j] += x
-                w += more
+        b = np.where(r1 <= 4 * far, r1, np.inf)
+        out += card.faces_many(k, d0, d1, a, b, e.pol, e.pol, self.water)      # every spot in one launch
+        if p.calc["bounces"] and not body.convex:
+            x, more = card.bounces_many(k, d0, d1, a, b, e.pol, e.pol, self.water, 60_000)
+            out += x
+            w += more
+        tick(.5)
+        if p.calc["edges"] and len(body.edges["a"]):
+            # every spot's edge sum on its own, shared over the processor's threads (ROADMAP 0.2: the whole computer;
+            # numpy lets go of the interpreter in its array sums, so the threads run side by side)
+            from concurrent.futures import ThreadPoolExecutor
+            from . import limits
+            mats, warns = p.mats(), [[] for _ in range(len(d1))]
+            body.scene()                               # the ray tracer made once, before the threads share it
+
+            def one(j):
+                return rcs._edge_field(body, m.stacks, e.freq, k, d0, d1[j], r0, r1[j], far, e.pol, e.pol, self.water, mats,
+                                       warns[j]).sum()
+            with ThreadPoolExecutor(max(1, limits.max_workers())) as ex:
+                for j, v in enumerate(ex.map(one, range(len(d1)), chunksize=16)):
+                    out[j] += v
+                    if j % 32 == 0:
+                        tick(.5 + .5 * j / len(d1))
+            for x in warns:
+                w += [y for y in x if y not in w]
         self.warn |= set(w)
         return 4 * np.pi * np.abs(out) ** 2
 
@@ -163,28 +192,45 @@ class Scene:
 
 
 def make(p, emitter, times, detail="Normal", where="surface", depth=50.0, progress=None, stop=None):
-    """Heat maps of one emitter's reflected signal at several times, and the strongest level over all of them."""
-    e = p.item(emitter)
-    if e is None:
-        raise ValueError("Choose a radar or sonar first")
+    """Heat maps of the reflected signal at several times, and the strongest level over all of them. emitter: an item's id,
+    or "radars" for every radar on the range, their signals added as power."""
+    every = emitter == "radars"
+    group = [i for i in p.emitters() if i.kind == "radar"] if every else [p.item(emitter)] if p.item(emitter) else []
+    if not group:
+        raise ValueError("Place a radar first" if every else "Choose a radar or sonar first")
+    e = group[0]
     if not any(o.kind == "object" and p.model(o.model) for o in p.items):
         raise ValueError("There is no object on the range to reflect the signal")
     if e.kind == "sonar" and p.site.has_water():
         need_waterproof(p, *(p.model(o.model) for o in p.items if o.kind == "object" and p.model(o.model)
                              and (o.position(np.atleast_1d(np.asarray(times, float)))[:, 2] < 0).any()))
     s = Scene(p, e, DETAIL[detail], where, depth)
+    scenes = [s] + [Scene(p, x, grid=(s.x, s.y, s.z, s.ok)) for x in group[1:]]        # one grid for all
     times, frames, others = np.atleast_1d(np.asarray(times, float)), [], []
+    steps = len(times) * len(scenes)
     for i, t in enumerate(times):
-        def tick(x, i=i):
-            if stop and stop():
-                raise Cancelled
-            if progress:
-                progress(min(.99, (i + x) / len(times)))
-        tick(0)
-        f, at = s.frame(float(t), tick)
+        power, seen = np.zeros(s.ok.shape), {}
+        for j, sc in enumerate(scenes):
+            def tick(x, k=i * len(scenes) + j):
+                if stop and stop():
+                    raise Cancelled
+                limits.breathe(stop)                       # slower while the computer is past 85% busy
+                if progress:
+                    progress(min(.99, (k + x) / steps))
+            tick(0)
+            f, at = sc.frame(float(t), tick)
+            power += np.where(np.isfinite(f), 10 ** (np.nan_to_num(f, nan=-300.0, neginf=-300.0) / 10), 0)
+            for k, v in at.items():
+                if np.isfinite(v):
+                    seen[k] = seen.get(k, 0.0) + 10 ** (v / 10)
+        with np.errstate(divide="ignore"):
+            f = np.where(s.ok, 10 * np.log10(power), np.nan).astype(np.float32)
+        f[f < -200] = -np.inf
         frames.append(f)
-        others.append({str(k): float(v) for k, v in at.items() if np.isfinite(v)})
-    w = []
+        others.append({str(k): float(10 * np.log10(v)) for k, v in seen.items() if v > 0})
+    for sc in scenes[1:]:
+        s.warn |= sc.warn
+    w = [f"Every radar on the range, {len(group)} of them, their reflected signals added as power"] if every and len(group) > 1 else []
     strength(p, e, np.ones(1), np.ones(1), np.zeros(1), np.zeros(1), np.zeros(1), np.zeros(1), warn=w)
     w += ["The emitter's own light on the ground is left out. Only the reflection is shown",
           "Each spot has a receiver as good as the emitter's own, pointed at the object" + ("" if s.sonar else f", {ABOVE:g} m above the surface")]
@@ -192,11 +238,11 @@ def make(p, emitter, times, detail="Normal", where="surface", depth=50.0, progre
         w.append("A second bounce off the ground beside the receiver is left out")
     elif not p.site.rays:
         w.append(f"{e.name}: sound is assumed to travel in straight lines")
-    d = s.x[1] - s.x[0]
-    w.append(f"Spots are {d:.3g} m apart. Narrow echoes that fall between them are missed")
+    d = float(np.diff(s.x).max())
+    w.append(f"Spots are up to {d:.3g} m apart over the whole map, closer round the radars and objects. Narrow echoes that fall between them are missed")
     F = np.array(frames)
     return dict(t=times, x=s.x, y=s.y, z=s.z, level=F, most=np.fmax.reduce(F, axis=0), others=others, emitter=emitter, sonar=s.sonar, where=where, depth=depth,
                 warnings=sorted(s.warn) + w)
 
 
-__all__ = ["make", "Scene", "spots", "DETAIL", "SURFACES"]
+__all__ = ["make", "Scene", "spots", "axis", "DETAIL", "SURFACES"]

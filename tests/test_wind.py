@@ -450,3 +450,57 @@ def test_a_large_model_is_measured_in_a_helper_process(monkeypatch):
     assert apart["shape"] == here["shape"] == tunnel.shape_key(m)
     assert np.allclose(apart["body"].V, here["body"].V) and np.allclose(apart["cg"], here["cg"])
     assert len(apart["passages"].mouths) == len(here["passages"].mouths)
+
+
+def test_the_processor_takes_the_same_steps_as_the_card():
+    """Without a graphics card the detailed method runs the card's own kernel compiled for the processor, on every thread
+    the program allows (native/src/euler.rs). The numpy steps it replaces took over 50 minutes on one core for a ball the
+    card did in 26 s (2026-12-14). All three must give the same air."""
+    from rcsrange import gpu, native
+    from tests.aircraft import wing
+    if not native.available():
+        pytest.skip("the compiled module is not built")
+    V, F = wing(section.naca("2412"), 1.5, 1)
+    body = W.prepare(V, F, 600)
+    mach, alpha = .4, 6.0
+    box = flow.make_box(body, 120_000, mach, half=True)
+    d = W.wind_axes(alpha, 0)[0] * mach
+    free = (1.0, *d, 1 / flow.G)
+    U0 = np.repeat(np.array([1, *d, 1 / flow.G / (flow.G - 1) + .5 * mach ** 2], np.float32)[:, None], int(np.prod(box.shape)), 1)
+    compiled = flow.Processor(box, free, U0)
+    assert compiled.compiled
+    plain = flow.Processor(box, free, U0)
+    plain.compiled = False
+    for p in (compiled, plain):
+        p.run(40)
+    scale = np.abs(plain.U).max(1, keepdims=True)
+    assert np.abs(compiled.U - plain.U).max() / scale.max() < 2e-4
+    assert np.abs(compiled.U - U0).max() > 1e-3                         # the air did change
+    if gpu.device() is not None:
+        card = flow.Card(box, free, U0)
+        card.run(40)
+        assert np.abs(card.read() - compiled.U).max() / scale.max() < 2e-4
+
+
+def test_a_body_without_wings_uses_its_area_seen_from_the_front():
+    import trimesh
+    from rcsrange import wind as W
+    from tests.aircraft import jet
+    car = trimesh.creation.box((4.0, 1.8, 1.4))
+    b = W.prepare(car.vertices, car.faces, 600)
+    assert b.area == pytest.approx(1.8 * 1.4, rel=.01) and any("seen from the front" in n for n in b.note)
+    m = jet()
+    assert W.wingless(m.V, m.F) is None                     # an aircraft keeps the area seen from above
+
+
+def test_trailing_edges_marked_by_hand_shed_the_wake():
+    """A wing whose trailing edge is marked "not" gives no lift; marked as a trailing edge again, the same lift as found."""
+    V, F = wing(section.naca("0012"), 3, 1)
+    found = W.prepare(V, F, 2400)
+    te = found.V[found.tails[:, :2]]                         # the trailing edge found, as segments in metres
+    lift = lambda b: W.Quick(b, .05).run(4, re=np.inf).lift
+    base = lift(found)
+    off = W.prepare(V, F, 2400, marks=dict(tail=[], **{"not": te.tolist()}))
+    assert not len(off.tails) and abs(lift(off)) < .05 * base
+    back = W.prepare(V, F, 2400, marks=dict(tail=te.tolist()))
+    assert len(back.tails) == len(found.tails) and lift(back) == pytest.approx(base, rel=.05)

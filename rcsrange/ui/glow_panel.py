@@ -6,8 +6,7 @@ from PySide6.QtCore import QTimer
 
 from .. import glow
 from ..sphere import crossing
-from . import theme
-from .plots import RAMP, Scale, shade
+from .plots import RADAR, Scale, radar_colours
 from .widgets import Choice, Number, button, check, label
 
 
@@ -24,12 +23,19 @@ class Glow:
 
     def emitter(self):
         em = self.p.emitters()
+        if self.o["emitter"] == "radars" and any(e.kind == "radar" for e in em):
+            return next(e for e in em if e.kind == "radar")
         return next((e for e in em if e.id == self.o["emitter"]), em[0] if em else None)
+
+    def chosen(self):
+        """The emitter's id, or "radars" for every radar summed."""
+        e = self.emitter()
+        return "radars" if self.o["emitter"] == "radars" and e is not None else (e.id if e else None)
 
     def key(self):
         o, e = self.o, self.emitter()
         sonar = e is not None and e.kind == "sonar"
-        return "|".join(map(str, (self.p.fingerprint(), e.id if e else None, o["detail"], o["count"], o["where"] if sonar else "",
+        return "|".join(map(str, (self.p.fingerprint(), self.chosen(), o["detail"], o["count"], o["where"] if sonar else "",
                                   o["depth"] if sonar and o["where"] == "slice" else "")))
 
     def result(self):
@@ -56,7 +62,9 @@ class Glow:
         if e is None:
             P.add(label("Place a radar or sonar first.", "muted"))
             return
-        P.field("Emitter", Choice([(i.name, i.id) for i in self.p.emitters()], e.id, self.put("emitter", True)))
+        radars = [i for i in self.p.emitters() if i.kind == "radar"]
+        P.field("Emitter", Choice(([("Every radar, added together", "radars")] if len(radars) > 1 else [])
+                                  + [(i.name, i.id) for i in self.p.emitters()], self.chosen(), self.put("emitter", True)))
         if e.kind == "sonar":
             P.field("Shown on", Choice([(n, k) for k, n in glow.SURFACES.items()], o["where"], self.put("where", True)))
             if o["where"] == "slice":
@@ -82,7 +90,7 @@ class Glow:
         self.draw()
 
     def run(self):
-        q, o, e, key = self.p.snapshot(), dict(self.o), self.emitter(), self.key()
+        q, o, key = self.p.snapshot(), dict(self.o), self.key()
         n = max(1, int(o["count"])) if any(i.moving() for i in q.items) else 1
         t = np.linspace(0, q.sim["duration"], n) if n > 1 else [0.0]
 
@@ -92,7 +100,8 @@ class Glow:
             self.tab.build()
             self.tab.draw()
             self.win.message("Heat map finished")
-        self.win.start(lambda prog, stop: glow.make(q, e.id, t, o["detail"], o["where"], o["depth"], prog, stop), done, "Calculating the heat map")
+        chosen = self.chosen()
+        self.win.start(lambda prog, stop: glow.make(q, chosen, t, o["detail"], o["where"], o["depth"], prog, stop), done, "Calculating the heat map")
 
     def span(self, r):
         v = r["most"][np.isfinite(r["most"])]
@@ -132,12 +141,12 @@ class Glow:
         if self.o["only"]:
             F = F[(q[F] >= 0).any(1)]
         if len(F):
-            v.mesh("glow", P, F, rgb=shade((q - lo) / (hi - lo)), opacity=1 - self.o["see"] / 100, light=False, smooth=True)
+            v.mesh("glow", P, F, rgb=radar_colours((q - lo) / (hi - lo)), opacity=1 - self.o["see"] / 100, light=False, smooth=True)
         if len(E):
             v.lines("glow_edge", E.reshape(-1, 3), np.arange(2 * len(E)).reshape(-1, 2), "text", 2, front=True)
         self.place()
         if self.scale is not None:
-            self.scale.set(RAMP[theme.name()], [f"{lo:.0f} dB", f"{(lo + hi) / 2:.0f}", f"{hi:.0f} dB"])
+            self.scale.set(RADAR, [f"{lo:.0f} dB", f"{(lo + hi) / 2:.0f}", f"{hi:.0f} dB"])
         self.shown = k
 
     def place(self):

@@ -79,3 +79,21 @@ def test_osm_rivers_lakes_woods_buildings():
     landcover.install(s, areas=[], rivers=[])                       # a new import replaces the old, the hand river stays
     assert [k[4] for k in s.strokes if k[0] == "river"] == ["hand"] and not s.cover_import
     assert b"overpass" not in sent[0].data and b"waterway" in sent[0].data
+
+
+def test_the_whole_map_gets_land_cover_and_each_group_of_objects_its_own_box(tmp_path, monkeypatch):
+    p = tmp_path / "t.tif"
+    cog(p, lambda la, lo: np.where(la > 37.5, 50, 30))
+    monkeypatch.setattr(landcover, "http_file", lambda url, opener=None: local(p) if "N36W123" in url else None)
+    boxes = []
+
+    def osm(site, half, opener=None, centre=(0.0, 0.0)):
+        boxes.append((half, centre))
+        return [], []
+    monkeypatch.setattr(landcover, "osm", osm)
+    s = Site(lat=37.5, lon=-121.5)
+    places = [(0, 0), (1000, -500), (300_000, 200_000)]          # two near the middle, one far away
+    g, _, _ = landcover.whole_cover(s, 612_000.0, places, wait=lambda t: None)
+    assert g.k.shape[0] >= landcover.COVER_LEAST and g.x0 == pytest.approx(-612_000.0)        # the whole grid
+    assert len(boxes) == 2 and all(h == landcover.OSM_MOST / 2 for h, _ in boxes)
+    assert any(np.hypot(*c) < 2000 for _, c in boxes) and any(np.hypot(c[0] - 3e5, c[1] - 2e5) < 1 for _, c in boxes)

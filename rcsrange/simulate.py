@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from . import limits
 from . import air, defence, flight, hot, ocean
 from .const import C0, Cancelled
 from .physics import SEAWATER_DENSITY, beam_loss, detection_chance, radar_snr, ridge_loss, snr_needed
@@ -98,6 +99,7 @@ def run(p: Project, progress=None, stop=None):
             def tick(x, done=done):
                 if stop and stop():
                     raise Cancelled
+                limits.breathe(stop)                       # slower while the computer is past 85% busy
                 if progress:
                     progress((done + x) / total)
             tick(0)
@@ -338,6 +340,7 @@ class Stepper:
                 def tick(x, k=k):
                     if stop and stop():
                         raise Cancelled
+                    limits.breathe(stop)                       # slower while the computer is past 85% busy
                     if progress:
                         progress((k + x) / total)
                 x = _pair(p, t, o, X, R, under, e, r, self.bodies[o.model], tick, self.warn, self.warm[o.id], only)

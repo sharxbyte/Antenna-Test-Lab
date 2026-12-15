@@ -16,7 +16,11 @@ from .model import Model, face_geometry, mirror_half
 DEBRIS = .002                      # parts smaller than this share of the model are dropped by the automatic mode
 STEPS = (1e-5, 3e-5, 1e-4, 2e-4, 3e-4, 5e-4, 7e-4, 1e-3, 1.5e-3, 2e-3, 3e-3)     # distances the automatic mode tries, as shares of the model's size
 KEEP_AREA, KEEP_VOLUME = .005, .005       # what the automatic mode may change
-MANY = 1_500_000                   # an import with more faces than this is thinned on the way in
+KEEP_SHAPE = .02                  # what a chosen distance may change the volume by; past it the distance is eased
+EASE = 4                          # halvings of the distance tried before a result that breaks the surface is shown
+MANY = 1_500_000                   # faces `thin` keeps when not told otherwise (imports ask loadtime.most_faces)
+THIN_STEPS = (1e-5, 2e-5, 5e-5, 1e-4, 2e-4, 5e-4, 1e-3)    # distances `thin` tries, as shares of the model's size
+NARROW = 3                         # halvings between the last two steps, so a thinned mesh keeps close to the faces allowed
 
 
 class Stopped(Exception):
@@ -38,6 +42,14 @@ class Result:
     dropped: int = 0               # loose bits removed
     distance: float = 0.0
     flat: int = 0                  # flat areas that were averaged
+    crossing: int = 0              # faces that cross another face (skin.crossings): a valid skin has none
+    flipped: int = 0               # faces turned against the old surface (skin.flipped)
+    asked: float = 0.0             # m, the distance asked for, when a smaller one had to be used
+    keeps: bool = True             # watertight if it was, nothing crossing or turned, volume within KEEP_SHAPE
+
+    @property
+    def valid(self):
+        return self.closed and not self.crossing and not self.flipped
 
     def words(self):
         return f"{self.before:,} → {self.after:,} faces"
@@ -371,6 +383,7 @@ class Job:
         if clean:
             V, F, ids = self.clean(V, F, ids, n)
         self.was_open = bool(loops)
+        self.need_closed = _closed(m.F) if self.partial else close or not loops
         self.V, self.F, self.ids = V, F, ids
         if self.hold.any():                            # a node where three or more ids meet is never removed
             near = np.nonzero(self.hold[F].any(1))[0]
@@ -499,14 +512,34 @@ class Job:
         return m.edited(V=V, F=F, locked=locked, **{**m.of(src), "face_dir": None})
 
     def preview(self, distance, angle, flat=True):
-        r = self.run(distance, angle, flat)
-        return self.measured(r if self.partial else _mirrored(self.m, r))
+        """The result at a distance. One that would break the surface (open, crossing or turned faces) or change the
+        volume by more than KEEP_SHAPE is not offered: the plane averaging is left out, then the distance halved."""
+        tries = [(distance, angle, flat)] + [(distance / 2 ** k, 0.0, False) for k in range(EASE + 1) if k or (flat and angle > 0)]
+        for d, a, f in tries:
+            r = self.run(d, a, f)
+            r = self.measured(r if self.partial else _mirrored(self.m, r))
+            r.keeps = self.keeps(r)
+            if r.keeps:
+                break
+        if d < distance:
+            r.asked = distance
+        return r
+
+    def keeps(self, r):
+        return ((r.closed or not self.need_closed) and not r.crossing and not r.flipped
+                and (r.volume is None or abs(r.volume) <= KEEP_SHAPE))
 
     def measured(self, r: Result):
+        from . import skin
         if self.partial:
-            r.moved, r.most = measure(self.m.V, self.m.F, r.model.V, r.model.F)
+            V0, F0 = self.m.V, self.m.F
         else:                                          # the surface as it was once holes were closed and loose bits gone
-            r.moved, r.most = measure(self.V, self.F[self.real(self.ids)], r.model.V, r.model.F)
+            V0, F0 = self.V, self.F[self.real(self.ids)]
+        r.moved, r.most = measure(V0, F0, r.model.V, r.model.F)
+        if getattr(self, "crossing0", None) is None:   # crossings the surface had before: only new ones count
+            self.crossing0 = len(skin.crossings(V0, F0))
+        r.crossing = max(0, len(skin.crossings(r.model.V, r.model.F)) - self.crossing0)
+        r.flipped = len(skin.flipped(r.model.V, r.model.F, V0, F0))
         return r
 
 
@@ -557,7 +590,7 @@ def auto(m, job=None, progress=lambda x: None, stop=lambda: False):
         progress(.5 + .3 * (1 - (hi - lo) / len(STEPS)))
     for i in range(lo, -1, -1):
         r = j.measured(_mirrored(m, j.run(STEPS[i] * j.size, np.radians(8))))
-        if r.most <= 1.5 * r.distance and abs(r.area) <= 2 * KEEP_AREA and r.closed:
+        if r.most <= 1.5 * r.distance and abs(r.area) <= 2 * KEEP_AREA and r.valid:
             return r
     return j.measured(_mirrored(m, j.run(0.0, flat=False)))
 
@@ -570,10 +603,20 @@ def thin(V, F, most=MANY, progress=lambda x: None, distance=None):
     V2, F2, _, n, _ = closed_up(V, F[i], False)
     ids = np.r_[np.zeros(n, int), np.full(len(F2) - n, -1)]
     x, names = _solid(V2, F2, ids)
-    for k in ((distance / size,) if distance else (1e-5, 2e-5, 5e-5, 1e-4, 2e-4, 5e-4, 1e-3)):
+    fine = None                                    # the largest distance found that still leaves too many faces
+    for k in ((distance / size,) if distance else THIN_STEPS):
         y = x.simplify(k * size)
         if y.num_tri() <= most:
             break
+        fine = k
+    if not distance and fine is not None:          # the steps are 2 to 2.5 times apart: go no further than needed
+        for _ in range(NARROW):
+            mid = np.sqrt(fine * k)
+            z = x.simplify(mid * size)
+            if z.num_tri() <= most:
+                k, y = mid, z
+            else:
+                fine = mid
     V, F, ids = _mesh_of(y, names)
     F = F[ids != -1]
     V, F = weld(V, F, 1e-9 * size)

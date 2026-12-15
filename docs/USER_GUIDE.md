@@ -7,7 +7,7 @@ This program estimates how strongly a shape echoes radar or sonar, how layers on
 - [Test Range tab](#test-range-tab)
 - [Model tab](#model-tab)
 - [Wind Tunnel tab](#wind-tunnel-tab)
-- [Test Results tab](#test-results-tab)
+- [Radar Profile tab](#radar-profile-tab)
 - [Measured data](#measured-data)
 - [How far to trust the results](#how-far-to-trust-the-results)
 - [Saving and running without the window](#saving-and-running-without-the-window)
@@ -18,7 +18,7 @@ This program estimates how strongly a shape echoes radar or sonar, how layers on
 1. Start the program and choose **File > Open example**. A small aircraft shape flies past a radar.
 2. In the **Test Range** tab, open **Simulate** and press **Run**.
 3. Press **▶ Play**. The strip under the view shows when the radar detects the aircraft, and the list beside it gives the reason when it does not.
-4. Open the **Test Results** tab and press **Calculate** to see the echo from every direction.
+4. Open the **Radar Profile** tab and press **Calculate** to see the echo from every direction.
 
 ## Moving around
 
@@ -46,7 +46,7 @@ Hold the pointer over a control to see what it does.
 - **Weather** adds losses from air, humidity, rain, fog and cloud to radar. Below 1 GHz rain is ignored. Fog and cloud also shorten the range of weapons that must see the aircraft: heat seekers, cameras and lasers.
 - **Radar reflection** adds the paths that bounce off the ground or sea, which can strengthen or cancel the echo: every slope between radar and aircraft that mirrors one toward the other, each with the ground type drawn or fetched there. Bumpy ground reflects less.
 - **Where** holds the range's latitude and longitude. A fetched map, or one that says where it lies, sets it; otherwise type it.
-- **Ground types**: pick a type (grass, crops, shrub, forest, rock, sand, snow and ice, town, wetland, water) and **Draw an area**: drag round it on the ground. **Draw a river**: click along its course and press **Finish the river**; its bed is the depth you set below the lowest ground on the way. **Fetch ground types and water** takes land cover from ESA WorldCover and rivers, lakes, woods and buildings from OpenStreetMap; it sends the map-square names and the range's box (at most 25 km across), only when pressed. What you draw stays on top of what is fetched, and Undo removes it. Each type sets the radar bounce, the wind's roughness and, for forest and town, a cover 10 m high that hides what is behind it (outside a 30 m clearing round each sensor). Trees and rocks are drawn in.
+- **Ground types**: pick a type (grass, crops, shrub, forest, rock, sand, snow and ice, town, wetland, water) and **Draw an area**: drag round it on the ground. **Draw a river**: click along its course and press **Finish the river**; its bed is the depth you set below the lowest ground on the way. **Fetch ground types and water** takes land cover from ESA WorldCover and rivers, lakes, woods and buildings from OpenStreetMap; over the whole map, and OpenStreetMap detail in a box 25 km across round each group of objects; it sends the map-square names and those boxes, only when pressed. What you draw stays on top of what is fetched, and Undo removes it. Each type sets the radar bounce, the wind's roughness and, for forest and town, a cover 10 m high that hides what is behind it (outside a 30 m clearing round each sensor). Trees and rocks are drawn in.
 - **Draw a weather zone** marks an area of the map with its own **Rain in the zone** and **Sky covered in the zone**: drag round it on the ground. Zones change only the moving weather drawn on the map, which the wind carries across them; radar and weapon losses use the weather settings above. **Remove last zone** takes the newest away.
 - **Get the weather here** fills the weather and the wind for now, a forecast hour or a past date from Open-Meteo, sending the range's latitude and longitude only when pressed.
 - **Wind** is the wind at 10 m and the direction it comes from. **Show over the ground** draws arrows of the wind 10 m up, or the air temperature, as a colour layer. **Quick** follows the log law over each ground type and Taylor and Lee's hill rule; **Detailed** changes that wind as little as possible so no air is made or lost. Both are rough: seconds, not the wind tunnel.
@@ -85,7 +85,7 @@ Each weapon has its ready shots (missiles, or one-second gun bursts), shared by 
 
 **Animations.** During playback, radars turn with their beams, defences turn to what they have detected, shots fly from the launcher to the meeting point, and a burst shows where the aircraft was hit. Lasers show their beam. Receivers send out rings, green while they hear the aircraft, and sonars ping. Rain (snow below 0 °C), fog and cloud are drawn where the camera looks, from the Site weather and its zones; on a computer with a graphics card the wind carries the rain and cloud along, faster than real so it can be seen. Without one they stand still. Outside Simulate the sensors keep turning and the weather keeps moving; **View > Animate sensors, defences and weather** turns that off.
 
-**Heat map** in Simulate colours the ground, the sea, the seabed or a level slice by the reflected signal a receiver would get there. It follows the timeline, or shows the strongest level over the whole path. The emitter's own light on the ground is left out.
+**Heat map** in Simulate colours the ground, the sea, the seabed or a level slice by the reflected signal a receiver would get there, over the whole map, with closer spots round the radars and objects. It follows the timeline, or shows the strongest level over the whole path. With more than one radar, **Every radar, added together** sums their reflected signals. The emitter's own light on the ground is left out. Fog covers the whole map; rain and cloud are drawn round where the camera looks, thinner as the view widens.
 
 Fast flight warms an object. The path turns red where a layer melts, softens, bends for good, cracks, peels or loses its glue, and a mark there gives the time of flight, temperature and speed. The echo follows the warm, grown model. To leave all this out, turn off **Heat and growth in fast flight** in the Calculation menu.
 
@@ -95,8 +95,9 @@ Radar does not reach below the sea surface, and sonar does not reach above it.
 
 **Shape**
 
-- **Import…** reads STEP, IGES, BREP, STL, OBJ, PLY, 3MF, glTF and OFF files. **Basic shape…** makes a simple one.
+- **Import…** reads STEP, IGES, BREP, STL, OBJ, PLY, 3MF, glTF and OFF files. **Basic shape…** makes a simple one. A new model becomes the craft of every tab, and of the Test Range objects that flew the old one; **File > Import as another craft…** adds it beside the first instead, which the other tabs keep.
 - Files larger than 5 MB are read in the background. One with more than 1.5 million faces is made lighter on the way in, and a message says by how much.
+- On import the program guesses the front: a delta-winged craft points its nose forward, a craft with a tail has the tail at the back (and a propeller at the front), and a shape without wings is taken as a vehicle with its more tapered end forward. When it is not sure, it asks, with the guess shown by the arrow. The front you keep is the one the Wind Tunnel and the radar use. A model under 1 m long is asked for its real length or its print scale (such as 1:72), and every tab uses its real size.
 - Set the **Front and size** after an import. The arrow in the view shows the front. Press the name of the side that should be the front, or choose some faces and press **The chosen faces point forward**. Then type the real length, width or height, and the whole model scales to it.
 - **Symmetrical: edit both sides together** repeats each edit on the other side of the mirror plane. The view names the two sides, and a paler pink shows what will change on the other side. It is on for basic shapes. An imported model that is nearly symmetrical brings up a question with the choice of half to keep.
 - **Find the middle** places the mirror plane where most of the surface matches its own mirror image. Faces that cross it are cut there, which changes neither the shape nor the volume. **Copy left half** and **Copy right half** make the other half match, and a message says how much the volume changed.
@@ -170,7 +171,9 @@ Use these to cut an opening that the model does not have. If it is already part 
 
 - Layers are listed from the body outward. **+ Add** puts a new one on the outside.
 - **Details** sets the material and thickness. A thickness is measured straight up, or square to the surface for an even coat over relief.
-- **Flat fill**, offered over a textured layer, fills that texture and gives the layer a flat top. The thickness you type is the least thickness, over the highest point below; the fill is thicker in the valleys.
+- A new layer starts level: it fills the texture below it and has a flat top. The thickness you type is the least thickness, over the highest point below; the fill is thicker in the valleys. **Follow the texture below**, offered over a textured layer, lets that relief show through instead.
+- Every change to a stack (material, thickness, pattern, sculpting) waits in a draft until **Apply stack to model**; **Discard changes** drops it. Ctrl+Z and Ctrl+Y step through the draft, one brush stroke or one change at a time. Leaving the stack with a draft open asks whether to apply it.
+- **Sculpting** a tile: the brush reaches the whole tile and wraps round its edges, so the pattern meets itself. **Grid** draws 2 to 32 divisions and **Snap** puts the brush's centre on them. **Flatten** levels to the height under the brush when pressed; **Flatten tile** levels everything, and **Fill to height** raises the whole tile to the height typed.
 - **Tile** gives a layer a pattern: a built-in one, an image, a formula, or your own sculpting. To start from a published test instead, choose **Published pattern…** when adding a stack. Each one says where it was tested and whether it matches here.
 - **Covering** puts the stack on the whole body, or on the faces you have selected. Windows, intakes and exhausts keep their own.
 - **Cut** shows the stack sliced open and marks places where a layer is too thin.
@@ -206,7 +209,11 @@ Choose **Whole model** or **Wing section** at the top, set the air on the left, 
 - Any closed shape can go in: an aircraft, a car, a box. The speed runs from still air to Mach 6.7, and the rules change with it. **Quick** takes seconds: up to Mach 0.7 it uses panels, and from Mach 5 modified Newtonian theory, which suits blunt shapes. Between those only **Detailed** is offered, which shows shock waves. Detailed works at any speed with wind, down to road and walking speeds. Its expected time and memory are shown before it starts, and **Stop** ends it.
 - Above about Mach 3 the air at the nose gets hot enough to change its behaviour; the results say when, and how much that matters.
 - **Air passes through intakes and exhausts**: on, air flows in and out of the model's passages at its speed, as with the engines running, so you can see how that changes the air over it. Off, they are closed over. No thrust is calculated, and a model without intakes needs nothing.
-- **Colour** on the model: **Pressure** (blue is suction, orange is pressure), **Lift** (how hard each part is pushed up, or down), or **Forward force and drag** (which parts hold the model back and which pull it forward). Friction is listed apart and is not in these colours.
+- **Several speeds (Mach)**: type other Mach numbers, with commas between them, to run them with the same settings in one go. **Speed shown** then switches between them at once, and **Colour the difference from** colours how the pressure changed from another speed.
+- A shape without wings (a car, a ball, a body) gives its coefficients on the area seen from the front, as published figures for such shapes do; aircraft use the area of the wing seen from above.
+- **Animate the airflow**, on by default, runs dashes along the air lines at the air's own speed.
+- The quick method sheds its wake from sharp trailing edges. A print model's blunt trailing edge is not found: in the Model tab, choose the edges and press **Mark as trailing edge** (or **Not a trailing edge** for one that should never shed a wake).
+- **Colour** on the model: **Pressure** (teal is suction, pink is pressure), **Lift** (how hard each part is pushed up, or down), or **Forward force and drag** (which parts hold the model back and which pull it forward). Friction is listed apart and is not in these colours.
 - Under the results, **Lift along the span** plots the lift per metre across the model, and says when part of it pushes down.
 - With the detailed method, **Shock waves** are drawn as grey sheets (dots when no airflow data was kept), **Mach number on the middle plane** draws lines of equal Mach number through the middle of the model, and **Vortices** shows where the air spins (the Q-criterion).
 - **Friction of the surface** lists the friction of each stack, and how it falls as the skin warms, up to the temperature where the material stops being usable.
@@ -225,18 +232,20 @@ Models stay static in the wind tunnel. The results are airflow, lift, drag, pres
 
 Left out: engine power, fuel, and air inside the ducts.
 
-## Radar Test tab
+## Small Scale Range tab
 
 Choose a model and what to test: the whole model with its layers, its bare geometry, or one material tile standing face on to the radar at 0°. Each model is fitted to the 1 m test volume when it is chosen, and the panel says by what scale; **Model scale** changes it.
 
 The controls are on the left, the chamber in the middle and the results underneath. Drag the dividers to resize them: the sizes are remembered. The radar is the dish on a box against the far wall, labelled with its frequency and polarization. A key under the view explains every colour shown.
 
-- **Preview this angle** runs after each change. **Scan turntable** turns the model all the way round and plots its echo, the part from sharp edges, and the diffuse part.
-- **Map the chamber** shows, on the level through the model, how strong the radar's wave and the model's echo are across the room at this angle, in five colours over the top 40 dB. Grey points lie in the model's shadow, where only the echo is counted. The wave and the echo are added as powers, so the fringes where they meet are not drawn, and the walls absorb everything.
+- The radar starts as a long-range air surveillance radar (ARSR-4 class, L-band, circular polarisation). **Radar type** picks another published one; circular radars cancel most of the echo of single bounces, such as rain or a ball, and keep that of corners.
+- **Preview this angle** runs after each change. It colours each face by its echo, in dB below the strongest face, and lights the floor, walls and level plane with the model's reflection. **Scan turntable** turns the model all the way round and plots its echo, the part from sharp edges, and the diffuse part; the plot appears beside the results once there is a scan.
+- **Turn the model** works out a preview every 10° once, then turns the model round and round with its colours and the reflection in the room following it, at no further cost. Any change of setting stops it.
+- **Map the chamber** works the reflection out finer than the preview does: on the level through the model, the floor and the walls, how strong the model's echo is across the room at this angle, on the radar colours (black weakest, then dark blue, blue, green, yellow, orange, red, brown, purple, white strongest), over the top 40 dB. The wave and the echo are added as powers, so the fringes where they meet are not drawn, and the walls absorb everything.
 - **Stealth** places the model's echo at full size on a scale of published echoes: reported stealth aircraft, the −30 dBsm limit, and typical echoes from insects to cargo aircraft. An echo at or under −30 dBsm counts as effective stealth. The line below says how much nearer a radar must come than for a 1 m² target, and compares the model with a metal ball of the same size. The chamber shows the model at its test scale, so the scale's figure is calculated separately for the model at full size.
 - **Colour the model by: Power absorbed by the layers** colours each lit face by the share of the wave its layers take in, after a preview. The note below gives the shares reflected, absorbed and passed into the model. Bounces between faces, and what passes into the model, are not followed.
 
-## Test Results tab
+## Radar Profile tab
 
 Choose the model, the radar or sonar, the directions and the height angle, then press **Calculate**.
 
@@ -245,6 +254,7 @@ Choose the model, the radar or sonar, the directions and the height angle, then 
 - **Keep for comparison** holds a design on the plot while you try another.
 - **Other views of the echo** shows it against frequency, with separate emitter and receiver, as a map of all directions, or as colours on the model.
 - **All directions, with a limit** shows the echo around the model from the side, from above and in 3D. Directions above the limit are marked and listed. Choose one to see which faces and edges cause it.
+- In the 3D graph, **Front**, **Back**, **Left**, **Right**, **Top** and **Bottom** look straight along that axis; the radar's direction is a line out of the model. Turn off **3D pattern** to see only its cut across your line of sight, as a coloured line round the model that follows the view: the classic polar plot. Hovering over the pattern gives bearing, elevation, the echo in dBsm and m², and how far a radar sees it compared with a 1 m² target.
 - **Fast flight** lists the speeds each stack lasts at, at sea level and at 11 km.
 - **Absorbed power and heating** shows where power is lost in the layers, and how warm they get over time. This needs density, heat conductivity and heat capacity for every layer.
 - **Show infrared on the model** shows what the warmed surface gives off.
@@ -257,7 +267,7 @@ A result is marked as out of date when the project changes after it was calculat
 |---|---|
 | Turn a measured sample into a material | **Model > Layers > Details > Import…** with a Touchstone file holding S11 and S21, and the sample's thickness |
 | Use a table of values | The same button, with a CSV of GHz, ε′, ε″ |
-| Compare a measured echo with the calculated one | **Test Results > Load measurement…** with a Touchstone file, or a CSV of angle or frequency and level in dB |
+| Compare a measured echo with the calculated one | **Radar Profile > Load measurement…** with a Touchstone file, or a CSV of angle or frequency and level in dB |
 
 The thickness of a sample must be right. An error there goes straight into ε and μ.
 

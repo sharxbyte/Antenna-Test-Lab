@@ -56,7 +56,7 @@ def test_quick_run_shows_saves_and_goes_out_of_date(wind, win, tmp_path, monkeyp
     win.p.save(tmp_path / "p.rcsproj")
     wind.put("alpha")(9.0)
     spin(.1)
-    assert "Out of date" in words(wind.out) and "w_air" not in wind.view.actors     # old pressures are not shown as new ones
+    assert "Out of date" in words(wind.out) and wind.key_text.text().startswith("Out of date")   # old pressures stay, marked old
     win.dirty = False
     win.open(tmp_path / "p.rcsproj")
     assert win.tabs.index() == 2 and win.wind_tab.result("wind", win.wind_tab.wind_key())[1]
@@ -125,6 +125,8 @@ def test_edges_have_their_own_key(wind):
 def test_view_menu_plays_translucent_cached_airflow(wind, win, monkeypatch):  # noqa: F811
     from PySide6.QtWidgets import QMenu
 
+    assert wind.opt["animate"]                                  # on by default (user, 2026-12-14)
+    wind.set_animation(False)
     wind.prepare_animation(dict(points=np.array([[0, 0, 0], [1, 0, 0], [2, 0, 0]]), count=np.array([3])))
     wind._lift_path = np.array([0, 0, 0]), np.array([0, 0, 1])
     monkeypatch.setattr(wind, "build", lambda: pytest.fail("animation reran the simulation"))
@@ -303,9 +305,33 @@ def test_a_new_craft_is_measured_away_from_the_window_and_shown_everywhere(wind,
     win.show_tab(1)
     from dataclasses import replace
     second = replace(make(hover=True), id=max(m.id for m in win.p.models) + 1, name="Second")   # another shape
+    flies = win.p.add_item("object", 0, 0, model=win.model_tab.mid)     # an object on the range that flew the old craft
     win.model_tab.add_model(second, "Import Second")
     assert win.wind_tab.opt["model"] == win.report_tab.opt["model"] == win.radar_tab.model_id == second.id
+    assert flies.model == second.id
+    third = replace(make(), id=second.id + 1, name="Third")
+    win.model_tab.add_model(third, "Import Third", another=True)                 # added beside it: the others keep theirs
+    assert win.wind_tab.opt["model"] == win.radar_tab.model_id == second.id and flies.model == second.id
     win.show_tab(2)
     measured(wind)                                               # (a model this small is measured before a label can be read)
     assert threads and all(t is not threading.main_thread() for t in threads)
     assert "Stability" in words(wind.panel) and "Measuring" not in words(wind.panel)
+
+
+def test_several_speeds_run_once_and_switch_without_calculating(wind, win):  # noqa: F811
+    wind.opt.update(curve=False, speeds="0.5, 0.7")
+    wind.build()
+    spin(.1)
+    wind.go.click()
+    wait(win)
+    runs = wind.speed_runs()
+    assert sorted(runs) == [.3, .5, .7] and all(np.isfinite(r["lift"]) for r in runs.values())
+    started = []
+    win.start = lambda *a, **k: started.append(a)          # switching must not calculate again
+    wind.opt["mach"] = .7
+    r, fresh = wind.result("wind", wind.wind_key())
+    assert fresh and r["mach"] == pytest.approx(.7) and r["lift"] != runs[.3]["lift"]
+    wind.opt["diff"] = .3                                   # the change from Mach 0.3, coloured
+    wind.draw()
+    assert "more than at Mach 0.3" in " ".join(wind.scale.texts)
+    assert not started

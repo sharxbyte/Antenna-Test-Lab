@@ -6,6 +6,7 @@ import trimesh
 from rcsrange import model as M
 from rcsrange import section
 from tests.aircraft import wing
+from tests.test_ui import app, spin, win  # noqa: F401
 
 
 def _blunt_wing(cut=.9):
@@ -41,3 +42,21 @@ def test_the_blunter_end_of_a_wing_section_is_the_front():
     assert M.wing_front(V * [-1, 1, 1], F[:, ::-1], 0, 1) == -1
     box = trimesh.creation.box((4, 2, 1.5))                          # a car-like block has no wing sections
     assert M.wing_front(box.vertices, box.faces, 0, 1) is None
+
+
+def test_the_model_tab_lists_the_edges_and_sharpens_the_ticked_ones(win, monkeypatch):  # noqa: F811
+    from PySide6.QtWidgets import QDialog
+    from rcsrange.project import Project
+    V, F = _blunt_wing()
+    p = Project()
+    p.models.append(M.Model(p.new_id(), "wing", V, F))
+    win.replace_project(p)
+    win.show_tab(1)
+    spin()
+    tab = win.model_tab
+    monkeypatch.setattr(QDialog, "exec", lambda self: QDialog.DialogCode.Accepted)
+    tab.sharpen()
+    m = tab.m
+    assert len(m.F) != len(F) and not M.blunt_edges(m.V, m.F)                 # sharp now, as one undo step
+    win.undo()
+    assert len(tab.m.F) == len(F)

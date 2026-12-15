@@ -355,6 +355,18 @@ def tile_name(lat, lon, fine=True):
     return f"Copernicus_DSM_COG_{res}_{ns}{abs(lat):02d}_00_{ew}{abs(lon):03d}_00_DEM"
 
 
+BACK_OFF = (2, 4, 8, 16, 32, None)        # s waited after each busy answer from the store; None: give up
+
+
+def _pause(seconds, stop=None):
+    import time
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if stop and stop():
+            raise Cancelled
+        time.sleep(.2)
+
+
 def fetch_map(lat, lon, size_m, progress=None, opener=urllib.request.urlopen, stop=None):
     """Copernicus heights for a square centred on lat, lon. Uses the internet, only when called.
 
@@ -382,18 +394,25 @@ def fetch_map(lat, lon, size_m, progress=None, opener=urllib.request.urlopen, st
         if stop and stop():
             raise Cancelled
         if progress:
-            progress(k / len(jobs))
+            progress(k / len(jobs), f"Square {k + 1} of {len(jobs)}")
         bb = (b + 180) % 360 - 180
         name = tile_name(a, bb, fine)
         p = cache / f"{name}.tif"
-        if not p.exists():
-            try:
-                with opener(f"https://{bucket}.s3.amazonaws.com/{name}/{name}.tif", timeout=60) as r:
-                    data = r.read()
-            except urllib.error.HTTPError as e:
-                if e.code in (403, 404):
-                    continue
-                raise
+        if not p.exists():                             # squares already cached are not asked again: a stopped fetch resumes
+            data = None
+            for wait in BACK_OFF:
+                try:
+                    with opener(f"https://{bucket}.s3.amazonaws.com/{name}/{name}.tif", timeout=60) as r:
+                        data = r.read()
+                    break
+                except urllib.error.HTTPError as e:
+                    if e.code in (403, 404):
+                        break
+                    if e.code not in (429, 500, 502, 503, 504) or wait is None:
+                        raise
+                _pause(wait, stop)                     # the store is busy: wait longer each time, then ask again
+            if data is None:
+                continue
             tmp = p.with_suffix(".part")
             tmp.write_bytes(data)
             tmp.replace(p)

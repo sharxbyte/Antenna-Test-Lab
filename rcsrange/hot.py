@@ -43,8 +43,11 @@ def finishes():
 
 
 def finish(stack):
-    """Grain size of the coating alone."""
-    return finishes()["Smooth paint"] if stack.rough is None else stack.rough
+    """Grain size of the coating alone. With none set, the stack's own: bare sheet metal with no layers on it, smooth
+    paint over layers (user, 2026-12-14: "Own roughness" by default)."""
+    if stack.rough is not None:
+        return stack.rough
+    return finishes()["Smooth paint" if stack.layers else "Bare sheet metal"]
 
 
 def relief(stack):

@@ -43,8 +43,9 @@ def test_runs_capped_below_normal_and_reports_progress(tmp_path):
     text = _job(tmp_path).run(seen.append, lock_path=tmp_path / "lock")
     assert seen == pytest.approx([1 / 3, 2 / 3, 1.0])
     assert f"threads {limits.max_workers()}" in text
-    if sys.platform == "win32":
-        assert "priority 0x4000" in text                               # BELOW_NORMAL_PRIORITY_CLASS
+    if sys.platform == "win32":                                        # the solver asks for no class of its own (normal from
+        assert "priority 0x4000" in text                               # the program); under the test runner it inherits
+        assert not limits.child_flags() & 0x4000                       # BELOW_NORMAL_PRIORITY_CLASS from it
     assert (tmp_path / "case" / "solver.log").read_text(encoding="utf-8") == text
 
 

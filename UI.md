@@ -10,6 +10,7 @@ Only controls and views that do not exist yet. Each belongs to an unfinished fea
 4. **Nothing is guessed silently.** Missing data, assumptions and approximate methods are labelled where they are used.
 5. **No placeholders.** A control appears only once it works.
 6. **Colour is never the only clue.** Every state also has a pattern or a word.
+7. **Panels grow before they scroll.** A panel limited in size grows into empty space instead of scrolling or being cut off; a panel with nothing in it takes no room. Dividers can be dragged wherever possible, and remember their place.
 
 ## Test Range tab
 
@@ -27,11 +28,11 @@ Only controls and views that do not exist yet. Each belongs to an unfinished fea
 | Layers, Details | Share of powder in an absorber, within the measured range |
 | Manipulate, covered intake | Coating on the grid bars |
 
-## Radar Test tab
+## Small Scale Range tab
 
 | Place | To add |
 |---|---|
-| Radar Test | Chamber map with phase, on more than one level, and the power that passes into the model followed inside |
+| Small Scale Range | Chamber map with phase, on more than one level, and the power that passes into the model followed inside |
 
 ## Wind Tunnel tab
 

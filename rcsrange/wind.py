@@ -8,7 +8,7 @@ Body axes: x to the nose, y to the left, z up. Angle of attack raises the nose; 
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -393,6 +393,19 @@ def geometry(V, F):
     return P.mean(1), n / np.maximum(a, 1e-300)[:, None], a / 2
 
 
+def wingless(V, F):
+    """The area seen from the front (m²) of a model without wings (`model.heading`: a vehicle or no clear kind), and not a
+    lone wing, whose span is over twice its length, else
+    None: its coefficients then use the area seen from above, as for aircraft (ROADMAP 0.2: shapes that are not deltas)."""
+    from .model import heading
+    kind = heading(V, F).kind
+    size = np.ptp(V, axis=0)
+    if kind not in ("vehicle", "none") or size[1] > 2 * size[0]:     # a wing on its own keeps its plan
+        return None
+    _, n, a = geometry(V, F)
+    return float(.5 * np.abs(n[:, 0]) @ a) or None
+
+
 def reference(V, F):
     """(area seen from above, span, mean aerodynamic chord, moment reference), from the outline seen from above."""
     lo, hi = V.min(0), V.max(0)
@@ -460,8 +473,55 @@ def real_tails(P, tails, span):
     return tails[keep]
 
 
-def prepare(V, F, want=2400, centre=None):
-    """The model made ready for the wind."""
+MARK_NEAR = .02                       # a panel edge within this share of the chord of a marked edge takes its mark
+
+
+def marked_tails(P, T, tails, marks, mac):
+    """Trailing edges with the user's marks (user, 2026-12-14, as VSPAERO and FlightStream allow): every panel edge along a
+    segment marked "tail" sheds a wake as well, and none along one marked "not". marks: dict(tail=[[a, b], ...],
+    not=[[a, b], ...]) of segments in the model's metres, so they stay valid when the panels are made again."""
+    if not marks or not (marks.get("tail") or marks.get("not")):
+        return tails
+    E = edges_of(P, T)
+    a, b = P[E[:, 0]], P[E[:, 1]]
+
+    def along(segs, a, b):
+        """Panel edges lying along any of the segments: both ends within MARK_NEAR chords of one."""
+        segs = np.asarray(segs, float).reshape(-1, 2, 3)
+        out = np.zeros(len(a), bool)
+        tol = MARK_NEAR * mac
+        for p, q in segs:
+            d = q - p
+            L = max(float(d @ d), 1e-300)
+
+            def dist(x):
+                t = np.clip((x - p) @ d / L, 0, 1)
+                return np.linalg.norm(x - (p + t[:, None] * d), axis=1)
+            e = b - a
+            same = np.abs(e @ d) >= .9 * np.linalg.norm(e, axis=1) * np.sqrt(L)       # running along it, not across
+            out |= (dist(a) < tol) & (dist(b) < tol) & same
+        return out
+    tails = np.asarray(tails, np.int64).reshape(-1, 4)
+    if marks.get("not") and len(tails):
+        tails = tails[~along(marks["not"], P[tails[:, 0]], P[tails[:, 1]])]
+    if marks.get("tail"):
+        _, n, _ = geometry(P, T)
+        have = {tuple(sorted(x)) for x in tails[:, :2].tolist()}
+        back = np.array([-1.0, 0, 0])
+        add = []
+        folded = (n[E[:, 2]] * n[E[:, 3]]).sum(1) < .5        # the surface turns by 60 degrees or more there: an edge
+        for a_, b_, f, g in E[along(marks["tail"], a, b) & folded]:
+            if tuple(sorted((int(a_), int(b_)))) in have:
+                continue
+            w = np.cross(P[b_] - P[a_], back)             # the face above first, as for the edges found
+            add.append((a_, b_, f, g) if n[f] @ w >= n[g] @ w else (a_, b_, g, f))
+        if add:
+            tails = np.r_[tails, np.array(add, np.int64).reshape(-1, 4)]
+    return tails
+
+
+def prepare(V, F, want=2400, centre=None, marks=None):
+    """The model made ready for the wind. marks: trailing edges marked by hand (`marked_tails`)."""
     V, F = np.asarray(V, float), np.asarray(F, np.int64)
     why = closed(V, F)
     if why:
@@ -469,6 +529,7 @@ def prepare(V, F, want=2400, centre=None):
     if (np.cross(V[F[:, 0]], V[F[:, 1]]) * V[F[:, 2]]).sum() < 0:
         F = F[:, ::-1]
     s, b, mac, ref = reference(V, F)
+    frontal = wingless(V, F)
     try:
         Q, T, group, tails, front, base, note = grid(V, F, want)
         own = _volume(Q, T) > (1 + FILLED) * _volume(V, F)       # the grid closed over open space between parts
@@ -481,6 +542,7 @@ def prepare(V, F, want=2400, centre=None):
         # (two wings 0.6 chord apart: 1,700 panels gave 0.27, 3,500 gave 0.42, 7,100 gave 0.44); capped for memory
         Q, T, group, tails, front, base, note = own_surface(V, F, min(2 * want, OWN_MOST))
     tails = real_tails(Q, tails, b)
+    tails = marked_tails(Q, T, tails, marks, mac)
     c, n, a = geometry(Q, T)
     # leading edges: sharp where the faces of the model itself meet at less than 60 degrees there
     E = edges_of(V, F)
@@ -500,6 +562,10 @@ def prepare(V, F, want=2400, centre=None):
     lean = np.degrees(np.arctan2(np.abs(d[:, 0]), np.abs(d[:, 1])))
     body = Body(Q, T, nearest_face(V, F, c, n), tails, front[sharp], lean[sharp], s, b, mac,
                 ref if centre is None else np.asarray(centre, float), float(geometry(V, F)[2].sum()), group, (V, F), base, note)
+    if frontal:
+        body = replace(body, area=frontal)
+        note.append(f"A body without wings: its coefficients use the area seen from the front, {frontal:.3g} m², "
+                    "as published figures for cars, balls and bodies of revolution do")
     up = np.abs(m[:, 1]) > .8
     side, seen = geometry(V, F)[2][up] @ np.abs(m[up, 1]), a @ np.abs(n[:, 1])
     if side > 1.25 * seen + .02 * s:

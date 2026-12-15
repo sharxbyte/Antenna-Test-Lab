@@ -234,8 +234,8 @@ def test_report_says_how_fast_it_may_fly(tmp_path):
     assert "Fast flight" in (tmp_path / "r.html").read_text("utf-8") and "first_failures" in (tmp_path / "r.csv").read_text("utf-8-sig")
 
 
-def test_settings_have_no_silent_skin():
-    s = flight.settings(new_shape(1, "Box"))
-    assert s["skin"] is None and s["skin_thick"] == 2e-3
+def test_the_skin_is_aluminium_alloy_sheet_by_default():
+    s = flight.settings(new_shape(1, "Box"))                # user, 2026-12-14: aluminium alloy, labelled "(default)"
+    assert s["skin"] == flight.DEFAULT_SKIN == "Aluminium alloy 7039" and s["skin_thick"] == 2e-3
     plies, notes = hot.wall(new_shape(1, "Box"), Stack(), LIB)
-    assert not plies and "Choose what" in notes[0] and AIR != PEC
+    assert plies and AIR != PEC

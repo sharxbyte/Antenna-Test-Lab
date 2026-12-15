@@ -77,11 +77,10 @@ def test_terrain_fetch_settings_and_save_before_replace(win, monkeypatch):  # no
     monkeypatch.setattr(r, "start_terrain_download", lambda args: starts.append(args))
     r.fetch()
     r.fetch()
-    assert opened == [[0, 0, 1224], [47.5, -122.3, 800]]
+    assert opened == [[0, 0, 1224], [47.5, -122.3, 1224]]          # the whole grid unless Smaller area is ticked
     assert win.settings.value("terrain/fetch_lat") == 47.5
     assert win.settings.value("terrain/fetch_lon") == -122.3
-    assert win.settings.value("terrain/fetch_width_km") == 800
-    assert starts == [(47.5, -122.3, 800_000), (47.5, -122.3, 800_000)]
+    assert starts == [(47.5, -122.3, 1_224_000), (47.5, -122.3, 1_224_000)]
 
     old = HeightMap(np.ones((2, 2)), 1, 1, -1, -1)
     new = HeightMap(np.full((2, 2), 2), 1, 1, -1, -1)
@@ -187,7 +186,7 @@ def test_fly_step_by_step_with_timeline(win):                             # noqa
     assert r.stepper is not None and r.playing
     r.toggle_play()
     res = r.result()
-    assert res["done"] == 0 and r.strips.done == 0
+    assert res["done"] < 5 and r.strips.done == res["done"]          # steps come as the clock reaches them, not all at once
     end = r.stepper.t[4]
     while r.stepper.done < 5:                               # the clock asks for each step as it gets there
         r.step_to(end)

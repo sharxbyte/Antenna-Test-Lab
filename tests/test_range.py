@@ -35,11 +35,15 @@ def test_fetch_map_covers_the_full_range_grid(tmp_path, monkeypatch):
     tile = terrain.tile_name(0, 0, fine=False)
     tifffile.imwrite(cache / f"{tile}.tif", np.full((2, 2), 125, dtype=np.int16))
 
+    asked = []
+
     def missing_tile(url, timeout=60):
+        asked.append(url)
         raise urllib.error.HTTPError(url, 404, "Not found", None, None)
 
     height_map = terrain.fetch_map(0, 0, terrain.MAX_FETCH_WIDTH_M, opener=missing_tile)
     assert height_map.size() == pytest.approx((1_224_000, 1_224_000))
+    assert len(asked) == 12 * 12 - 1                                 # every one-degree square but the cached one
     with pytest.raises(ValueError, match="1,224 km"):
         terrain.fetch_map(0, 0, terrain.MAX_FETCH_WIDTH_M + 1, opener=missing_tile)
 

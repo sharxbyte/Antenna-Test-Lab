@@ -56,7 +56,12 @@ def gas_loss(f, temp_c=15.0, total_hpa=1013.25, vapour=7.5):
 
 
 def rain_coefficients(f, pol):
-    """(k, alpha) for 1 to 1000 GHz (ITU-R P.838-3, eqs. 2 and 3)."""
+    """(k, alpha) for 1 to 1000 GHz (ITU-R P.838-3, eqs. 2 and 3). Circular polarisation ("CS", "CO"): eqs. 4 and 5
+    with a tilt of 45 degrees, k = (kH + kV) / 2 and alpha = (kH aH + kV aV) / 2k."""
+    if pol in ("CS", "CO"):
+        (kh, ah), (kv, av) = rain_coefficients(f, "H"), rain_coefficients(f, "V")
+        k = (kh + kv) / 2
+        return k, (kh * ah + kv * av) / (2 * k)
     out, x = [], np.log10(f / 1e9)
     for name in ("k" + pol, "a" + pol):
         r = [q for q in _table("rain_coefficients") if q[0] == name]
@@ -180,7 +185,10 @@ def fresnel(eps, grazing, pol):
     s = np.sin(grazing)
     q = np.sqrt(eps - np.cos(grazing) ** 2 + 0j)
     q = np.where(q.imag > 0, -q, q)
-    return (s - q) / (s + q) if pol == "H" else (eps * s - q) / (eps * s + q)
+    h, v = (s - q) / (s + q), (eps * s - q) / (eps * s + q)
+    if pol in ("CS", "CO"):                          # circular: the mean of the two (the part that keeps its sense
+        return (h + v) / 2                           # on a radar's own channel); approximate
+    return h if pol == "H" else v
 
 
 def _surface_eps(site, f, x, y):

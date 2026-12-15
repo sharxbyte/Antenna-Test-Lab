@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBo
                                QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 from ..simulate import STATES
-from ..tile import brush
+from ..tile import brush, height_at, snap
 from . import theme
 
 
@@ -254,6 +254,7 @@ def vline():
 class Job(QThread):
     """Runs one calculation away from the window."""
     progressed = Signal(float)
+    staged = Signal(str)                         # the name of the stage the work has reached, for the status line
     finished_ok = Signal(object)
     failed = Signal(str)
 
@@ -264,13 +265,19 @@ class Job(QThread):
     def run(self):
         from ..simulate import Cancelled
         try:
-            out = self.fn(self.progressed.emit, lambda: self.stopped)
+            out = self.fn(self.tick, lambda: self.stopped)
         except Cancelled:
             self.failed.emit("")
         except Exception as e:                       # shown in the bottom bar; the window keeps working
             self.failed.emit(f"{type(e).__name__}: {e}" if not isinstance(e, (ValueError, OSError)) else str(e))
         else:
             self.finished_ok.emit(out)
+
+    def tick(self, x, stage=None):
+        """progress(share done) or progress(share done, name of the stage now begun)."""
+        self.progressed.emit(x)
+        if stage:
+            self.staged.emit(stage)
 
 
 # ---------------------------------------------------------------- plots
@@ -548,10 +555,11 @@ class TileCanvas(QWidget):
 
     def __init__(self):
         super().__init__()
-        self.setFixedHeight(230)
+        self.setMinimumHeight(230)
         self.setMouseTracking(True)
         self.h, self.relief = np.zeros((48, 48)), np.zeros((48, 48))
         self.mode, self.radius, self.amount, self.at = "raise", .15, 1e-4, None
+        self.grid, self.snap, self.level = 0, False, None     # grid divisions (0: none), snap the brush to it
         self.setCursor(Qt.CursorShape.CrossCursor)
 
     def set(self, sculpt, relief):
@@ -559,6 +567,11 @@ class TileCanvas(QWidget):
         self.h = np.zeros((48, 48)) if sculpt is None else np.array(sculpt, float)
         self.relief = relief
         self.update()
+
+    def resizeEvent(self, e):                          # square: as tall as the panel is wide
+        if self.height() != self.width():
+            self.setFixedHeight(max(230, self.width()))
+        super().resizeEvent(e)
 
     def _box(self):
         s = min(self.width(), self.height()) * .8
@@ -575,22 +588,48 @@ class TileCanvas(QWidget):
                 p.setOpacity(1 if i == j == 0 else .35)
                 p.drawImage(b.translated(i * b.width(), j * b.height()), im)
         p.setOpacity(1)
+        if self.grid:
+            p.setPen(QPen(theme.q("muted"), .7, Qt.PenStyle.DotLine))
+            for k in range(1, self.grid):
+                x, y = b.left() + k * b.width() / self.grid, b.top() + k * b.height() / self.grid
+                p.drawLine(QPointF(x, b.top()), QPointF(x, b.bottom()))
+                p.drawLine(QPointF(b.left(), y), QPointF(b.right(), y))
         p.setPen(QPen(theme.q("accent"), 1.5))
         p.drawRect(b)
         if self.at is not None:
+            u, v = self._uv(self.at)
+            c = QPointF(b.left() + u * b.width(), b.bottom() - v * b.height())
             r = self.radius * b.width()
             p.setPen(QPen(theme.q("text"), 1))
-            p.drawEllipse(self.at, r, r)
+            p.setClipRect(b)                            # the ring wraps round the edges, as the brush does
+            for i in (-1, 0, 1):
+                for j in (-1, 0, 1):
+                    p.drawEllipse(c + QPointF(i * b.width(), j * b.height()), r, r)
+            p.setClipping(False)
+
+    def _uv(self, at):
+        b = self._box()
+        u, v = (at.x() - b.left()) / b.width() % 1, (b.bottom() - at.y()) / b.height() % 1
+        if self.snap:
+            u, v = snap(u, self.grid), snap(v, self.grid)
+        return u, v
 
     def _stroke(self, e):
-        b = self._box()
-        u, v = (e.position().x() - b.left()) / b.width() % 1, (b.bottom() - e.position().y()) / b.height() % 1
-        self.h = brush(self.h + self.relief, u, v, self.radius, self.amount, self.mode) - self.relief
+        u, v = self._uv(e.position())
+        self.h = brush(self.h + self.relief, u, v, self.radius, self.amount, self.mode, self.level) - self.relief
         self.update()
         self.previewed.emit(self.h.copy())
 
+    def whole(self, level):
+        """The whole tile brought to one height (m): 0 flattens it."""
+        self.h = np.full_like(self.h, level) - self.relief
+        self.update()
+        self.sculpted.emit(self.h.copy())
+
     def mousePressEvent(self, e):
         self.started.emit()
+        u, v = self._uv(e.position())
+        self.level = height_at(self.h + self.relief, u, v) if self.mode == "flatten" else None
         self._stroke(e)
 
     def mouseMoveEvent(self, e):

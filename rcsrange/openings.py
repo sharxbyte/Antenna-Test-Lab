@@ -425,11 +425,15 @@ def mirrored(m, f):
     return {**f, "plane": tuple(m.mirror)}
 
 
-def default_stacks(f):
-    """The stacks an opening needs, as it starts with them."""
+def default_stacks(f, aircraft=False):
+    """The stacks an opening needs, as it starts with them. A window on an aircraft starts as clear acrylic, the cabin
+    window material of airliners and light aircraft (user, 2026-12-14); elsewhere as window glass. Both 5 mm thick, as
+    before: not a figure from a source, so set the real thickness. Fighters' laminated polycarbonate waits for its values
+    (ROADMAP 0.1)."""
     name = f["name"]
     if f["kind"] == "Window":
-        return {"window": Stack(f"{name}: glass", PEC if f["behind"] == "Metal" else AIR, [Layer("Window glass (annealed, 2.22 mm)", 5e-3)])}
+        pane = Layer("PMMA (acrylic)", 5e-3) if aircraft else Layer("Window glass (annealed, 2.22 mm)", 5e-3)
+        return {"window": Stack(f"{name}: {'acrylic' if aircraft else 'glass'}", PEC if f["behind"] == "Metal" else AIR, [pane])}
     if f["kind"] == "Thrust port":
         return {k: Stack(f"{name}: {k}") for k in ("rim", "walls", "back")}
     out = {"walls": Stack(f"{name}: duct walls"), "back": Stack(f"{name}: engine face", fixed_db=f["engine_db"])}
@@ -454,9 +458,17 @@ def build(bare: Model, features):
     if bare.mesh().is_watertight and not out.mesh().is_watertight:
         raise ValueError("The openings could not be cut cleanly. Move them a little, or turn the solid into a mesh first")
     fs = out.face_stack.copy()
+    craft = []                                         # found once, only when a new window needs it
+
+    def aircraft():
+        if not craft:
+            from .model import heading
+            craft.append(heading(bare.V, bare.F).kind in ("jet", "aircraft"))
+        return craft[0]
     for i, f in enumerate(features):
         use = dict(f.get("stacks") or {})
-        for role, s in default_stacks(f).items():
+        new = f["kind"] == "Window" and (use.get("window") is None or use["window"] >= len(stacks))
+        for role, s in default_stacks(f, new and aircraft()).items():
             j = use.get(role)
             if j is None or j >= len(stacks):
                 stacks.append(s)
@@ -486,7 +498,8 @@ def body_of(m: Model):
     if m.locked.any():
         d, j = cKDTree(b.V).query(m.V[m.locked])
         locked[j[d < 1e-6 * m.size()]] = True
-    return replace(b, **m.of(i), locked=locked, stacks=list(m.stacks), groups=m.groups, marks=m.marks, mirror=m.mirror, name=m.name, air=m.air)
+    return replace(b, **m.of(i), locked=locked, stacks=list(m.stacks), groups=m.groups, marks=m.marks, mirror=m.mirror, name=m.name, air=m.air,
+                   printed=m.printed)
 
 
 def outside(m: Model):

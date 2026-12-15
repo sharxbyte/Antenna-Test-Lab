@@ -1,5 +1,5 @@
 """Points in the 3D view must show. VTK's "points as spheres" draws nothing on this PC's card, which hid the chamber map
-and the scan ring of the Radar Test tab (user's screens, 2026-12-14)."""
+and the scan ring of the Small Scale Range tab (user's screens, 2026-12-14)."""
 import numpy as np
 from PySide6.QtWidgets import QApplication
 from vtkmodules.util.numpy_support import vtk_to_numpy

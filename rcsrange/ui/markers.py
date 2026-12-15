@@ -47,15 +47,16 @@ def _up(deg):
     return np.array([np.cos(e), 0, np.sin(e)])
 
 
-def radar():
-    """A radar on land: a dish tilted up on a four-legged tower."""
+def radar(split=False):
+    """A radar on land: a dish tilted up on a four-legged tower. split: (tower, turning dish, pivot)."""
     legs = [tube([sx * .22, sy * .22, 0], [sx * .08, sy * .08, .62], .025, 4) for sx in (-1, 1) for sy in (-1, 1)]
     braces = [tube([sx * .15, -.15, .3], [sx * .15, .15, .3], .015, 4) for sx in (-1, 1)]
     deck = box([0, 0, .64], [.26, .26, .04])
     d = _up(20)
     dish = lathe([(0, -.05), (.34, .07), (.31, .09), (0, .0)], np.array([.02, 0, .78]) - .06 * d, d)
     feed = tube([.02, 0, .78], np.array([.02, 0, .78]) + .2 * d, .015, 4)
-    return join(*legs, *braces, deck, tube([0, 0, .66], [0, 0, .78], .05, 8), dish, feed)
+    base, head = [*legs, *braces, deck], [tube([0, 0, .66], [0, 0, .78], .05, 8), dish, feed]
+    return (join(*base), join(*head), (0, 0, .66)) if split else join(*base, *head)
 
 
 def dish():
@@ -70,51 +71,52 @@ def dish():
     return join(bowl, feed, *struts, neck, body)
 
 
-def sam():
+def sam(split=False):
     """Four missiles side by side on a rail raised 35 degrees, on a turntable on a low base."""
     d = _up(35)
-    parts = [box([0, 0, .08], [.9, .5, .16]), lathe([(0, .16), (.18, .16), (.18, .24), (0, .24)], [0, 0, 0], [0, 0, 1])]
+    base = [box([0, 0, .08], [.9, .5, .16])]
+    parts = [lathe([(0, .16), (.18, .16), (.18, .24), (0, .24)], [0, 0, 0], [0, 0, 1])]
     parts += [box([-.2, 0, .3], [.08, .5, .05]), box([.05, 0, .48], [.08, .5, .05]),          # cradles under the missiles
               tube([-.2, 0, .16], [-.2, 0, .28], .04, 6), tube([.05, 0, .16], [.05, 0, .46], .04, 6)]
     for y in (-.18, -.06, .06, .18):
         p0 = np.array([-.42, y, .2])
         parts += [tube(p0, p0 + .7 * d, .05, 8), lathe([(0, 0), (.05, 0), (0, .14)], p0 + .7 * d, d, 8),
                   box(p0 + .06 * d, [.08, .005, .12], pitch=35)]                          # a fin
-    return join(*parts)
+    return (join(*base), join(*parts), (0, 0, .16)) if split else join(*base, *parts)
 
 
-def cannon():
+def cannon(split=False):
     """A squat turret with twin short barrels raised 50 degrees: a quick-firing anti-aircraft gun."""
     d = _up(50)
-    parts = [lathe([(0, 0), (.4, 0), (.4, .12), (.32, .16), (0, .16)], [0, 0, 0], [0, 0, 1], 16),
-             box([0, 0, .32], [.42, .4, .32]),
+    base = [lathe([(0, 0), (.4, 0), (.4, .12), (.32, .16), (0, .16)], [0, 0, 0], [0, 0, 1], 16)]
+    parts = [box([0, 0, .32], [.42, .4, .32]),
              box([.2, 0, .38], [.12, .34, .16], pitch=50)]
     for y in (-.09, .09):
         p0 = np.array([.2, y, .38])
         parts += [tube(p0, p0 + .62 * d, .03, 6), tube(p0 + .5 * d, p0 + .56 * d, .05, 6)]
-    return join(*parts)
+    return (join(*base), join(*parts), (0, 0, .16)) if split else join(*base, *parts)
 
 
-def flak():
+def flak(split=False):
     """A long single barrel raised 45 degrees with a shield, on a cross of four outrigger legs: a heavy flak gun."""
     d = _up(45)
-    parts = [box([0, 0, .03], [1.1, .1, .06]), box([0, 0, .03], [.1, 1.1, .06]),
-             lathe([(0, .06), (.16, .06), (.16, .18), (0, .18)], [0, 0, 0], [0, 0, 1], 10),
-             box([0, 0, .28], [.28, .22, .2]),
+    base = [box([0, 0, .03], [1.1, .1, .06]), box([0, 0, .03], [.1, 1.1, .06]),
+            lathe([(0, .06), (.16, .06), (.16, .18), (0, .18)], [0, 0, 0], [0, 0, 1], 10)]
+    parts = [box([0, 0, .28], [.28, .22, .2]),
              box([.14, 0, .38], [.04, .44, .32], pitch=-15)]
     p0 = np.array([-.12, 0, .32])
     parts += [tube(p0, p0 + .95 * d, .03, 6), tube(p0 + .88 * d, p0 + .98 * d, .05, 6),
               tube(p0 - .02 * d, p0 + .3 * d, .07, 8)]
-    return join(*parts)
+    return (join(*base), join(*parts), (0, 0, .18)) if split else join(*base, *parts)
 
 
-def antenna():
+def antenna(split=False):
     """A receiving aerial on land: a mast with three crossed rods (a Yagi) at the top and a small box at its foot."""
-    parts = [box([0, 0, .1], [.3, .24, .2]), tube([0, 0, .2], [0, 0, .95], .025, 6),
-             tube([-.3, 0, .9], [.3, 0, .9], .015, 4)]                       # boom, facing +x
+    base = [box([0, 0, .1], [.3, .24, .2]), tube([0, 0, .2], [0, 0, .95], .025, 6)]
+    parts = [tube([-.3, 0, .9], [.3, 0, .9], .015, 4)]                       # boom, facing +x
     for x, w in ((-.25, .32), (-.05, .26), (.15, .22), (.28, .2)):
         parts.append(tube([x, -w, .9], [x, w, .9], .01, 4))
-    return join(*parts)
+    return (join(*base), join(*parts), (0, 0, .9)) if split else join(*base, *parts)
 
 
 def hull(length=1.0, beam=.38, depth=.16):
@@ -138,12 +140,13 @@ def hull(length=1.0, beam=.38, depth=.16):
     return join((V, F), deck)
 
 
-def boat_radar():
-    """A radar at sea: a small dish on a short mast on a boat."""
+def boat_radar(split=False):
+    """A radar at sea: a small dish on a short mast on a boat. It turns about the top of the mast."""
     d = _up(20)
     dish = lathe([(0, -.03), (.2, .04), (.18, .055), (0, 0)], np.array([0, 0, .62]) - .04 * d, d)
-    return join(hull(), box([-.1, 0, .2], [.3, .26, .18]), tube([-.1, 0, .29], [-.1, 0, .6], .03, 6),
-                dish, tube([0, 0, .62], np.array([0, 0, .62]) + .12 * d, .01, 4))
+    base = [hull(), box([-.1, 0, .2], [.3, .26, .18]), tube([-.1, 0, .29], [-.1, 0, .6], .03, 6)]
+    head = [dish, tube([0, 0, .62], np.array([0, 0, .62]) + .12 * d, .01, 4)]
+    return (join(*base), join(*head), (-.1, 0, .6)) if split else join(*base, *head)
 
 
 def buoy():
@@ -216,6 +219,20 @@ def shape_for(kind, system=None, water=False):
     if system.kind in ("turret", "laser") and "missile" not in name:
         return "cannon"
     return "sam"
+
+
+TURNING = ("radar", "sam", "cannon", "flak", "antenna", "boat_radar")     # a fixed base and a head that turns
+
+
+def turning(shape):
+    """(base V, F; head V, F with the pivot at its origin; pivot) for a marker whose head turns on its base, else None."""
+    if shape not in TURNING:
+        return None
+    key = shape + "/split"
+    if key not in _cache:
+        (bv, bf), (hv, hf), pivot = SHAPES[shape](split=True)
+        _cache[key] = (bv, bf, hv - np.asarray(pivot, float), hf, np.asarray(pivot, float))
+    return _cache[key]
 
 
 _cache = {}

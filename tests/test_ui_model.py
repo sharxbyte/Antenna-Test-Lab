@@ -66,6 +66,11 @@ def test_tile_controls(coat):
     assert coat.s.layers[0].corr == pytest.approx(.007) and not has(P, "Repeats per tile")
     coat.layer_i, coat.detail = 1, 0
     coat.build()
+    assert coat.s.layers[1].flat                                # a new layer starts level
+    from PySide6.QtWidgets import QCheckBox
+    next(c for c in P.findChildren(QCheckBox) if c.text() == "Follow the texture below").setChecked(True)
+    spin(.1)
+    assert not coat.s.layers[1].flat
     choose(field(P, "Measured", Choice), True)
     assert coat.s.layers[1].even
 

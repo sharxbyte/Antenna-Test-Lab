@@ -13,6 +13,7 @@ import re
 
 import numpy as np
 
+from . import limits
 from . import ducts, flight, flow, hot, openings, section, thrust
 from . import wind as W
 from .const import C0
@@ -258,7 +259,7 @@ def run(m, o, progress=None, stop=None, gpu=True, mats=None):
         tick(.9)
         air_lines, jumps = surface_lines(b, main.flow), np.zeros((0, 3))
     elif method == "Quick":
-        b = dressed(m, W.prepare(V, F, W.PANELS[o["detail"]]), mach, o["height"], o.get("warmer", 0.0), mats)
+        b = dressed(m, W.prepare(V, F, W.PANELS[o["detail"]], marks=(m.air or {}).get("edges")), mach, o["height"], o.get("warmer", 0.0), mats)
         b, duct_notes = through(b, pas, air, mach, quick=True)
         re = max(W.reynolds(air, max(mach, .01), b.chord), 1e4)
         q = W.Quick(b, mach, None, stop)
@@ -269,6 +270,7 @@ def run(m, o, progress=None, stop=None, gpu=True, mats=None):
             for i, a in enumerate(flight.ALPHAS):
                 if stop and stop():
                     raise W.Stopped
+                limits.breathe(stop)                       # slower while the computer is past 85% busy
                 rows.append(q.run(a, o["beta"], re=re))
                 tick(.4 + .5 * (i + 1) / len(flight.ALPHAS))
         air_lines = _joined(field_lines(b, W.QuickField(q, o["alpha"], o["beta"]), o["alpha"], o["beta"]), surface_lines(b, main.flow, 35))
@@ -285,7 +287,7 @@ def run(m, o, progress=None, stop=None, gpu=True, mats=None):
         done, extra_notes = [], []
         for i, a in enumerate(angles):
             cells = flow.CELLS[o["detail"]] / (1 if gpu else flow.SLOW)
-            warm = min(done, key=lambda d: abs(d[0] - a))[1] if done else None
+            warm = min(done, key=lambda d: abs(d[0] - a))[1] if done else o.get("warm")      # another speed's air, at first
             r, f = flow.solve(b, a, solve_at, o["beta"], o["detail"], re, lambda x, _: tick((i + x) / len(angles) * .97), stop, cells=cells, card=gpu,
                               warm=warm)
             done.append((a, r.state))
@@ -317,6 +319,8 @@ def run(m, o, progress=None, stop=None, gpu=True, mats=None):
     d = _plain(main)
     if method == "Detailed":
         d["volume_file"] = str(volume)
+        if o.get("keep_state") and done:                          # to start the next speed from (not saved)
+            d["_state"] = (*done[0][1], solve_at)
     d["friction"] = hot.friction_table(m, b, mats or library(), max(mach, .01), air)
     d.update(model=m.name, height=o["height"], speed=mach * air.a, q=float(d_q(air, mach)), re=float(re), area=b.area, span=b.span,
              chord=b.chord, centre=b.centre.tolist(), V=b.V.astype(np.float32), F=b.F.astype(np.int32), cp=main.cp.astype(np.float32),
@@ -327,15 +331,20 @@ def run(m, o, progress=None, stop=None, gpu=True, mats=None):
 
 # ---------------------------------------------------------------- drawing the air
 
-def _pack(rows):
-    """Lines of different length as one array of points and their lengths."""
-    rows = [np.asarray(r, np.float32) for r in rows if len(r) > 2]
-    return dict(points=np.concatenate(rows) if rows else np.zeros((0, 3), np.float32), count=[len(r) for r in rows])
+def _pack(rows, speeds=None):
+    """Lines of different length as one array of points and their lengths, with the air's speed at each point as a
+    share of the free stream's (speed), so the drawn air can move as fast as the air does."""
+    keep = [i for i, r in enumerate(rows) if len(r) > 2]
+    pts = [np.asarray(rows[i], np.float32) for i in keep]
+    sp = [np.asarray(speeds[i], np.float32) for i in keep] if speeds is not None else [np.ones(len(r), np.float32) for r in pts]
+    return dict(points=np.concatenate(pts) if pts else np.zeros((0, 3), np.float32), count=[len(r) for r in pts],
+                speed=np.concatenate(sp) if sp else np.zeros(0, np.float32))
 
 
 def _joined(*packs):
     """Packed lines put together."""
-    return dict(points=np.concatenate([p["points"] for p in packs]), count=[c for p in packs for c in p["count"]])
+    return dict(points=np.concatenate([p["points"] for p in packs]), count=[c for p in packs for c in p["count"]],
+                speed=np.concatenate([p.get("speed", np.ones(len(p["points"]), np.float32)) for p in packs]))
 
 
 def surface_lines(b, speed, n=70, steps=160):
@@ -349,6 +358,7 @@ def surface_lines(b, speed, n=70, steps=160):
     start = rng.choice(len(c), min(n, int(front.sum())), replace=False, p=np.where(front, a, 0) / a[front].sum())
     P, f, h, wide = c[start].copy(), start, size / 120, np.sqrt(a)
     rows, live = [[p] for p in P], np.ones(len(P), bool)
+    fast = [[float(np.linalg.norm(speed[k]))] for k in f]
     for _ in range(steps):
         v = speed[f]
         s = np.linalg.norm(v, axis=1)
@@ -364,8 +374,9 @@ def surface_lines(b, speed, n=70, steps=160):
         Q -= ((Q - c[near]) * nn[near]).sum(1)[:, None] * nn[near]
         for i in np.flatnonzero(live):
             rows[i].append(Q[i] + size / 500 * nn[near[i]])
+            fast[i].append(float(np.linalg.norm(speed[near[i]])))
         P, f = np.where(live[:, None], Q, P), np.where(live, near, f)
-    return _pack(rows)
+    return _pack(rows, fast)
 
 
 def field_lines(b, f, alpha, beta, n=9, steps=420):
@@ -383,6 +394,7 @@ def field_lines(b, f, alpha, beta, n=9, steps=420):
             P += [[at[0], q, at[1]] + np.array([0, 0, k * size]) for k in (-.04, -.008, .008, .04)]
     P = np.array(P) - u * .25 * size
     h, rows, live = size / 110, [[p] for p in P], np.ones(len(P), bool)
+    fast = [[1.0] for _ in P]
     for _ in range(steps):
         v, _, _, ok = f.at(P)
         s = np.linalg.norm(v, axis=1)
@@ -394,7 +406,8 @@ def field_lines(b, f, alpha, beta, n=9, steps=420):
         P = np.where(live[:, None], P + h * half / np.maximum(s2, 1e-6)[:, None], P)
         for i in np.flatnonzero(live):
             rows[i].append(P[i].copy())
-    return _pack(rows)
+            fast[i].append(float(s2[i]))
+    return _pack(rows, fast)
 
 
 def shocks(f, body, most=5000):
@@ -490,6 +503,7 @@ def nose_study(P, chord, f, pol="V", re=6e6, mach=.2, radii=None, progress=None,
     for i, r in enumerate(radii):
         if stop and stop():
             raise W.Stopped
+        limits.breathe(stop)                       # slower while the computer is past 85% busy
         d = section.polar(section.with_nose(P, r), re, mach, 0, 20, 1)
         top.append(d["stall"][1] if d["stall"] else float(d["cl"].max()))
         drag.append(float(d["cd"].min()))

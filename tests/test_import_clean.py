@@ -5,6 +5,7 @@ import numpy as np
 import trimesh
 
 from rcsrange import model as M
+from tests.test_ui import app, win  # noqa: F401
 
 
 def _box_with_a_sliver():
@@ -51,3 +52,53 @@ def test_import_keeps_a_closed_file_closed(tmp_path):
     assert t.is_watertight
     assert any("Merged 1 " in w for w in warn)
     assert not any("holes" in w for w in warn)
+
+
+def test_a_mesh_is_thinned_only_when_it_would_load_slowly_and_no_further_than_needed(tmp_path, monkeypatch):
+    """User, 2026-12-14: simplify on import only when loading would pass 35 s, and then only down to the face count that
+    brings it under; every stage of the load is named on the bar."""
+    from rcsrange import loadtime, simplify
+    monkeypatch.setenv("RCSRANGE_USER", str(tmp_path))
+    ball = trimesh.creation.icosphere(6)                                 # 81,920 faces
+    path = tmp_path / "ball.stl"
+    ball.export(path)
+    stages = []
+    m, warn = M.import_model(1, path, "m", lambda x, stage=None: stage and stages.append(stage))
+    assert len(m.F) == len(ball.faces) and not any("reduced" in w for w in warn)
+    assert stages == ["Reading", "Joining", "Repairing", "Checking the surface", "Finding the front"]
+    monkeypatch.setattr(loadtime, "per_face", lambda: loadtime.LIMIT / 20_000)     # as if this computer were slow
+    stages.clear()
+    m, warn = M.import_model(1, path, "m", lambda x, stage=None: stage and stages.append(stage))
+    assert 14_000 <= len(m.F) <= 20_000, len(m.F)                      # close under the count allowed, not far below
+    assert stages[1].startswith("Simplifying") and any("reduced" in w for w in warn)
+    assert m.mesh().is_watertight
+    V, F, _ = simplify.thin(np.asarray(ball.vertices, float), np.asarray(ball.faces, np.int64), 20_000)
+    assert len(F) >= 14_000
+
+
+def test_the_load_rate_is_measured_and_kept(tmp_path, monkeypatch):
+    from rcsrange import loadtime
+    monkeypatch.setenv("RCSRANGE_USER", str(tmp_path))
+    assert loadtime.per_face() == loadtime.SEED
+    loadtime.record(1_000, 50.0)                                         # too small to tell
+    assert loadtime.per_face() == loadtime.SEED
+    loadtime.record(1_000_000, 4 * loadtime.SEED * 1_000_000)
+    assert loadtime.per_face() == 2.5 * loadtime.SEED
+    assert loadtime.most_faces() == int(loadtime.LIMIT / (2.5 * loadtime.SEED))
+
+
+def test_the_status_line_names_each_stage_of_a_load(win, monkeypatch):     # noqa: F811
+    from tests.test_ui import wait
+    said = []
+    real = win.message
+    monkeypatch.setattr(win, "message", lambda text, *a: (said.append(text), real(text, *a)))
+
+    def work(progress, stop):
+        progress(.1, "Reading")
+        progress(.4)
+        progress(.6, "Repairing")
+        return 1
+    win.start(work, lambda r: None, "Reading ball.stl")
+    wait(win)
+    assert [x for x in said if x.startswith("Reading ball.stl")] == ["Reading ball.stl…", "Reading ball.stl: Reading…",
+                                                                   "Reading ball.stl: Repairing…"]

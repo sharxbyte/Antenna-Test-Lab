@@ -163,7 +163,10 @@ class XYPlot(QWidget):
 # one hue, from what recedes into the background to what stands out
 RAMP = {"dark": ["#17222f", "#0f4a96", "#1b64be", "#338ced", "#84b9f3", "#e2effd"],
         "light": ["#eef5fd", "#b6d5f8", "#6aabf1", "#257de0", "#1757ac", "#0b2c5c"]}
-POLES = {"dark": ("#338ced", "#4a525b", "#e76624"), "light": ("#257de0", "#c9cfd5", "#d9541a")}
+POLES = {"dark": ("#14b8a6", "#4a525b", "#ec4899"), "light": ("#0d9488", "#c9cfd5", "#db2777")}    # airflow: teal, grey, pink
+# every radar picture, weakest to strongest: black, dark blue, blue, green, yellow, orange, red, brown, purple, white
+# (user, 2026-12-14). No colour here is in the airflow's scale above
+RADAR = ["#000000", "#0a1650", "#1f5fe0", "#2fae3a", "#f2d422", "#f28a1c", "#d8261c", "#7a4a1e", "#8a2fc4", "#ffffff"]
 
 
 def _mix(stops, t):
@@ -176,6 +179,18 @@ def _mix(stops, t):
 def shade(t):
     """Colours for values from 0 to 1."""
     return _mix(RAMP[theme.name()], t)
+
+
+def radar_colours(t):
+    """Radar colours for values from 0 (weakest) to 1 (strongest)."""
+    return _mix(RADAR, t)
+
+
+def radar_db(x, span=40.0):
+    """0..1 on the radar map for echoes (power, linear): the strongest at 1, `span` dB below it at 0. (t, top in dB)."""
+    d = 10 * np.log10(np.maximum(np.asarray(x, float), 1e-300))
+    top = float(np.nanmax(d)) if np.isfinite(d).any() else 0.0
+    return np.clip((d - (top - span)) / span, 0, 1), top
 
 
 def two_sided(t):

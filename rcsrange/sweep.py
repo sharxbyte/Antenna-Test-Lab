@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from . import limits
 from .const import C0
 from .physics import SEAWATER_DENSITY, band_emission
 from .project import need_waterproof
@@ -33,6 +34,7 @@ def _ticker(progress, stop, parts):
         def tick(x):
             if stop and stop():
                 raise Cancelled
+            limits.breathe(stop)                       # slower while the computer is past 85% busy
             if progress:
                 progress(min(.99, (i + x) / parts))
         return tick

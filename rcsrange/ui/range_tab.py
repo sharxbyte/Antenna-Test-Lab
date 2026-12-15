@@ -5,7 +5,7 @@ import json
 
 import numpy as np
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem,
+from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem,
                                QMenu, QMessageBox, QProgressBar, QPushButton, QSplitter, QToolTip, QStackedWidget, QVBoxLayout, QWidget)
 
 from .. import air, defence, route, simulate, sky
@@ -141,18 +141,20 @@ class RangeTab(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(sp)
-        self.terrain_job_panel = QWidget(objectName="panel")
+        self.terrain_job_panel = QWidget()           # a slim bar the window puts in its bottom strip
         terrain_lay = QHBoxLayout(self.terrain_job_panel)
-        self.terrain_status = label("")
+        terrain_lay.setContentsMargins(0, 0, 0, 0)
+        terrain_lay.setSpacing(4)
+        self.terrain_status = label("", "muted", wrap=False)
         self.terrain_progress = QProgressBar()
         self.terrain_progress.setRange(0, 1000)
-        self.terrain_progress.setFixedWidth(220)
+        self.terrain_progress.setFixedSize(120, 8)
         self.terrain_progress.setTextVisible(False)
-        self.terrain_stop = button("Stop terrain download", self.stop_terrain_fetch)
-        terrain_lay.addWidget(self.terrain_status, 1)
+        self.terrain_stop = button("✕", self.stop_terrain_fetch, "Stop the terrain download")
+        self.terrain_stop.setFixedWidth(26)
+        terrain_lay.addWidget(self.terrain_status)
         terrain_lay.addWidget(self.terrain_progress)
         terrain_lay.addWidget(self.terrain_stop)
-        lay.addWidget(self.terrain_job_panel)
         self.terrain_job_panel.hide()
         self.terrain_progress.hide()
         self.terrain_stop.hide()
@@ -236,6 +238,59 @@ class RangeTab(QWidget):
             self.sel = None
             self.win.touch()
             self.refresh()
+
+    def copy_item(self):
+        """Ctrl+C: the chosen item, kept to paste."""
+        it = self.p.item(self.sel)
+        if it and self.tabs.index() == 1:
+            import copy
+            self.clip = copy.deepcopy(it)
+            self.win.message(f"Copied {it.name}")
+
+    def paste_item(self):
+        """Ctrl+V: a copy of the copied item, 50 m east of it, with its own name."""
+        src = getattr(self, "clip", None)
+        if src is None:
+            return
+        import copy
+        it = copy.deepcopy(src)
+        it.id = self.p.new_id()
+        names = {i.name for i in self.p.items}
+        n = 2
+        while f"{src.name} {n}" in names:
+            n += 1
+        it.name = f"{src.name} {n}"
+        it.pos = [it.pos[0] + 50.0, it.pos[1], it.pos[2]]
+        self.win.begin("Paste " + it.name)
+        self.p.items.append(it)
+        self.keep_inside(it)
+        self.sel = it.id
+        self.win.touch()
+        self.refresh()
+
+    def duplicate_item(self):
+        """Ctrl+D: copy and paste in one."""
+        if self.p.item(self.sel) and self.tabs.index() == 1:
+            self.copy_item()
+            self.paste_item()
+
+    def change_type(self, kind):
+        """The chosen item made another kind: its name, place, heading and path stay; the rest starts as that kind does."""
+        it = self.p.item(self.sel)
+        if it is None or it.kind == kind:
+            return
+        self.win.begin(f"Make {it.name} a {kind}")
+        new = self.p.add_item(kind, it.pos[0], it.pos[1], name=it.name, model=it.model if kind == "object" else None)
+        self.p.items.remove(new)
+        new.id, new.heading, new.path = it.id, it.heading, json.loads(json.dumps(it.path))
+        if kind != "sonar":
+            new.pos = list(it.pos)
+        self.p.items[self.p.items.index(it)] = new
+        if not new.emitter():
+            for r in self.p.items:
+                r.listens = [k for k in r.listens if k != it.id]
+        self.win.touch()
+        self.refresh()
 
     # ------------------------------------------------------------ Site
     def build_site(self):
@@ -326,6 +381,15 @@ class RangeTab(QWidget):
             if s.has_water():
                 P.field("Wave height", Number(s.waves, "m", 1, 0, 20, 2, fn=put("waves")))
         P.head("Terrain map")
+
+        def heights(k):
+            self.win.settings.setValue("range/heights", k)
+            self.draw_ground()
+        P.field("Heights drawn", Number(self.heights(), "times", 1, 1, 50, 1, fn=heights)).setToolTip(
+            "Draws hills and valleys taller so they can be seen on a wide map. Only the picture changes; every "
+            "calculation uses the true heights")
+        P.add(check("Contour lines", self.win.settings.value("range/contours", "true") == "true",
+                    lambda on: (self.win.settings.setValue("range/contours", "true" if on else "false"), self.draw_ground())))
         if s.map:
             w, h = s.map.size()
             P.add(label(f"{s.map.name}: {dist_text(w)} by {dist_text(h)}, {s.map.z.min():.0f} to {s.map.z.max():.0f} m", "muted"))
@@ -402,7 +466,7 @@ class RangeTab(QWidget):
         imp = P.add(button("Fetch ground types and water", self.fetch_cover,
                            "Land cover from ESA WorldCover, and rivers, lakes, woods and buildings from OpenStreetMap, for the range's position"))
         imp.setEnabled(s.where() is not None)
-        P.add(label("Sends the names of 3-degree map squares to ESA's open data store, and the range's box (at most 25 km across) "
+        P.add(label("Sends the names of 3-degree map squares to ESA's open data store, and a box 25 km across round each group of objects "
                     "to the OpenStreetMap Overpass server, only when you press it. Rivers get the depth above." if s.where() is not None
                     else "Set the position under Where, or fetch a map, to fetch ground types.", "muted"))
         if s.cover_import or s.cover_grid is not None:
@@ -414,12 +478,12 @@ class RangeTab(QWidget):
     def fetch_cover(self):
         from .. import landcover
         q, owner, depth = self.p.snapshot().site, self.p, self.river_depth
-        half = min(self.p.extent(), 60_000.0)
+        m = self.p.site.map                            # the whole map, or the whole grid of the range without one
+        half = max(self.p.extent(), (m.size()[0] / 2 if m is not None else 0.0))
+        places = [i.pos[:2] for i in self.p.items]
 
         def work(prog, stop):
-            grid = landcover.worldcover(q, half, 400, progress=lambda x: prog(.8 * x), stop=stop)
-            areas, rivers = landcover.osm(q, half)
-            return grid, areas, rivers
+            return landcover.whole_cover(q, half, places, progress=prog, stop=stop)
 
         def done(r):
             if self.win.p is not owner:
@@ -430,7 +494,7 @@ class RangeTab(QWidget):
             self.build_site()
             self.draw()
             self.win.message(f"Ground types fetched over {dist_text(2 * half)}, with {len(r[1])} areas and {len(r[2])} rivers "
-                             "from OpenStreetMap. " + landcover.OSM_CREDIT)
+                             f"from OpenStreetMap round the objects (boxes {dist_text(landcover.OSM_MOST)} across). " + landcover.OSM_CREDIT)
         self.win.start(work, done, "Fetching ground types")
 
     def finish_river(self):
@@ -697,6 +761,7 @@ class RangeTab(QWidget):
         self.terrain_progress.show()
         self.terrain_stop.show()
         job.progressed.connect(lambda x: self.terrain_progress.setValue(int(1000 * x)))
+        job.staged.connect(lambda t: self.terrain_status.setText(f"Downloading terrain: {t.lower()}"))
 
         def finish():
             if self.terrain_job is not job:
@@ -786,16 +851,24 @@ class RangeTab(QWidget):
                          "one-degree map squares are sent. Heights include buildings and trees. The default width covers "
                          "the full 612 km radius of the range grid; a large download may take a while."))
         settings = self.win.settings
-        la = Number(float(settings.value("terrain/fetch_lat", 0)), "°", 1, -85, 85, 5)
-        lo = Number(float(settings.value("terrain/fetch_lon", 0)), "°", 1, -180, 180, 5)
-        sz = Number(float(settings.value("terrain/fetch_width_km", MAX_FETCH_WIDTH_M / 1000)), "km", 1, 1,
-                    MAX_FETCH_WIDTH_M / 1000, 1)
+        mp = self.p.site.map                          # the map fetched last for this project, else the last typed position
+        here = (mp.lat, mp.lon) if mp is not None and getattr(mp, "lat", None) is not None else \
+            (float(settings.value("terrain/fetch_lat", 0)), float(settings.value("terrain/fetch_lon", 0)))
+        la = Number(here[0], "°", 1, -85, 85, 5)
+        lo = Number(here[1], "°", 1, -180, 180, 5)
+        sz = Number(MAX_FETCH_WIDTH_M / 1000, "km", 1, 1, MAX_FETCH_WIDTH_M / 1000, 1)
         lay.addRow("Latitude (north is positive)", la)
         lay.addRow("Longitude (east is positive)", lo)
+        small = QCheckBox("Smaller area")
+        small.setToolTip("Fetch less than the whole grid, 1,224 km across")
+        lay.addRow(small)
         lay.addRow("Width", sz)
+        sz.setVisible(False)
+        lay.labelForField(sz).setVisible(False)
+        small.toggled.connect(lambda on: (sz.setVisible(on), lay.labelForField(sz).setVisible(on)))
         cov = check("Also fetch ground types and water (ESA WorldCover and OpenStreetMap)",
                     settings.value("terrain/fetch_cover", "false") == "true", lambda _: None,
-                    "Sends the map square names and the range's box (at most 25 km across) to those services")
+                    "Sends the map square names, and a box 25 km across round each group of objects, to those services")
         lay.addRow(cov)
         b = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
         b.addButton("Download", QDialogButtonBox.ButtonRole.AcceptRole)
@@ -803,10 +876,9 @@ class RangeTab(QWidget):
         b.rejected.connect(d.reject)
         lay.addRow(b)
         if d.exec():
-            a = la.value(), lo.value(), sz.value() * 1000
+            a = la.value(), lo.value(), (sz.value() if small.isChecked() else MAX_FETCH_WIDTH_M / 1000) * 1000
             settings.setValue("terrain/fetch_lat", a[0])
             settings.setValue("terrain/fetch_lon", a[1])
-            settings.setValue("terrain/fetch_width_km", a[2] / 1000)
             settings.setValue("terrain/fetch_cover", "true" if cov.isChecked() else "false")
             self.cover_after_map = cov.isChecked()
             self.start_terrain_download(a)
@@ -864,12 +936,18 @@ class RangeTab(QWidget):
         name = QLineEdit(it.name)
         name.editingFinished.connect(lambda: name.text() and name.text() != it.name and put("name", True)(name.text()))
         P.field("Name", name)
+        kinds = [("Object", "object"), ("Radar", "radar")] + ([("Sonar", "sonar")] if water or it.kind == "sonar" else []) + \
+            [("Receiver", "receiver"), ("Defence", "defence")]
+        P.field("Type", Choice(kinds, it.kind, lambda k: QTimer.singleShot(0, lambda: self.change_type(k)))).setToolTip(
+            "Make it another kind of item. Its name, place and path stay")
+        P.add(row(button("Copy", self.copy_item, "Ctrl+C"), button("Paste", self.paste_item, "Ctrl+V"),
+                  button("Duplicate", self.duplicate_item, "Ctrl+D")))
         if it.kind == "object":
             P.field("Model", Choice([(m.name, m.id) for m in p.models], it.model, put("model", True)))
             P.add(row(button("Edit model", lambda: self.win.edit_model(it.model), "Open this shape in the Model tab"),
-                      button("Zoom to it", self.frame, "F")))
+                      button("Zoom to object", self.frame, "F")))
         else:
-            P.add(button("Zoom to it", self.frame, "F"))
+            P.add(button("Zoom to object", self.frame, "F"))
         if it.kind == "object":
             self.mission_fields(P, it)
         P.head("Position")
@@ -1131,7 +1209,9 @@ class RangeTab(QWidget):
             lim = next((x["limit"] for x in presets() if x["name"] == it.preset), 1e6)
             P.field("Range limit", Number(it.limit, "km", 1e-3, .01, lim / 1000, 3, fn=put("limit", True)))
             if not sonar:
-                P.field("Polarization", Choice([("Vertical", "V"), ("Horizontal", "H")], it.pol, put("pol")))
+                P.field("Polarization", Choice([("Vertical", "V"), ("Horizontal", "H"), ("Circular, same sense back", "CS"),
+                                                ("Circular, opposite sense back", "CO")], it.pol, put("pol"))).setToolTip(
+                    "Circular, same sense: what air-traffic radars receive to see through rain; a single bounce comes back in the other sense")
         else:
             P.head("Listens to")
             for e in p.emitters():
@@ -1148,7 +1228,8 @@ class RangeTab(QWidget):
                 "How much noisier this receiver is than the one built into the radar or sonar. Below 0 it is quieter")
             P.add(label("Noise is compared with the sender's own receiver.", "muted"))
             if any(e.kind == "radar" for e in p.emitters()):
-                P.field("Polarization", Choice([("Same as the radar", "same"), ("Vertical", "V"), ("Horizontal", "H")], it.rx_pol, put("rx_pol")))
+                P.field("Polarization", Choice([("Same as the radar", "same"), ("Vertical", "V"), ("Horizontal", "H"), ("Circular, same sense", "CS"),
+                                                       ("Circular, opposite sense", "CO")], it.rx_pol, put("rx_pol")))
         P.head("Beam")
         P.field("Pointing", Choice([("Follows the object", "track"), ("Fixed", "fixed"), ("Rotating", "rotate")], it.aim, put("aim", True)))
         if it.aim == "fixed":
@@ -1559,7 +1640,8 @@ class RangeTab(QWidget):
         site = self.p.site
         w = {**air.CLEAR, **site.weather}
         c = v.focus()
-        half = float(np.clip(.8 * v.distance(), 100.0, 60_000.0))
+        whole = max(self.p.extent(), 100.0)                 # the whole grid of the range (ROADMAP 0.3)
+        half = float(np.clip(.8 * v.distance(), 100.0, whole))   # rain and cloud round the view: thinner as it widens
         ground = lambda x, y: site.surface(x, y)
         moving = self.anim and sky.available() and sky.any_weather(site)
         if moving:
@@ -1567,7 +1649,7 @@ class RangeTab(QWidget):
         else:
             self.sky = None
             self.draw_still_weather(w, c, half, ground)
-        for j, (V, F, op) in enumerate(effects.fog(w, c, half, ground)):
+        for j, (V, F, op) in enumerate(effects.fog(w, (0.0, 0.0), whole, ground, n=48)):     # fog over the whole grid
             v.mesh(f"wxfog{j}", V, F, "hidden", opacity=op, light=False)
 
     def draw_sky(self, w, c, half):
@@ -1641,11 +1723,13 @@ class RangeTab(QWidget):
         later = lambda fn: lambda *_: QTimer.singleShot(0, fn)
         if it and self.tabs.index() == 1:
             M.addAction(f"Selected: {it.name}").setEnabled(False)
-            M.addAction("Zoom to it\tF", later(self.frame))
+            M.addAction("Zoom to object\tF", later(self.frame))
             if self.p.model(it.model):
                 M.addAction("Open its model", later(lambda: (self.win.model_tab.open(it.model), self.win.show_tab(1))))
             M.addAction("Choose nothing", later(lambda: self.select(None)))
             M.addSeparator()
+            M.addAction("Copy\tCtrl+C", later(self.copy_item))
+            M.addAction("Duplicate\tCtrl+D", later(self.duplicate_item))
             M.addAction("Remove it\tDel", later(self.delete))
             M.addSeparator()
         M.addAction("Show the whole range\tHome", later(self.home))
@@ -1807,8 +1891,39 @@ class RangeTab(QWidget):
         x = c + np.sinh(u * k) * fine
         return np.unique(np.r_[-e, np.clip(x, -e, e), e])
 
+    def heights(self):
+        """How many times taller heights are drawn on the range (1 to 50)."""
+        try:
+            return float(np.clip(float(self.win.settings.value("range/heights", 1.0)), 1, 50))
+        except (TypeError, ValueError):
+            return 1.0
+
+    def draw_contours(self, x, y, Z):
+        """Contour lines on the ground, at a round height step giving about a dozen lines over the visible relief."""
+        lo, hi = float(Z.min()), float(Z.max())
+        if self.win.settings.value("range/contours", "true") != "true" or hi - lo < 1:
+            self.view.remove("contours")
+            return
+        import contourpy
+        step = next(g for g in (1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000) if (hi - lo) / g <= 14)
+        gen = contourpy.contour_generator(y, x, Z, line_type=contourpy.LineType.Separate)
+        P, S, k = [], [], 0
+        for level in np.arange(np.ceil(lo / step) * step, hi, step):
+            for ln in gen.lines(level):
+                if len(ln) < 2:
+                    continue
+                P.append(np.c_[ln[:, 1], ln[:, 0], np.full(len(ln), level + .002 * (hi - lo) + .1)])
+                S.append(np.c_[np.arange(len(ln) - 1), np.arange(1, len(ln))] + k)
+                k += len(ln)
+        if P:
+            self.view.lines("contours", np.concatenate(P), np.concatenate(S), "muted", 1, .6)
+        else:
+            self.view.remove("contours")
+        return step
+
     def draw_ground(self, redraw=True):
         v, site, e = self.view, self.p.site, self.p.extent()
+        v.set_heights(self.heights())
         f = np.clip(v.focus()[:2], -e, e)
         near = max(v.distance(), 1.0)
         x, y = self._axis(f[0], e, near / 12), self._axis(f[1], e, near / 12)
@@ -1833,10 +1948,11 @@ class RangeTab(QWidget):
             tint = np.array([COVER_RGB[n] for n in ground.names()] + [(0, 0, 0)])[np.where(k == ground.UNSET, len(ground.names()), k)]
             on = (k != ground.UNSET)[:, None] & ~((h < 0)[:, None] & site.has_water())
             col = np.where(on, .3 * col + .7 * tint, col)
-        gx, gy = np.gradient(Z, x, axis=0), np.gradient(Z, y, axis=1)
+        gx, gy = np.gradient(Z * self.heights(), x, axis=0), np.gradient(Z * self.heights(), y, axis=1)     # shaded as drawn
         sh = np.clip(1 + .9 * (-gx + gy) / np.sqrt(1 + gx ** 2 + gy ** 2), .45, 1.5).ravel()[:, None]
         self.draw_cover_marks(typed)
         v.mesh("ground", V, F, rgb=(np.clip(col * sh, 0, 1) * 255).astype(np.uint8), smooth=True, light=False)
+        contour = self.draw_contours(x, y, Z)
         if site.has_water():
             s = 1 if v.eye()[2] > 0 else -1
             q = np.array([[-e, -e, 0], [e, -e, 0], [e, e, 0], [-e, e, 0.]])
@@ -1863,7 +1979,9 @@ class RangeTab(QWidget):
             S.append(np.c_[np.arange(119), np.arange(1, 120)] + k)
             k += 120
         v.lines("grid", np.concatenate(P), np.concatenate(S), "grid", 1, .8, front=True)
-        v.corner_text("br", f"Grid squares: {dist_text(step)}   Grid edge: {dist_text(e)} from the centre")
+        k = self.heights()
+        v.corner_text("br", f"Grid squares: {dist_text(step)}   Grid edge: {dist_text(e)} from the centre"
+                      + (f"   Contours every {contour:g} m" if contour else "") + (f"   Heights drawn × {k:g}" if k > 1 else ""))
         v.corner_text("bl", site.map.credit if site.map else "", size=9)
         if redraw:
             v.redraw()
@@ -1921,8 +2039,15 @@ class RangeTab(QWidget):
                 v.mesh(f"item{it.id}", m.V, m.F, rgb=rgb, light=False)
             else:
                 wet = bool(self.p.site.is_water(it.pos[0], it.pos[1]))
-                V, F = markers.mesh(markers.shape_for(it.kind, defence.systems().get(it.system) if it.kind == "defence" else None, wet))
-                v.mesh(f"item{it.id}", V, F, col if col == "accent" else {"radar": "weak", "sonar": "outside", "defence": "error"}.get(it.kind, "detected"))
+                shape = markers.shape_for(it.kind, defence.systems().get(it.system) if it.kind == "defence" else None, wet)
+                c = col if col == "accent" else {"radar": "weak", "sonar": "outside", "defence": "error"}.get(it.kind, "detected")
+                split = markers.turning(shape)
+                if split is None:
+                    V, F = markers.mesh(shape)
+                    v.mesh(f"item{it.id}", V, F, c)
+                else:                                   # the base stays; only the head turns, round its pivot
+                    v.mesh(f"item{it.id}", split[0], split[1], c)
+                    v.mesh(f"itemhead{it.id}", split[2], split[3], c)
             if it.path["kind"] != "still" and it.moving():
                 t = np.linspace(0, self.p.sim["duration"], 200)
                 P = it.position(t)
@@ -2041,7 +2166,15 @@ class RangeTab(QWidget):
                 at = P
                 if it.kind in GROUNDED:                         # on its base on land; a boat or buoy floats at the surface
                     at = np.array([P[0], P[1], 0.0]) if self.p.site.is_water(P[0], P[1]) else self.stand(it, P, s)
-                v.place(f"item{it.id}", effects.turn(self.facing(it)), at, s)
+                shape = markers.shape_for(it.kind, defence.systems().get(it.system) if it.kind == "defence" else None,
+                                          bool(self.p.site.is_water(it.pos[0], it.pos[1])))
+                split = markers.turning(shape)
+                if split is None:
+                    v.place(f"item{it.id}", effects.turn(self.facing(it)), at, s)
+                else:
+                    base = effects.turn(it.heading)
+                    v.place(f"item{it.id}", base, at, s)
+                    v.place(f"itemhead{it.id}", effects.turn(self.facing(it)), at + s * (base @ split[4]), s)
                 big.append(it.name)
             lit = self.glow.on_item(it.id)
             v.label(f"label{it.id}", P, it.name + ("" if lit is None else f" (reflection {lit:+.0f} dB)")

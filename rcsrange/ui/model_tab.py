@@ -11,13 +11,13 @@ from PySide6.QtGui import QBrush, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QInputDialog, QLineEdit,
                                QListWidget, QMessageBox, QSplitter, QStackedWidget, QVBoxLayout, QWidget)
 
-from .. import cad, design, flight, hot, openings, parts, presets, sparam, surfaces
+from .. import cad, design, flight, hot, loadtime, openings, parts, presets, sparam, surfaces
 from ..const import C0
 from ..materials import AIR, PEC, THERMAL, films, import_table
-from ..model import (IMPORT_TYPES, KNOWN_UNIT, SHAPES, UNITS, Model, Surface, areas, both_faces, both_moves, both_nodes, patches, edge_chain, face_geometry,
+from ..model import (IMPORT_TYPES, KNOWN_UNIT, PRINTED, SHAPES, UNITS, Model, real_scale, scale_words, Surface, areas, both_faces, both_moves, both_nodes, patches, edge_chain, face_geometry,
                      find_symmetry, finer, import_model, join_parts, merge_close, mirror_half, morph, new_shape, put_inside, refine, repair,
-                     round_edges, sharp_edges, solid_of, split_at_mirror, tidy, tile_map, whole_parts)
-from ..openings import body_of, build as cut_openings, painted, through
+                     round_edges, sharp_edges, solid_of, split_at_mirror, tidy, tile_map, whole_parts, FRONTS, FrontUnsure, facing)
+from ..openings import body_of, build as cut_openings, painted, scaled, through, turned
 from ..project import under_water
 from ..rcs import Body, best_direction, dbsm, direction, scatter
 from ..stack import Layer, Stack, flat_response, preset_stacks, rozanov_thickness
@@ -25,7 +25,7 @@ from ..tile import METHODS, N, PATTERNS, formula_heights, interfaces, pattern_he
 from . import shape_tools, theme
 from .choosing import SHAPES as OUTLINES, Choosing
 from .openings_panel import Openings
-from .dialogs import BoardDialog, DesignDialog, DesignResults, MaterialDialog, PresetDialog, StackPlots, TouchstoneDialog
+from .dialogs import DesignDialog, DesignResults, MaterialDialog, PresetDialog, StackPlots, TouchstoneDialog
 from .view3d import View3D
 from .widgets import Choice, Number, Panel, Tabs, TileCanvas, button, check, documents, height_image, label, remember, row
 
@@ -182,7 +182,7 @@ class ModelTab(QWidget):
             self.faces = {i for i in self.faces if i < len(m.F)}
             self.edges = {e for e in self.edges if max(e) < len(m.V)}
             self.stack_i = min(self.stack_i, len(m.stacks) - 1)
-            n = len(m.stacks[self.stack_i].layers)
+            n = len(self.preview_stack().layers)
             if self.layer_i is not None and self.layer_i >= n:
                 self.layer_i = n - 1 if n else None
             self.view.min_dist, self.view.max_dist = m.size() * .01, m.size() * 60
@@ -209,6 +209,8 @@ class ModelTab(QWidget):
         self.draw()
 
     def open(self, mid):
+        if mid != self.mid and self.m is not None and not self.settle_draft():
+            return
         if mid != self.mid:
             self.seam_pending = None
             self.sel.drop()
@@ -288,7 +290,7 @@ class ModelTab(QWidget):
     def selection_changed(self):
         if self.tabs.index() == 1 and self.faces:
             s = np.bincount(self.m.face_stack[list(self.faces)]).argmax()
-            if s != self.stack_i:
+            if s != self.stack_i and self.settle_draft():
                 self.stack_i, self.layer_i = int(s), None
         QTimer.singleShot(0, self.build)
         self.draw()
@@ -646,6 +648,27 @@ class ModelTab(QWidget):
         self.win.start(lambda prog, stop: over_frequency(q, mid, [f], np.arange(0, 360, 3.0), progress=prog, stop=stop), done, "Calculating the RCS")
 
     # ------------------------------------------------------------ changing the model
+    def mark_edges(self, kind):
+        """Mark the selected edges as trailing edges ("tail"), as never trailing edges ("not"), or clear every mark (None).
+        Kept in the model's airflow data as segments in metres (`wind.marked_tails`), one undo step."""
+        m = self.m
+        if m is None:
+            return
+        marks = dict((m.air or {}).get("edges") or {})
+        if kind is None:
+            marks = {}
+        else:
+            segs = [[m.V[a].tolist(), m.V[b].tolist()] for a, b in sorted(self.edges)]
+            other = "not" if kind == "tail" else "tail"
+            gone = {tuple(map(tuple, s)) for s in segs} | {tuple(map(tuple, s[::-1])) for s in segs}
+            marks[other] = [s for s in marks.get(other, []) if tuple(map(tuple, s)) not in gone]
+            marks[kind] = [s for s in marks.get(kind, []) if tuple(map(tuple, s)) not in gone] + segs
+        self.win.begin({"tail": "Mark trailing edges", "not": "Mark edges as not trailing", None: "Clear edge marks"}[kind])
+        self.put(replace(m, air={**(m.air or {}), "edges": marks}))
+        n = len(marks.get("tail", [])), len(marks.get("not", []))
+        self.win.message(f"{n[0]} edge pieces marked as trailing edges, {n[1]} as not" if any(n) else "Edge marks cleared")
+        self.draw()
+
     def put(self, new):
         i = next(i for i, x in enumerate(self.p.models) if x.id == new.id)
         self.p.models[i] = new
@@ -682,19 +705,30 @@ class ModelTab(QWidget):
         """An edit of the body: fn(body, nodes, faces, edges). Openings are cut again afterwards."""
         self.do(name, lambda x: through(x, fn, nodes, faces, edges), clear)
 
-    def add_model(self, model, name):
+    def add_model(self, model, name, another=False):
+        """A new model, shown here. It replaces the craft in every tab and on the Test Range, unless another is True:
+        then it is added beside it, and the other tabs keep theirs (ROADMAP 0.2)."""
         self.sel.drop()
         self.op.sel = self.op.sketch = None
         self.win.begin(name)
+        old = self.mid
         self.p.models.append(model)
         self.mid, self.nodes, self.faces, self.edges, self.stack_i, self.layer_i = model.id, set(), set(), set(), 0, None
         w = self.win                                   # a new craft replaces the old one in every tab (user, 2026-12-14)
-        w.wind_tab.opt["model"] = w.report_tab.opt["model"] = w.radar_tab.model_id = model.id
+        if not another:
+            w.wind_tab.opt["model"] = w.report_tab.opt["model"] = w.radar_tab.model_id = model.id
+            for it in self.p.items:                    # ... and on the Test Range, where objects flew the old one
+                if it.kind == "object" and old is not None and it.model == old:
+                    it.model = model.id
         self.win.touch()
         self.tabs.set(2)
         self.refresh()
 
-    def import_file(self, path=None):
+    def import_another(self):
+        """Import a model as a second craft: the first stays in every tab and on the Test Range."""
+        self.import_file(another=True)
+
+    def import_file(self, path=None, another=False):
         if not path:
             path, _ = QFileDialog.getOpenFileName(self, "Import model", documents(), "Models (" + " ".join("*" + e for e in IMPORT_TYPES) + ")")
         if not path:
@@ -706,11 +740,15 @@ class ModelTab(QWidget):
                 return
         mid = self.p.new_id()
 
-        def read(progress=lambda x: None, stop=lambda: False):
+        begun = [time.monotonic(), None]
+
+        def read(progress=lambda x, stage=None: None, stop=lambda: False):
             from ..simulate import Cancelled
 
-            def tick(x):
-                progress(x)
+            def tick(x, stage=None):
+                if stage and stage.startswith("Joining"):           # reading is over: the rest grows with the faces
+                    begun[1] = time.monotonic()
+                progress(x, stage)
                 if stop():
                     raise Cancelled
             try:
@@ -721,20 +759,28 @@ class ModelTab(QWidget):
                 raise ValueError("The model could not be read: it needs more memory than this computer has")
             except Exception as e:                      # damaged files fail in many ways
                 raise ValueError(f"The model could not be read: {e}")
-            tick(.8)
+            tick(.8, "Looking for symmetry")
             return m, w, find_symmetry(m)
 
         def done(r):
             m, w, sym = r
             if self.p.model(m.id) is not None:          # another model took the number meanwhile
                 m = replace(m, id=self.p.new_id())
-            self.add_model(m, "Import " + m.name)
+            self.add_model(m, "Import " + m.name, another)
+            QApplication.processEvents()                # drawn: the load's time is known
+            if begun[1] is not None:
+                loadtime.record(len(m.F), time.monotonic() - begun[1])
             self.ask_symmetry(sym)
+            unsure = next((x for x in w if isinstance(x, FrontUnsure)), None)
+            if unsure is not None:
+                self.ask_front(unsure)
+                w = [x for x in w if x is not unsure]
             s = np.ptp(self.m.V, axis=0) * 1000
             if sym[0] is not None and sym[1] <= .05 and abs(sym[0][0]) > .99:
                 w = [*w, "Its front and back halves match. On an aircraft those are the left and right sides, so check the front under Shape"]
             self.win.message(". ".join(w) if w else f"Imported {m.name}: {len(m.F):,} faces, {s[0]:,.4g} × {s[1]:,.4g} × {s[2]:,.4g} mm. "
                              "Its front and size can be set under Shape", "warn" if w else None)
+            self.ask_real_size()
         if Path(path).stat().st_size > 5e6:             # large files are read while the window stays usable
             self.win.start(read, done, f"Reading {Path(path).name}")
             return
@@ -744,6 +790,48 @@ class ModelTab(QWidget):
             self.win.message(str(e), "error")
             return
         done(r)
+
+    def ask_real_size(self):
+        """After an import: a model under a metre long may be a print or a scale model, so ask for its real size (the
+        Reclaimer's file is 158 mm long; the ship is 158 m)."""
+        m = self.m
+        side = float(np.ptp(m.V, axis=0).max()) if m is not None else 0.0
+        if m is None or not 0 < side < PRINTED:
+            return
+        if QMessageBox.question(self, "Real size", f"{m.name} is {side * 1000:,.4g} mm long. Is it a print or a scale model of "
+                                "something larger? Radar echoes and airflow depend on the real size.",
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        while True:
+            text, ok = QInputDialog.getText(self, "Real size", "Real length (such as 160 m or 45 ft), or the scale of the print (such as 1:1000):")
+            if not ok:
+                return
+            try:
+                k = real_scale(text, side)
+                break
+            except ValueError as e:
+                self.win.message(str(e), "error")
+        self.do("Real size", lambda x: scaled(x, k), False)
+        self.home()
+        self.win.message(f"{m.name} is now {side * k:,.4g} m long, {scale_words(self.m)}")
+
+    def ask_front(self, note):
+        """After an import whose front was a guess: keep the arrow's front or choose another. The front the model keeps is
+        the one the Wind Tunnel and the radar use."""
+        self.home()
+        self.draw()
+        q = QMessageBox(self)
+        q.setWindowTitle("Which way is the front?")
+        q.setText(str(note) + ".")
+        q.setInformativeText("The arrow in the view points to the front. Which side is the front?")
+        keep = q.addButton("Where the arrow points", QMessageBox.ButtonRole.AcceptRole)
+        sides = {q.addButton(k, QMessageBox.ButtonRole.ActionRole): k for k in ("Back", "Left", "Right", "Top", "Bottom")}
+        q.setDefaultButton(keep)
+        q.exec()
+        k = sides.get(q.clickedButton())
+        if k is not None:
+            self.do("Choose the front", lambda x: turned(x, facing(FRONTS[k])))
+            self.home()
 
     def ask_symmetry(self, found=None):
         """After an import: when the halves nearly match, ask whether they were meant to."""
@@ -860,6 +948,12 @@ class ModelTab(QWidget):
                 mg = button("Merge nodes", self.sel.merge_nodes, "Join the selected nodes into one")
                 mg.setEnabled(len(sel) > 1)
                 P.add(mg)
+            if self.mode == "Edge" and self.edges:
+                tip = ("The quick airflow method sheds its wake from sharp trailing edges it finds. A print model's blunt "
+                       "edge is not found: mark it here. Edges marked “not” never shed one. Kept with the model")
+                P.add(row(button("Mark as trailing edge", lambda: self.mark_edges("tail"), tip),
+                          button("Not a trailing edge", lambda: self.mark_edges("not"), tip),
+                          *([button("Clear edge marks", lambda: self.mark_edges(None))] if (m.air or {}).get("edges") else [])))
             if closed and self.mode in ("Node", "Edge"):
                 rr = Number(m.size() * .02, "mm", 1000, 1e-3, 1e6, 3)
                 P.add(row(button("Round edge" if self.mode == "Edge" else "Round corner",
@@ -932,9 +1026,63 @@ class ModelTab(QWidget):
                         "Splits stretched faces and joins crowded ones. Sharp edges and locked nodes stay"))
         P.add(check("Show the RCS while dragging", self.live, lambda on: (setattr(self, "live", on), setattr(self, "quick", None), self.draw()),
                     "A quick figure while you drag, then a full calculation"))
+        if closed and not m.cad:
+            P.add(button("Sharpen trailing edges…", self.sharpen,
+                         "Finds blunt trailing edges, as models made for printing have, and thins the wing to a sharp edge "
+                         "over the last part of its chord. Shows the edges found first, so any can be left out"))
         fix = [] if m.cad and closed else [button("Repair", lambda: self.edit("Repair", lambda x, *_: repair(x)), "Close holes and turn faces the right way")]
         P.add(row(*fix, button("Remove model", self.remove_model)))
         self.lock_toggle = (lambda: None) if not len(sel) else (lambda: self.lock_nodes(lock < len(sel)))
+
+    def sharpen(self):
+        """Blunt trailing edges found (`model.blunt_edges`), shown on the model and listed with a tick each; the ticked ones
+        are sharpened (`model.sharpen_edges`) as one undo step (ROADMAP 0.2: user, 2026-12-14)."""
+        from PySide6.QtWidgets import QListWidgetItem
+        from ..model import blunt_edges, sharpen_edges
+        m = self.m
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            found = blunt_edges(m.V, m.F)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if not found:
+            self.win.message("No blunt trailing edge was found: the trailing edges are sharp already")
+            return
+        faces = np.concatenate([e["faces"] for e in found])
+        self.view.mesh("x_blunt", m.V, m.F[faces], "pick", opacity=1, over=True)
+        self.view.redraw()
+        d = QDialog(self)
+        d.setWindowTitle("Sharpen trailing edges")
+        lay = QVBoxLayout(d)
+        lay.addWidget(label(f"{len(found)} blunt edges found, shown on the model. Untick any that is not a wing's trailing edge "
+                            "(a strut, a fairing, a fin's base).", wrap=True))
+        lst = QListWidget()
+        for i, e in enumerate(found):
+            it = QListWidgetItem(f"Edge {i + 1}: {1000 * e['length']:.4g} mm long, {1000 * e['thickness']:.3g} mm thick, "
+                                 f"{1000 * e['c'][1]:+.4g} mm across, {1000 * e['c'][2]:+.4g} mm up")
+            it.setCheckState(Qt.CheckState.Checked)
+            lst.addItem(it)
+        lay.addWidget(lst)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(d.accept)
+        bb.rejected.connect(d.reject)
+        lay.addWidget(bb)
+        ok = d.exec() == QDialog.DialogCode.Accepted
+        self.view.remove("x_blunt")
+        keep = [e for i, e in enumerate(found) if lst.item(i).checkState() == Qt.CheckState.Checked]
+        if not ok or not keep:
+            self.draw()
+            return
+        notes = []
+
+        def go(x, *_):
+            V, F, n, w = sharpen_edges(x.V, x.F, keep)
+            notes.extend(w)
+            notes.insert(0, f"Sharpened {n} trailing edge{'' if n == 1 else 's'}")
+            return replace(x, V=V, F=F)                 # per-face and per-node lists that no longer fit start again
+        self.edit("Sharpen trailing edges", go)
+        if notes:
+            self.win.message(". ".join(notes))
 
     def symmetry(self, P):
         """The mirror plane: on or off, where it is, and making one half match the other."""
@@ -1027,17 +1175,80 @@ class ModelTab(QWidget):
     # ------------------------------------------------------------ Layers
     @property
     def s(self):
-        return self.m.stacks[self.stack_i]
+        """The stack being edited: its draft while one is open (user, 2026-12-14: every change waits for Apply)."""
+        d = self._tile_sculpt_drafts.get((self.mid, self.stack_i))
+        return d["now"] if d else self.m.stacks[self.stack_i]
 
     def freq(self, kind="radar"):
         e = [i for i in self.p.emitters() if i.kind == kind]
         return e[0].freq if e else 10e9 if kind == "radar" else 50e3
 
-    def put_stack(self, new, name, key=None):
-        self.win.begin(name, key)
-        st = list(self.m.stacks)
-        st[self.stack_i] = new
-        self.put(replace(self.m, stacks=st))
+    def put_stack(self, new, name, key=None, step=True):
+        """A change to the stack goes into its draft, as one undo step of the draft's own; the model keeps its stack
+        until Apply stack to model."""
+        if self.m is None:
+            return
+        d = self.draft(step)
+        if new is d["now"]:
+            return
+        d["now"] = new
+        self.draft_changed()
+
+    def draft(self, step=True):
+        """The open draft of the current stack, made when there is none. step: the change about to come is an undo step."""
+        key = self.mid, self.stack_i
+        d = self._tile_sculpt_drafts.get(key)
+        if d is None:
+            base = self.m.stacks[self.stack_i]
+            d = self._tile_sculpt_drafts[key] = dict(base=base, now=base, past=[], future=[])
+        if step:
+            d["past"].append(d["now"])
+            del d["past"][:-200]
+            d["future"].clear()
+        return d
+
+    def draft_mark(self):
+        """A brush stroke begins: everything it does, press to release, is one undo step."""
+        if self.m is not None and self.layer_i is not None:
+            self.draft(True)
+
+    def draft_changed(self):
+        self.quick = None
+        self.show_stack()
+        pending = self.has_pending_tile_sculpt(self.mid, self.stack_i)
+        for b in (self.tile_apply_b, self.tile_discard_b):
+            try:
+                if b is not None:
+                    b.setEnabled(pending)
+            except RuntimeError:                        # the panel was rebuilt
+                pass
+
+    def draft_undo(self, back=True):
+        """Ctrl+Z (or Ctrl+Y with back False) inside the open draft. False when the draft has no step to take."""
+        d = self._tile_sculpt_drafts.get((self.mid, self.stack_i)) if self.m is not None else None
+        a, b = ("past", "future") if back else ("future", "past")
+        if not d or not d[a]:
+            return False
+        d[b].append(d["now"])
+        d["now"] = d[a].pop()
+        if self.layer_i is not None and self.layer_i >= len(d["now"].layers):
+            self.layer_i = len(d["now"].layers) - 1 if d["now"].layers else None
+        self.draft_changed()
+        self.later()
+        return True
+
+    def settle_draft(self):
+        """Before leaving a stack with a draft open: Apply, Discard or Cancel. True when it may be left."""
+        if not self.has_pending_tile_sculpt(self.mid, self.stack_i):
+            return True
+        b = QMessageBox.StandardButton
+        a = QMessageBox.question(self, "Stack not applied", f"Apply the changes to “{self.s.name}” to the model?", b.Apply | b.Discard | b.Cancel)
+        if a == b.Apply:
+            return self.apply_tile_sculpt()
+        if a == b.Discard:
+            self.discard_tile_sculpt(refresh=False)
+            return True
+        return False
 
     def put_layer(self, name, rebuild=False, **k):
         ls = list(self.s.layers)
@@ -1058,79 +1269,53 @@ class ModelTab(QWidget):
     def preview_stack(self, mid=None, stack_i=None):
         mid, stack_i = (self.mid, self.stack_i) if mid is None else (mid, stack_i)
         m = self.p.model(mid)
-        if m is None:
+        if m is None or stack_i >= len(m.stacks):
             return None
-        stack = m.stacks[stack_i]
-        drafts = self._tile_sculpt_drafts.get((mid, stack_i), {})
-        if not drafts:
-            return stack
-        layers = list(stack.layers)
-        for i, sculpt in drafts.items():
-            if i < len(layers):
-                layers[i] = replace(layers[i], sculpt=sculpt)
-        return replace(stack, layers=layers)
+        d = self._tile_sculpt_drafts.get((mid, stack_i))
+        return d["now"] if d else m.stacks[stack_i]
 
     def has_pending_tile_sculpt(self, mid=None, stack_i=None):
+        """A draft that differs from the model's stack (for one stack, one model, or any)."""
+        keys = [k for k, d in self._tile_sculpt_drafts.items() if d["now"] is not d["base"]]
         if mid is None and stack_i is None:
-            return bool(self._tile_sculpt_drafts)
+            return bool(keys)
         mid = self.mid if mid is None else mid
-        if stack_i is None:
-            return any(model_id == mid for model_id, _ in self._tile_sculpt_drafts)
-        return (mid, stack_i) in self._tile_sculpt_drafts
+        return any(k[0] == mid and (stack_i is None or k[1] == stack_i) for k in keys)
 
-    def stage_tile_sculpt(self, sculpt):
+    def stage_tile_sculpt(self, sculpt, step=False):
+        """The sculpt of the chosen layer, into the draft. Brush moves join the step begun at the press (draft_mark)."""
         if self.m is None or self.layer_i is None:
             return
-        key = self.mid, self.stack_i
-        base = self.m.stacks[self.stack_i].layers[self.layer_i].sculpt
         value = None if sculpt is None else np.asarray(sculpt, float).copy()
-        drafts = self._tile_sculpt_drafts.get(key, {})
-        current = drafts.get(self.layer_i, base)
-        if (current is None and value is None) or (current is not None and value is not None and np.array_equal(current, value)):
-            return
-        drafts = self._tile_sculpt_drafts.setdefault(key, {})
-        if (base is None and value is None) or (base is not None and value is not None and np.array_equal(base, value)):
-            drafts.pop(self.layer_i, None)
-        else:
-            drafts[self.layer_i] = value
-        if not drafts:
-            self._tile_sculpt_drafts.pop(key, None)
-        self.show_stack()
-        pending = bool(self._tile_sculpt_drafts.get(key))
-        if self.tile_apply_b is not None:
-            self.tile_apply_b.setEnabled(pending)
-        if self.tile_discard_b is not None:
-            self.tile_discard_b.setEnabled(pending)
+        ls = list(self.s.layers)
+        ls[self.layer_i] = replace(ls[self.layer_i], sculpt=value)
+        self.put_stack(replace(self.s, layers=ls), "Sculpt", step=step)
 
     def apply_tile_sculpt(self, all_stacks=False):
+        """Apply stack to model: the drafts become the model's stacks, as one step in the project's history."""
         keys = list(self._tile_sculpt_drafts) if all_stacks else [(self.mid, self.stack_i)]
-        keys = [key for key in keys if key in self._tile_sculpt_drafts]
+        keys = [k for k in keys if k in self._tile_sculpt_drafts and self._tile_sculpt_drafts[k]["now"] is not self._tile_sculpt_drafts[k]["base"]]
         if not keys:
+            for k in list(self._tile_sculpt_drafts) if all_stacks else [(self.mid, self.stack_i)]:
+                self._tile_sculpt_drafts.pop(k, None)
             return True
         updated = {}
         for mid, stack_i in keys:
             model = updated.get(mid, self.p.model(mid))
             if model is None or stack_i >= len(model.stacks):
-                self.win.message("A staged tile edit no longer matches an existing model stack", "error")
+                self.win.message("A stack draft no longer matches a stack of the model", "error")
                 return False
             stacks = list(model.stacks)
-            stack = stacks[stack_i]
-            layers = list(stack.layers)
-            for i, sculpt in self._tile_sculpt_drafts[(mid, stack_i)].items():
-                if i >= len(layers):
-                    self.win.message("A staged tile edit no longer matches an existing layer", "error")
-                    return False
-                layers[i] = replace(layers[i], sculpt=sculpt)
-            stacks[stack_i] = replace(stack, layers=layers)
+            stacks[stack_i] = self._tile_sculpt_drafts[(mid, stack_i)]["now"]
             updated[mid] = replace(model, stacks=stacks)
-        self.win.begin("Apply tile edits")
+        self.win.begin("Apply stack to model")
         self.p.models = [updated.get(model.id, model) for model in self.p.models]
         for key in keys:
             self._tile_sculpt_drafts.pop(key, None)
         self.win.touch()
         self.quick = None
         self.refresh()
-        self.win.message("Applied tile edits")
+        self.win.message("Applied the stack to the model")
         return True
 
     def discard_tile_sculpt(self, all_stacks=False, refresh=True):
@@ -1138,6 +1323,9 @@ class ModelTab(QWidget):
         for key in keys:
             self._tile_sculpt_drafts.pop(key, None)
         if refresh and keys:
+            if self.layer_i is not None and self.m is not None and self.layer_i >= len(self.s.layers):
+                self.layer_i = None
+            self.quick = None
             self.show_stack()
             self.later()
 
@@ -1155,6 +1343,9 @@ class ModelTab(QWidget):
             return
 
         def choose(i):
+            if i != self.stack_i and not self.settle_draft():
+                QTimer.singleShot(0, self.build)
+                return
             self.stack_i, self.layer_i = i, None
             self.later()
         T.add(row(label("Stack", wrap=False), Choice([(s.name, i) for i, s in enumerate(m.stacks)], self.stack_i, choose),
@@ -1202,17 +1393,6 @@ class ModelTab(QWidget):
             P.add(label(f"Made from “{p['name']}”. {p['result']} ({p['evidence']}). {p['match']}. Source: {p['source']}", "muted"))
             for w in presets.notes(self.s, self.freq("sonar" if water else "radar")):
                 P.add(label(w, "warn"))
-
-    def use_board(self):
-        d = BoardDialog(self, self.freq())
-        if d.exec():
-            try:
-                s = presets.put_board(self.s, self.layer_i, d.kind.value(), d.t.value() / 1000, d.flute.value(), max(self.p.wavelengths()))
-            except ValueError as e:
-                self.win.message(str(e), "error")
-                return
-            self.put_stack(s, "Cardboard")
-            self.refresh()
 
     def use_preset(self):
         d = PresetDialog(self, bool(under_water(self.p, self.mid)))
@@ -1264,6 +1444,8 @@ class ModelTab(QWidget):
         self.add_stack(s)
 
     def add_stack(self, s):
+        if not self.settle_draft():
+            return
         self.win.begin("New stack")
         self.put(replace(self.m, stacks=[*self.m.stacks, s]))
         self.stack_i, self.layer_i = len(self.m.stacks) - 1, None
@@ -1319,41 +1501,32 @@ class ModelTab(QWidget):
                 return
             s = replace(s, tile=tile, name="Coating" if s.name == "Bare metal" else s.name)
         mat = "Nylon"
-        new = Layer(mat, round(s.tile / 8, 6))
+        new = Layer(mat, round(s.tile / 8, 6), flat=True)       # starts level unless it is to follow the texture below
+        self.layer_i = len(s.layers)
         self.put_stack(replace(s, layers=[*s.layers, new]), "Add layer")
-        self.layer_i = len(self.s.layers) - 1
         self.detail = 0
         self.refresh()
 
     def copy_layer(self):
-        if self.has_pending_tile_sculpt(mid=self.mid, stack_i=self.stack_i):
-            self.win.message("Apply or discard the tile sculpt preview before copying or reordering layers", "warn")
-            return
         ls = list(self.s.layers)
         ls.insert(self.layer_i + 1, replace(ls[self.layer_i]))
-        self.put_stack(replace(self.s, layers=ls), "Copy layer")
         self.layer_i += 1
+        self.put_stack(replace(self.s, layers=ls), "Copy layer")
         self.refresh()
 
     def shift_layer(self, d):
-        if self.has_pending_tile_sculpt(mid=self.mid, stack_i=self.stack_i):
-            self.win.message("Apply or discard the tile sculpt preview before copying or reordering layers", "warn")
-            return
         ls, i = list(self.s.layers), self.layer_i
         if 0 <= i + d < len(ls):
             ls[i], ls[i + d] = ls[i + d], ls[i]
-            self.put_stack(replace(self.s, layers=ls), "Reorder layers")
             self.layer_i += d
+            self.put_stack(replace(self.s, layers=ls), "Reorder layers")
             self.refresh()
 
     def drop_layer(self):
-        if self.has_pending_tile_sculpt(mid=self.mid, stack_i=self.stack_i):
-            self.win.message("Apply or discard the tile sculpt preview before removing layers", "warn")
-            return
         ls = list(self.s.layers)
         ls.pop(self.layer_i)
-        self.put_stack(replace(self.s, layers=ls), "Remove layer")
         self.layer_i = min(self.layer_i, len(ls) - 1) if ls else None
+        self.put_stack(replace(self.s, layers=ls), "Remove layer")
         self.refresh()
 
     def layer_details(self, P):
@@ -1389,9 +1562,11 @@ class ModelTab(QWidget):
         if wet and outside:
             P.add(label(f"{wet} is under water, so only waterproof materials are offered for this outer layer.", "muted"))
         below = any(x.textured() for x in self.s.layers[:self.layer_i])
-        if below or l.flat:
-            P.add(check("Flat fill", l.flat, lambda on: self.put_layer("Flat fill", True, flat=on),
-                        "Fill the texture of the layers below and give this layer a flat top, the thickness below above their highest point"))
+        if below:
+            P.add(check("Follow the texture below", not l.flat and l.carry >= .5,
+                        lambda on: self.put_layer("Follow the texture below", True, flat=not on, carry=1.0),
+                        "On: the relief of the layers below shows through this layer. Off: this layer fills it and has a level top, "
+                        "its thickness above their highest point. Its own pattern and sculpting sit on top either way"))
         P.field("Thickness over the highest point" if l.flat else "Thickness",
                 Number(l.thickness, "mm", 1000, 1e-5, 1e5, 4, fn=lambda v: self.put_layer("Change thickness", True, thickness=v)))
         if l.flat:
@@ -1399,9 +1574,6 @@ class ModelTab(QWidget):
             z = interfaces(self.s)[0]
             P.add(label(f"Thickest in the valleys: {(z[self.layer_i + 1] - z[self.layer_i]).max() * 1000:.4g} mm. "
                         "The layer's own pattern, if any, sits on the flat top.", "muted"))
-        else:
-            P.field("Carry-through", Number(l.carry, "%", 100, 0, 100, 0, fn=lambda v: self.put_layer("Change carry-through", carry=v))).setToolTip(
-                "100%: relief below shows through, like paint. 0%: the layer fills it and levels off")
         if l.carry and below and not l.flat:
             P.field("Measured", Choice([("Straight up", False), ("Square to the surface", True)], l.even,
                                        lambda v: self.put_layer("Change thickness", even=v))).setToolTip(
@@ -1432,12 +1604,11 @@ class ModelTab(QWidget):
             if reach and reach > 50:
                 lines.append(f"Values by temperature reach {reach:.0f} °C")
         if not m.has_heat() and not m.is_pec and m.name != AIR:
-            lines.append("Heat values: <b>missing</b>, so the Test Results tab cannot show temperature through this stack")
+            lines.append("Heat values: <b>missing</b>, so the Radar Profile tab cannot show temperature through this stack")
         P.add(label("<br>".join(lines), "muted"))
         for x in ([] if m.is_pec else m.props(f)[2]):
             P.add(label(x, "warn"))
-        P.add(row(button("New material…", self.material_dialog), button("Import…", self.material_table, "CSV: GHz, ε′, ε″ and optionally μ′, μ″. Touchstone: the S-parameters of a slab"),
-                  button("Cardboard…", self.use_board, "Replace this layer by flat, corrugated or double corrugated board")))
+        P.add(row(button("New material…", self.material_dialog), button("Import…", self.material_table, "CSV: GHz, ε′, ε″ and optionally μ′, μ″. Touchstone: the S-parameters of a slab")))
         if self.p.site.has_water() and m.has_sound() and not m.is_pec:
             P.head("Holes sealed inside, for sonar")
             P.field("Hole radius", Number(l.hole, "mm", 1000, 0, 1e3, 3, fn=lambda v: self.put_layer("Change holes", True, hole=v)))
@@ -1474,7 +1645,7 @@ class ModelTab(QWidget):
         if s.base == PEC:
             solid = sorted(k for k, x in lib.items() if x.thermal and not x.is_pec and k != AIR)
             metals = [k for k in solid if lib[k].fits and not lib[k].points and "(ITU)" not in k]
-            P.field("Body's skin", Choice([("Not chosen", None)] + [(k, k) for k in metals + [k for k in solid if k not in metals]], air["skin"], put_air("skin"))).setToolTip(
+            P.field("Body's skin", Choice([(k + (" (default)" if k == flight.DEFAULT_SKIN else ""), k) for k in metals + [k for k in solid if k not in metals]], air["skin"], put_air("skin"))).setToolTip(
                 "What the whole body is made of under its layers. It decides how far the body grows as it warms. "
                 "The body itself is taken to be built for its speed, so only its layers are checked for failure")
             if air["skin"]:
@@ -1490,7 +1661,7 @@ class ModelTab(QWidget):
         def finish_as(v):
             self.put_stack(replace(self.s, rough=v), "Change finish")
             QTimer.singleShot(0, self.build)
-        P.field("Surface finish", Choice([("Smooth paint (assumed)", "assumed")] + [(k, k) for k in F] + [("Own roughness", "own")], now, finish)).setToolTip(
+        P.field("Surface finish", Choice([("Own roughness (default)", "assumed")] + [(k, k) for k in F] + [("Set by hand", "own")], now, finish)).setToolTip(
             "Rough surfaces drag more air along and warm faster")
         if now == "own":
             kinds = hot.scale()
@@ -1683,17 +1854,28 @@ class ModelTab(QWidget):
         bs["raise"].setChecked(True)
         P.add(row(*bs.values()))
         P.add(c)
+        c.started.connect(self.draft_mark)
         c.previewed.connect(self.stage_tile_sculpt)
         c.sculpted.connect(self.stage_tile_sculpt)
-        pending = bool(self._tile_sculpt_drafts.get((self.mid, self.stack_i)))
+        pending = self.has_pending_tile_sculpt(self.mid, self.stack_i)
         self.tile_apply_b = button("Apply stack to model", lambda: self.apply_tile_sculpt(), primary=True)
-        self.tile_discard_b = button("Discard preview", lambda: self.discard_tile_sculpt())
+        self.tile_discard_b = button("Discard changes", lambda: self.discard_tile_sculpt(), "Every change to this stack since it was last applied")
         self.tile_apply_b.setEnabled(pending)
         self.tile_discard_b.setEnabled(pending)
         P.add(row(self.tile_apply_b, self.tile_discard_b))
-        P.field("Brush size", Number(c.radius, "% of tile", 100, 1, 60, 0, fn=lambda v: setattr(c, "radius", v)))
+        P.field("Brush size", Number(c.radius, "% of tile", 100, 1, 100, 0, fn=lambda v: setattr(c, "radius", v)))
         P.field("Strength", Number(c.amount, "mm per dab", 1000, 1e-5, 1e4, 4, fn=lambda v: setattr(c, "amount", v)))
-        clear = button("Clear sculpting", lambda: self.stage_tile_sculpt(None))
+        bs["flatten"].setToolTip("Levels what the brush covers to the height under the cursor where you pressed")
+
+        def grid(v):
+            c.grid = int(v)
+            c.update()
+        P.field("Grid", row(Choice([("None", 0)] + [(str(k), k) for k in (2, 4, 8, 16, 32)], c.grid, grid),
+                            check("Snap", c.snap, lambda on: setattr(c, "snap", on), "The brush's centre jumps to the nearest grid line")))
+        fill = Number(0.0, "mm", 1000, -1e4, 1e4, 4)
+        P.add(row(button("Flatten tile", lambda: c.whole(0.0), "The whole tile level, with no relief"),
+                  button("Fill to height", lambda: c.whole(fill.value() / 1000), "The whole tile at the height typed beside"), fill))
+        clear = button("Clear sculpting", lambda: self.stage_tile_sculpt(None, True))
         clear.setEnabled(l.sculpt is not None)
         P.add(clear)
         for w in interfaces(self.s)[1]:
@@ -1806,6 +1988,10 @@ class ModelTab(QWidget):
                 e = self.shown_edges()
                 if len(e):
                     v.lines("x_sharp", m.V, e, "text", 2, .7, front="near" if m.cad else True)
+                for k, colour in (("tail", "accent"), ("not", "error")):    # marks for the airflow's wake
+                    segs = np.asarray(((m.air or {}).get("edges") or {}).get(k, []), float).reshape(-1, 3)
+                    if len(segs):
+                        v.lines(f"x_mark{k}", segs, np.arange(len(segs)).reshape(-1, 2), colour, 4, front=True)
                 if self.edges:
                     e = np.array(sorted(self.edges))
                     v.lines("x_rim", m.V, e, "text", 8, front=True)

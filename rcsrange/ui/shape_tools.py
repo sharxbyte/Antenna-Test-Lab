@@ -7,7 +7,7 @@ from PySide6.QtWidgets import QSlider
 
 from .. import simplify as S
 from ..const import C0
-from ..model import FRONTS, face_geometry, facing
+from ..model import FRONTS, face_geometry, facing, scale_words
 from ..openings import scaled, through, turned
 from .widgets import Job, Number, button, check, label, row
 
@@ -84,7 +84,7 @@ class Simplify:
 
     def apply(self):
         r, m = self.result, self.of
-        if r is None or self.work is not None:
+        if r is None or not r.keeps or self.work is not None:
             return
         self.cancel()
         if m.bare is not None and r.model is not None:
@@ -155,6 +155,15 @@ class Simplify:
         if r.dropped:
             out.append(f"{r.dropped:,} loose bit{'s' if r.dropped > 1 else ''} removed.")
         out.append("The mesh is watertight." if r.closed else "The mesh has open edges.")
+        if r.crossing:
+            out.append(f"<b>{r.crossing:,} faces now cross others</b>: try a smaller distance.")
+        if r.flipped:
+            out.append(f"<b>{r.flipped:,} faces are turned round</b>: try a smaller distance.")
+        if r.asked and r.keeps:
+            out.append(f"At {mm(r.asked)} the surface would break or lose its shape, so {mm(r.distance)} is used.")
+        if not r.keeps:
+            out.append("<b>No distance tried keeps the surface whole and the volume within "
+                       f"{100 * S.KEEP_SHAPE:.0f}%</b>, so this cannot be used. Try a smaller distance or Close holes.")
         f = self.tab.freq()
         if r.most > C0 / f / 16:
             out.append(f"At {f / 1e9:.4g} GHz, changes above {mm(C0 / f / 16)} (1/16 of a wave) can alter the echo.")
@@ -163,7 +172,7 @@ class Simplify:
     def tell(self):
         try:
             self.text.setText(self.words())
-            self.use.setEnabled(self.result is not None and self.work is None)
+            self.use.setEnabled(self.result is not None and self.result.keeps and self.work is None)
         except (AttributeError, RuntimeError):         # the panel was built again
             pass
 
@@ -239,6 +248,8 @@ def front_and_size(tab, P):
         if s[i] > 1e-9 * m.size():
             P.field(k, Number(s[i], "mm", 1000, 1e-3, 1e9, 3, fn=lambda v, i=i: QTimer.singleShot(0, lambda: resize(tab, m, v / s[i])))).setToolTip(
                 "Type the real size. The whole model grows or shrinks with it")
+    if scale_words(m):
+        P.add(label(f"The file is {scale_words(m)}: these are the sizes of the real thing", "muted"))
 
 
 def resize(tab, m, k):

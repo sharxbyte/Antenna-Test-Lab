@@ -16,6 +16,7 @@ from functools import lru_cache
 
 import numpy as np
 
+from . import limits
 from . import wind as W
 
 LOW, HIGH = .01, W.TOP              # below Mach 0.01 dynamic pressure nears the rounding of 32-bit numbers
@@ -28,7 +29,8 @@ CELLS = {"Quick": 2.5e6, "Normal": 1.2e7, "Fine": 4e7}
 # the middle of the span. Cells grow only outside the box, toward the tunnel walls.
 GRADE = (1.0, 1.0, 1.0)
 STEPS = {"Quick": 2500, "Normal": 3000, "Fine": 4000}
-SLOW = 25                                 # times fewer cells without a graphics card
+SLOW = 25                                 # times fewer cells without a graphics card: the card is about 100 times faster
+                                          # (2026-12-14), so a processor run takes about twice the card's time
 G = 1.4
 STAGES = (.1918, .4929, 1.0)
 CFL = .8
@@ -496,11 +498,26 @@ def primitive(U):
 
 
 class Processor:
-    """The same steps without a graphics card."""
+    """The same steps without a graphics card: the card's kernel compiled for the processor and spread over every thread
+    the program allows (native/src/euler.rs), or numpy on one thread when the compiled module is missing."""
 
     def __init__(self, box, free, U):
         self.box, self.free, self.U = box, np.array(free, np.float32), np.asarray(U, np.float32).copy()
         self.inv = [(1 / np.diff(e)).astype(np.float32) for e in box.edges]
+        from . import native
+        self.compiled = native.available() and hasattr(native._rust, "euler_run")
+        if self.compiled:
+            m = len(box.n)
+            n4 = np.zeros((m, 4), np.float32)
+            n4[:, :3] = box.n
+            n4[:, 3] = 0 if box.vn is None else box.vn
+            t4 = np.zeros((m, 4), np.float32)
+            if box.vt is not None:
+                t4[:, :3] = box.vt
+            self._args = (np.ascontiguousarray(box.link, np.int32), np.ascontiguousarray(box.six, np.int32).reshape(-1, 6),
+                          n4, np.ascontiguousarray(box.idx, np.int32).reshape(m, 8), np.ascontiguousarray(box.w, np.float32).reshape(m, 8),
+                          t4, np.concatenate(self.inv).astype(np.float32), np.array([*box.shape, bool(box.half or box.slab), bool(box.slab)], np.int32),
+                          self.free.astype(np.float32), (CFL * np.array(STAGES)).astype(np.float32))
 
     def rhs(self, U):
         b = self.box
@@ -578,6 +595,11 @@ class Processor:
         return f + np.where(np.where(first, sa < 0, sb > 0), s * (S - U), 0)
 
     def run(self, steps):
+        if self.compiled:
+            from . import native
+            a = self._args
+            self.U = native._rust.euler_run(np.ascontiguousarray(self.U, np.float32), *a[:9], a[9], int(steps))
+            return
         air = self.box.link != -2
         for _ in range(steps):
             U0 = U = self.U
@@ -628,7 +650,8 @@ def symmetric(body):
     return bool((off * a).sum() / a.sum() < 1e-3 * np.ptp(body.V, axis=0).max())
 
 
-_speed = [1.2e9, 9e5]                      # cell stages a second on the card and the processor, corrected after each run
+_speed = [3e9, 2.8e7]                      # cell stages a second on the card and the processor, corrected after each run
+                                           # (measured 2026-12-14: RX 7900 XTX at 1 million cells; 24 threads, compiled)
 
 
 def _most(detail, mach, levels=3):
@@ -671,9 +694,15 @@ def solve(body, alpha, mach, beta=0.0, detail="Normal", re=1e7, progress=None, s
     work, history, checks = np.array(levels) * most, [], 0
     old = None
     if warm is not None:                                         # turn the old air with the wind, so the far field agrees at once
-        box0, U0, ax0 = warm
+        box0, U0, ax0, *was = warm                               # was: the Mach number it was solved at, when another
         U0 = np.asarray(U0, np.float32).copy()
         U0[1:4] = (ax.T @ ax0).astype(np.float32) @ U0[1:4]
+        if was and was[0] and abs(was[0] - mach) > 1e-9:         # another speed: the air sped up or slowed to this one,
+            k = mach / was[0]                                    # at the same density and pressure
+            rho = np.maximum(U0[0], 1e-6)
+            ke = .5 * (U0[1:4] ** 2).sum(0) / rho
+            U0[1:4] *= k
+            U0[4] += ke * (k * k - 1)
         old = (box0, U0)
     c, n, a = W.geometry(body.V, body.F)
     if half:
@@ -711,6 +740,7 @@ def solve(body, alpha, mach, beta=0.0, detail="Normal", re=1e7, progress=None, s
         for i in range(0, most[k], each):
             if stop and stop():
                 raise W.Stopped
+            limits.breathe(stop)                       # slower while the computer is past 85% busy
             t = time.perf_counter()
             tool.run(each)
             t = time.perf_counter() - t

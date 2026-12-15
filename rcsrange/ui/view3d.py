@@ -161,6 +161,15 @@ class View3D(QVTKRenderWindowInteractor):
         p.LightingOff()
         return self._put(name, a)
 
+    def px(self, size):
+        """A text size in VTK's real pixels, from one in the window's own (which Qt scales with the screen's DPI), so the
+        view's words grow with the rest of the window on a high-DPI monitor and change as it moves between monitors."""
+        try:
+            k = float(self.devicePixelRatioF())
+        except RuntimeError:
+            k = 1.0
+        return max(1, int(round(size * k)))
+
     def label(self, name, pos, text, color="text", size=13):
         a = self.actors.get(name)
         if a is None:
@@ -171,7 +180,7 @@ class View3D(QVTKRenderWindowInteractor):
         a.SetPosition(*map(float, pos))
         t = a.GetTextProperty()
         t.SetColor(*theme.rgb(color))
-        t.SetFontSize(size)
+        t.SetFontSize(self.px(size))
         t.SetBold(True)
         return a
 
@@ -189,7 +198,7 @@ class View3D(QVTKRenderWindowInteractor):
             self.ren.AddViewProp(a)
         a.SetInput(text or " ")
         a.GetTextProperty().SetColor(*theme.rgb(color))
-        a.GetTextProperty().SetFontSize(size)
+        a.GetTextProperty().SetFontSize(self.px(size))
 
     def place(self, name, R=None, pos=(0, 0, 0), scale=1.0):
         a = self.actors.get(name)
@@ -202,18 +211,41 @@ class View3D(QVTKRenderWindowInteractor):
         a.SetUserMatrix(M)
 
     # ------------------------------------------------------------ camera
+    def set_heights(self, k):
+        """Draw every height k times taller (the camera's model transform). The scene's own coordinates do not change:
+        eye, focus, look and ray work in them; the camera works in the stretched space."""
+        k = float(k)
+        if k == getattr(self, "zk", 1.0):
+            return
+        f, e = self.focus(), self.eye()
+        self.zk = k
+        m = vtkMatrix4x4()
+        m.SetElement(2, 2, k)
+        self.camera.SetModelTransformMatrix(m)
+        self.camera.SetFocalPoint(*map(float, self._s(f)))
+        self.camera.SetPosition(*map(float, self._s(e)))
+        self.redraw()
+
+    def _s(self, P):
+        """From the scene's coordinates to the stretched space the camera sees."""
+        return np.asarray(P, float) * [1, 1, getattr(self, "zk", 1.0)]
+
+    def _u(self, P):
+        return np.asarray(P, float) / [1, 1, getattr(self, "zk", 1.0)]
+
     def eye(self):
-        return np.array(self.camera.GetPosition())
+        return self._u(self.camera.GetPosition())
 
     def focus(self):
-        return np.array(self.camera.GetFocalPoint())
+        return self._u(self.camera.GetFocalPoint())
 
     def distance(self):
-        return float(np.linalg.norm(self.eye() - self.focus()))
+        return float(np.linalg.norm(np.array(self.camera.GetPosition()) - self.camera.GetFocalPoint()))
 
     def look(self, focus, dist, az=-50.0, el=30.0):
         a, e = np.radians([az, el])
         d = np.array([np.cos(e) * np.cos(a), np.cos(e) * np.sin(a), np.sin(e)])
+        focus = self._s(focus)
         self.camera.SetFocalPoint(*map(float, focus))
         self.camera.SetPosition(*map(float, np.asarray(focus) + d * dist))
         self.camera.SetViewUp(0, 0, 1)
@@ -224,7 +256,7 @@ class View3D(QVTKRenderWindowInteractor):
 
     def look_at(self, focus, dist):
         """Same direction of view, new centre and distance."""
-        d = self.eye() - self.focus()
+        d = np.array(self.camera.GetPosition()) - self.camera.GetFocalPoint()
         n = np.linalg.norm(d)
         d = d / n if n > 0 else np.array([.6, -.6, .5])
         self.look(focus, dist, np.degrees(np.arctan2(d[1], d[0])), np.degrees(np.arcsin(np.clip(d[2], -1, 1))))
@@ -253,20 +285,26 @@ class View3D(QVTKRenderWindowInteractor):
 
     # ------------------------------------------------------------ between screen and scene
     def ray(self, p):
-        """(origin, unit direction) through a widget position. The exact inverse of project."""
+        """(origin, unit direction) through a widget position, in the scene's coordinates. The exact inverse of project."""
+        o, d = self._ray(p)
+        d = self._u(d)
+        return self._u(o), d / np.linalg.norm(d)
+
+    def _ray(self, p):
+        """The same ray in the stretched space the camera sees."""
         w, h = max(self.width(), 1), max(self.height(), 1)
         x, y = (2 * p.x() / w - 1) * w / h, 1 - 2 * p.y() / h
-        f = self.focus() - self.eye()
+        f = np.array(self.camera.GetFocalPoint()) - self.camera.GetPosition()
         f /= np.linalg.norm(f)
         r = np.cross(f, self.camera.GetViewUp())
         r /= np.linalg.norm(r)
         u = np.cross(r, f)
         if self.camera.GetParallelProjection():
             k = self.camera.GetParallelScale()
-            return self.eye() + k * (x * r + y * u), f
+            return np.array(self.camera.GetPosition()) + k * (x * r + y * u), f
         k = np.tan(np.radians(self.camera.GetViewAngle() / 2))
         d = f + k * (x * r + y * u)
-        return self.eye(), d / np.linalg.norm(d)
+        return np.array(self.camera.GetPosition()), d / np.linalg.norm(d)
 
     def project(self, P):
         """Widget positions (n, 2) and a mask of points in front of the camera."""
@@ -281,13 +319,14 @@ class View3D(QVTKRenderWindowInteractor):
 
     def plane_move(self, p0, p1, at):
         """Movement in the scene, parallel to the screen through a point, between two mouse positions."""
-        n = self.focus() - self.eye()
+        n = np.array(self.camera.GetFocalPoint()) - self.camera.GetPosition()
         n /= np.linalg.norm(n)
+        at = self._s(at)
 
         def hit(p):
-            o, d = self.ray(p)
+            o, d = self._ray(p)
             return o + d * (((at - o) @ n) / (d @ n))
-        return hit(p1) - hit(p0)
+        return self._u(hit(p1) - hit(p0))
 
     # ------------------------------------------------------------ the box round a selection
     HANDLES = ((0, 0), (.5, 0), (1, 0), (1, .5), (1, 1), (.5, 1), (0, 1), (0, .5))
@@ -430,16 +469,16 @@ class View3D(QVTKRenderWindowInteractor):
             if self._does != "turn":
                 return
         if b & Qt.MouseButton.MiddleButton or shift and left:
-            m = self.plane_move(QPointF(0, 0), QPointF(dx, dy), self.focus())
-            self.camera.SetPosition(*(self.eye() - m))
-            self.camera.SetFocalPoint(*(self.focus() - m))
+            m = self._s(self.plane_move(QPointF(0, 0), QPointF(dx, dy), self.focus()))
+            self.camera.SetPosition(*(np.array(self.camera.GetPosition()) - m))
+            self.camera.SetFocalPoint(*(np.array(self.camera.GetFocalPoint()) - m))
         elif b & Qt.MouseButton.RightButton or left:
-            d = self.eye() - self.focus()
+            d = np.array(self.camera.GetPosition()) - self.camera.GetFocalPoint()
             r = np.linalg.norm(d)
             az = np.arctan2(d[1], d[0]) - np.radians(dx * .35)
             el = np.clip(np.arcsin(np.clip(d[2] / r, -1, 1)) + np.radians(dy * .35), np.radians(-89), np.radians(89))
             d = r * np.array([np.cos(el) * np.cos(az), np.cos(el) * np.sin(az), np.sin(el)])
-            self.camera.SetPosition(*(self.focus() + d))
+            self.camera.SetPosition(*(np.array(self.camera.GetFocalPoint()) + d))
             self.camera.SetViewUp(0, 0, 1)
         self.redraw()
         self.moved.emit()
@@ -476,7 +515,8 @@ class View3D(QVTKRenderWindowInteractor):
         if self.camera.GetParallelProjection():
             self.camera.SetParallelScale(np.clip(self.camera.GetParallelScale() * k, self.min_dist, self.max_dist))
             return
-        f, d = self.focus(), self.eye() - self.focus()
+        f = np.array(self.camera.GetFocalPoint())
+        d = np.array(self.camera.GetPosition()) - f
         r = np.linalg.norm(d)
         self.camera.SetPosition(*(f + d / r * np.clip(r * k, self.min_dist, self.max_dist)))
 

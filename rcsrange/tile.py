@@ -63,6 +63,17 @@ def formula_heights(text, x, y):
     return (h - h.min()) / np.ptp(h) if np.ptp(h) > 1e-12 else np.zeros(x.shape)
 
 
+def resample(s, n):
+    """A tile's height map at n x n, interpolated with wrap-round, so the edges still meet their opposite edges."""
+    m = s.shape[0]
+    x = (np.arange(n) + .5) / n * m - .5
+    i0 = np.floor(x).astype(int)
+    t = x - i0
+    a, b = i0 % m, (i0 + 1) % m
+    rows = s[a] * (1 - t)[:, None] + s[b] * t[:, None]
+    return rows[:, a] * (1 - t)[None] + rows[:, b] * t[None]
+
+
 def pattern_heights(l: Layer, n=N):
     """Relief of one layer in metres, with zero average."""
     if not l.geometry_on:
@@ -71,8 +82,7 @@ def pattern_heights(l: Layer, n=N):
     if l.sculpt is not None:
         s = np.asarray(l.sculpt, float)
         if s.shape != (n, n):
-            i = np.arange(n) * s.shape[0] // n
-            s = s[np.ix_(i, i)]
+            s = resample(s, n)
         h = h + s
     return h - h.mean()
 
@@ -532,8 +542,20 @@ def suggest_tile(wavelengths):
     return min(wavelengths) / 2, max(wavelengths)
 
 
-def brush(h, cx, cy, radius, amount, mode):
-    """Sculpt a height map. The brush wraps round the tile's edges. cx, cy, radius in 0..1."""
+def snap(u, grid):
+    """A point on the tile (0..1) moved to the nearest line of a grid with this many divisions; 0: no grid."""
+    return u if not grid else (np.round(np.asarray(u, float) * grid) / grid) % 1
+
+
+def height_at(h, cx, cy):
+    """The height of a map at a point (0..1), from the cell under it."""
+    n = h.shape[0]
+    return float(h[int(cx * n) % n, int(cy * n) % n])
+
+
+def brush(h, cx, cy, radius, amount, mode, level=None):
+    """Sculpt a height map. The brush wraps round the tile's edges. cx, cy, radius in 0..1. "flatten" brings the
+    heights under the brush to `level` (the height under the cursor when the stroke began), or else to their mean."""
     n = h.shape[0]
     u = (np.arange(n) + .5) / n
     dx, dy = np.abs(u - cx), np.abs(u - cy)
@@ -547,5 +569,5 @@ def brush(h, cx, cy, radius, amount, mode):
     if mode == "smooth":
         m = sum(np.roll(h, (a, b), (0, 1)) for a in (-1, 0, 1) for b in (-1, 0, 1)) / 9
         return h + w * (m - h)
-    target = (h * w).sum() / max(w.sum(), 1e-12)
-    return h + w * .5 * (target - h)
+    target = (h * w).sum() / max(w.sum(), 1e-12) if level is None else level
+    return h + w * (target - h)

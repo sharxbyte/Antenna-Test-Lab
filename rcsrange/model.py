@@ -5,6 +5,7 @@ can keep old versions cheaply.
 """
 from __future__ import annotations
 
+import re
 from collections import deque
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -45,6 +46,7 @@ class Model:
     tags: np.ndarray | None = None      # per face: (group, mark), indices into the two lists below, or -1. See parts.py
     groups: list = field(default_factory=list)        # dict(name, parent): groups of faces, each perhaps inside another
     marks: list = field(default_factory=list)         # dict(name, part, ...): what some faces are, over the stack they keep
+    printed: float | None = None   # how many times the model as imported was enlarged to its real size (a print at 1:printed)
 
     def __post_init__(self):
         self.V, self.F = np.asarray(self.V, float), np.asarray(self.F, np.int64)
@@ -298,10 +300,40 @@ def whole_parts(m: Model, faces):
 
 
 def scaled(m: Model, k):
+    """The model k times larger. It remembers how far it now is from its size as imported (`printed`)."""
+    printed = (m.printed or 1.0) * k
     if not m.cad:
-        return m.edited(V=m.V * k, mirror=m.mirror and (*m.mirror[:3], m.mirror[3] * k), air=_moved_air(m, lambda c: c * k))
+        return m.edited(V=m.V * k, mirror=m.mirror and (*m.mirror[:3], m.mirror[3] * k), air=_moved_air(m, lambda c: c * k), printed=printed)
     return replace(m, V=m.V * k, recipe=None, cad=dict(m.cad, scale=m.cad["scale"] * k), mirror=m.mirror and (*m.mirror[:3], m.mirror[3] * k),
-                   air=_moved_air(m, lambda c: c * k))
+                   air=_moved_air(m, lambda c: c * k), printed=printed)
+
+
+PRINTED = 1.0            # m: an imported model whose largest side is under this may be a print, so its real size is asked
+
+
+def real_scale(text, length):
+    """How many times to enlarge a model `length` metres long, from what was typed: a real length in metres ("160",
+    "160 m"), in other units ("45 ft", "9000 mm"), or a print scale ("1:1000", "1/72")."""
+    t = text.strip().lower().replace(",", "")
+    m = re.fullmatch(r"1\s*[:/]\s*([0-9.]+(?:e[0-9+-]+)?)", t)
+    if m:
+        k = float(m.group(1))
+    else:
+        m = re.fullmatch(r"([0-9.]+(?:e[0-9+-]+)?)\s*(m|mm|cm|km|ft|in)?", t)
+        if not m:
+            raise ValueError("Type the real length, such as 160 m, or the scale of the print, such as 1:1000")
+        k = float(m.group(1)) * {None: 1, "m": 1, "mm": .001, "cm": .01, "km": 1000, "ft": .3048, "in": .0254}[m.group(2)] / length
+    if not 0 < k < 1e9:
+        raise ValueError("That size is not possible")
+    return k
+
+
+def scale_words(m: Model):
+    """"printed at 1:N" for a model enlarged from its file, "" otherwise."""
+    k = m.printed or 1.0
+    if abs(k - 1) < 1e-6:
+        return ""
+    return f"printed at 1:{k:,.4g}" if k > 1 else f"file drawn at {1 / k:,.4g}:1"
 
 
 def _moved_air(m, fn):
@@ -378,46 +410,231 @@ def wing_front(V, F, along, side):
     return 1 if up >= .75 else -1 if up <= .25 else None
 
 
-def pointed_end(V, sample=3000, F=None):
-    """For a roughly delta-shaped craft lying level: the level direction its point faces, or None.
+# ---------------------------------------------------------------- which way is the front (user, 2026-12-14)
+# Wings and a delta shape: a jet, its point first. Wings with a tail: the tail is the back; a propeller and the round
+# leading edges of the wing sections are at the front, and straight wings sit nearer the front. No wings: a vehicle, its
+# more tapered end first. When these do not agree, or find nothing, a front is still chosen, and the import asks the user
+# to keep it or choose another. The front the model is left with is the one the Wind Tunnel and the radar use.
 
-    The craft must be a mirror image of itself across one level axis, and the end of the other level axis that is less than half
-    as wide as the opposite end is its point, the nose. With the faces F, clear wing sections decide instead (wing_front).
-    Models that are not clearly like that are left as they came."""
+BINS = 60                # the shape is profiled along its length in this many slices
+WINGS = 2.0              # wings: the widest slice is at least this many times the body's usual width
+DELTA_TIP = .35          # a delta: its point is narrower than this share of the span,
+DELTA_BACK = .6          # ... the span is greatest in the back 40% of the length,
+DELTA_DIP = .15          # ... on the way the width never falls back by more than this share of the span,
+DELTA_WIDE = .4          # ... is at least this share of its length across,
+DELTA_FULL = .3          # ... and averages at least this share of it (a triangle: 0.5)
+TAIL = 1.6               # a tailplane: a second wide part near an end, this many times the body's width
+FIN = 1.35               # a fin: a part near an end this many times taller than the body usually is
+PROP = 1.2               # a propeller: the end slice this many times taller or wider than the body,
+PROP_THIN = .7           # ... with the slices just behind it less than this share of its size
+ROOF = .9                # a vehicle's roof: this share of its height above its lowest point
+NOSE_TAPER = .08            # a vehicle's front is clear when one end tapers over this share of the length more than the other
+FLAT = .6                # a winged craft's height is under this share of its other sides
+MIRROR_OFF = .03         # alike both ways: on each level axis, fewer than this share of the surface has no image
+SAME = .1                # mirrored both ways with level sides within this share: no front to choose (ball, cube)
+
+
+class FrontUnsure(str):
+    """An import note saying the front was a guess the user should check."""
+
+
+@dataclass
+class Heading:
+    kind: str            # "none", "jet", "aircraft" or "vehicle"
+    front: np.ndarray | None      # direction in the model's own axes; None only when every side is alike
+    up: np.ndarray | None         # None: up stays as it came
+    sure: bool
+
+
+def _points(V, F, n=20000):
+    """Points spread over the surface by area, and the corners, so large faces count as much as small ones."""
+    T = V[F]
+    a = np.linalg.norm(np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]), axis=1)
+    rng = np.random.default_rng(0)
+    corners = V if len(V) <= n else V[rng.choice(len(V), n, replace=False)]
+    if not len(F) or a.sum() <= 0:
+        return corners
+    i = rng.choice(len(F), n, p=a / a.sum())
+    s, r = np.sqrt(rng.random(n))[:, None], rng.random(n)[:, None]
+    return np.vstack([(1 - s) * T[i, 0] + s * (1 - r) * T[i, 1] + s * r * T[i, 2], corners])
+
+
+def _profile(P, along, across):
+    """Extent across `across` (an axis or a direction) in each slice along `along`, from its - end to its + end."""
+    x = P[:, along]
+    y = P[:, across] if np.isscalar(across) else P @ across
+    k = np.minimum(((x - x.min()) / max(np.ptp(x), 1e-300) * BINS).astype(int), BINS - 1)
+    lo, hi = np.full(BINS, np.inf), np.full(BINS, -np.inf)
+    np.minimum.at(lo, k, y)
+    np.maximum.at(hi, k, y)
+    return np.where(hi >= lo, hi - lo, 0.0)
+
+
+def mirror_off(P, sample=3000):
+    """For each axis (0, 1, 2): the share of the points P, spread over a surface by area (_points), that have no image
+    across the middle of their box. By area, not by corners: a car's four wheels have most of its corners."""
     from scipy.spatial import cKDTree
-    V = np.asarray(V, float)
-    lo, hi = V.min(0), V.max(0)
-    c, size = (lo + hi) / 2, float(np.linalg.norm(hi - lo))
-    if size <= 0 or hi[2] - lo[2] > .6 * min(hi[:2] - lo[:2]):     # not lying level: flatter from above than from the side
-        return None
-    P = V[np.random.default_rng(0).choice(len(V), min(sample, len(V)), replace=False)]
-    tree = cKDTree(V)
-
-    def mirror(k):
-        Q = P.copy()
+    P = np.asarray(P, float)
+    lo, hi = P.min(0), P.max(0)
+    c = (lo + hi) / 2
+    tree = cKDTree(P)
+    Q0 = P[np.random.default_rng(1).choice(len(P), min(sample, len(P)), replace=False)]
+    far = 3 * float(np.median(tree.query(Q0, k=2)[0][:, 1])) + 2e-3 * float(np.linalg.norm(hi - lo))
+    out = []
+    for k in range(3):
+        Q = Q0.copy()
         Q[:, k] = 2 * c[k] - Q[:, k]
-        return float(np.median(tree.query(Q)[0])) < .005 * size
-    same = [k for k in (0, 1) if mirror(k)]
-    if len(same) != 1:
+        out.append(float(np.mean(tree.query(Q)[0] > far)))
+    return np.array(out)
+
+
+def _delta_point(w):
+    """+1 or -1, the end a delta's point is at, or None when the plan is not a delta."""
+    span, n = w.max(), len(w)
+    e = max(1, n // 10)
+    u = w if w[:e].mean() < w[-e:].mean() else w[::-1]          # read from the narrow end
+    top = int(np.argmax(u))
+    if u[:e].mean() > DELTA_TIP * span or top < DELTA_BACK * (n - 1):
         return None
-    side, along = same[0], 1 - same[0]                    # the craft is mirrored across `side`; the nose lies along `along`
-    if F is not None:
-        w = wing_front(V, F, along, side)
-        if w is not None:
-            d = np.zeros(3)
-            d[along] = float(w)
-            return d
-    L = hi[along] - lo[along]
+    if (np.maximum.accumulate(u[:top + 1]) - u[:top + 1]).max() > DELTA_DIP * span:
+        return None
+    if u[:top + 1].mean() < DELTA_FULL * span:        # a thin body that only widens at the wing is no delta
+        return None
+    return -1 if u is w else 1
+
+
+def _tail_end(w, h):
+    """+1 or -1, the end with a tailplane or a fin, or None when neither end or both have one."""
+    n, span = len(w), w.max()
+    body, tall = np.median(w[w > 0]), np.median(h[h > 0])
+    a = b = int(np.argmax(w))
+    while a > 0 and w[a - 1] >= .6 * span:
+        a -= 1
+    while b < n - 1 and w[b + 1] >= .6 * span:
+        b += 1
+    zone, ends = int(.3 * n), []
+    for sign, idx in ((-1, np.arange(0, min(zone, a))), (1, np.arange(max(n - zone, b + 1), n))):
+        if not len(idx):
+            continue
+        p = idx[np.argmax(w[idx])]
+        gap = w[p:a] if sign < 0 else w[b + 1:p + 1]
+        plane = w[p] > max(TAIL * body, .2 * span) and len(gap) > 1 and gap.min() < .8 * w[p]
+        fin = h[idx].max() > FIN * tall
+        if plane or fin:
+            ends.append(sign)
+    return ends[0] if len(ends) == 1 else None
+
+
+def _propeller_end(w, h):
+    """+1 or -1, the end with a propeller disc standing out of a narrower nose, or None."""
+    body, tall = np.median(w[w > 0]), np.median(h[h > 0])
     ends = []
-    for top in (True, False):
-        near = V[:, along] > hi[along] - .1 * L if top else V[:, along] < lo[along] + .1 * L
-        ends.append(np.ptp(V[near, side]))
-    wide = hi[side] - lo[side]
-    if min(ends) > .5 * max(ends) or min(ends) > .5 * wide:
-        return None
+    e = max(1, round(.05 * len(w)))                   # the disc lies in the last 5% of the length, the nose behind it
+    for sign, disc, behind in ((-1, slice(0, e), slice(e, 2 * e)), (1, slice(-e, None), slice(-2 * e, -e))):
+        d = max(h[disc].max(), w[disc].max())
+        if d > PROP * max(body, tall) and max(h[behind].max(), w[behind].max()) < PROP_THIN * d:
+            ends.append(sign)
+    return ends[0] if len(ends) == 1 else None
+
+
+def _axis(k, sign=1.0):
     d = np.zeros(3)
-    d[along] = 1.0 if ends[0] < ends[1] else -1.0
+    d[k] = float(sign)
     return d
+
+
+def heading(V, F):
+    """Which way an imported shape faces, by the user's rules (2026-12-14): see the note above BINS."""
+    V, F = np.asarray(V, float), np.asarray(F, np.int64)
+    side = np.ptp(V, axis=0)
+    P = _points(V, F)
+    off = mirror_off(P)
+    up = int(np.argmin(side)) if side.min() < FLAT * np.sort(side)[1] else 2     # a flat craft lies across its thinnest side
+    level = [k for k in range(3) if k != up]
+    if all(off[k] < MIRROR_OFF for k in level):       # alike front to back and side to side
+        if abs(side[level[0]] - side[level[1]]) <= SAME * side[level].max():
+            return Heading("none", None, None, True)
+        return Heading("none", _axis(max(level, key=lambda k: side[k])), None, True)
+
+    # wings: a slice far wider than the body, across the axis the craft is most nearly mirrored over (real models are
+    # not exact: testplane's halves differ over 16% of its surface). Read across both, the better mirror first; a wing
+    # section or a delta point found across one decides between them
+    reads = []
+    for across in sorted(level, key=lambda k: off[k]):
+        along = level[0] if across == level[1] else level[1]
+        w, h = _profile(P, along, across), _profile(P, along, up)
+        body = np.median(w[w > 0]) if (w > 0).any() else 0.0
+        reads.append([w.max() / max(body, 1e-300), along, across, w, h, _delta_point(w), None])
+    winged = any(r[0] >= WINGS or r[5] is not None for r in reads)
+    pick = reads[0]
+    for r in reads if winged else ():                  # wing_front reads the whole mesh (3.9 s of the Enyaq's 4.2 s): only
+        r[6] = wing_front(V, F, r[1], r[2])            # when wings are possible, and only as far as needed
+        if r[5] is not None or r[6] is not None:
+            pick = r
+            break
+    ratio, along, across, w, h, delta, wf = pick
+    if w.max() < DELTA_WIDE * side[along]:            # a blade's point is no delta: a delta is wide for its length
+        delta = None
+    if (ratio >= WINGS or delta is not None) and side[up] < FLAT * side[level].min():
+        tail = _tail_end(w, h)
+        prop = _propeller_end(w, h)
+        votes = [v for v in (None if tail is None else -tail, delta, wf, prop) if v is not None]
+        if votes:
+            s = sum(votes)
+            front = int(np.sign(s)) if s else votes[0]
+            sure = all(v == votes[0] for v in votes)
+        else:                                          # straight wings sit nearer the front
+            a = np.flatnonzero(w >= .6 * w.max())
+            front, sure = (1 if a.mean() > (len(w) - 1) / 2 else -1), False
+        return Heading("jet" if delta is not None else "aircraft", _axis(along, front), None if up == 2 else _axis(up), sure)
+
+    # no wings: a vehicle. Wheels say which way is down; the more tapered end is the front
+    down = _wheels_down(V, F)
+    u = _axis(2) if down is None else -down
+    lv = [k for k in range(3) if abs(u[k]) < .5]
+    along = max(lv, key=lambda k: side[k])
+    x, z = P[:, along], P @ u                            # the roof line: the top of each slice. Its width is no guide
+    k = np.minimum(((x - x.min()) / max(np.ptp(x), 1e-300) * BINS).astype(int), BINS - 1)    # (a car's door mirrors)
+    top = np.full(BINS, -np.inf)
+    np.maximum.at(top, k, z)
+    full = np.flatnonzero(top >= z.min() + ROOF * np.ptp(z))
+    minus, plus = full.min(), BINS - 1 - full.max()    # slices from each end to the roof: the bonnet end is longer
+    sure = abs(plus - minus) >= NOSE_TAPER * BINS
+    front = 1 if plus > minus or not sure else -1
+    return Heading("vehicle", _axis(along, front), None if down is None else u, sure)
+
+
+WHEELS_LOW = .02         # wheels: faces within this share of the height of the lowest plane touch the ground
+WHEELS_APART = .5        # ... in at least three patches spread over this share of the length and of the width
+
+
+def _wheels_down(V, F):
+    """For a ground vehicle: the axis direction pointing down from it (its wheels stand on a plane across it), else None."""
+    from scipy.sparse.csgraph import connected_components
+    from scipy.sparse import coo_matrix
+    for axis in range(3):
+        for sign in (-1, 1):
+            h = sign * V[:, axis]                       # distance along "down": the ground is where it is largest
+            near = h >= h.max() - WHEELS_LOW * np.ptp(V[:, axis])
+            on = near[F].all(1)
+            if on.sum() < 3:
+                continue
+            E = F[on][:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2)
+            n = len(V)
+            _, lab = connected_components(coo_matrix((np.ones(len(E)), (E[:, 0], E[:, 1])), shape=(n, n)), directed=False)
+            used = np.unique(F[on])
+            other = [k for k in range(3) if k != axis]
+            patches = []
+            for g in np.unique(lab[used]):
+                P = V[used[lab[used] == g]][:, other]
+                patches.append(P.mean(0))
+            patches = np.array(patches)
+            span = np.ptp(V[:, other], axis=0)
+            if len(patches) >= 3 and (np.ptp(patches, axis=0) >= WHEELS_APART * span).all():
+                d = np.zeros(3)
+                d[axis] = sign
+                return d
+    return None
 
 
 def turned(m: Model, R):
@@ -724,10 +941,113 @@ def mend_slivers(V, F, rel=1e-9, passes=50):
     they are never deleted on their own (user, 2026-12-14). Instead the face across the sliver's long edge is split at
     the sliver's middle node and the sliver goes: its two short edges are then met by the two halves, in the right
     direction, and the surface stays closed. A sliver with no single face across its long edge, or whose neighbour is
-    itself a sliver, is left as it is."""
+    itself a sliver, is left as it is. Only slivers and the faces that share an edge with one change, so the passes run
+    on those alone (the Enyaq's 1.46 million faces took 26.8 s when every pass went over all of them)."""
     V, F = np.asarray(V, float), np.asarray(F, np.int64)
     size = float(np.ptp(V, axis=0).max()) if len(V) else 1.0
     n_nodes, done = max(len(V), 1), 0
+    flat = _no_area(V, F, rel * size)                    # kept up to date with F: only changed faces are measured again
+    for _ in range(ROUNDS):                              # a mend can leave a sliver beside faces outside the set: again
+        if not flat.any():
+            break
+        E = np.sort(np.stack([F, np.roll(F, -1, axis=1)], 2), axis=2).reshape(-1, 2)
+        keys, edge = np.unique(E[:, 0] * n_nodes + E[:, 1], return_inverse=True)
+        edge = edge.reshape(-1, 3)
+        hot = np.zeros(len(keys), bool)
+        hot[edge[flat].ravel()] = True
+        near = hot[edge].any(1)                          # slivers and every face beside one
+        S, more = _mend(V, F[near], rel * size, n_nodes, passes, keys)
+        F, flat = np.r_[F[~near], S], np.r_[flat[~near], _no_area(V, S, rel * size)]
+        done += more
+        if not more:
+            break
+    F, more, left = _collapse_left(V, F, rel * size, n_nodes, flat)
+    return V, F, done + more, left
+
+
+def _sound(F, n_nodes, nodes=None):
+    """Every edge has exactly two faces, running opposite ways (closed and consistently wound), and no face is repeated.
+    nodes: check only the edges at these nodes (the faces on both sides of such an edge hold the node too)."""
+    if nodes is not None:
+        mark = np.zeros(n_nodes, bool)
+        mark[nodes] = True
+        F = F[mark[F].any(1)]
+    d = (F * n_nodes + np.roll(F, -1, axis=1)).ravel()
+    r = (np.roll(F, -1, axis=1) * n_nodes + F).ravel()
+    if nodes is not None:
+        at = mark[F]
+        on = (at | np.roll(at, -1, axis=1)).ravel()
+        d_all, d, r = d, d[on], r[on]
+    else:
+        d_all = d
+    if len(np.unique(d_all)) != len(d_all):
+        return False
+    return bool(np.isin(r, d_all).all()) and len(np.unique(np.sort(F, axis=1), axis=0)) == len(F)
+
+
+def _collapse_left(V, F, tol, n_nodes, flat):
+    """The slivers mend_slivers could not split (back to back with another, or with no single face across): each one's
+    middle node is moved onto the nearer end of its long edge, which removes it. The shape moves by at most the short
+    edge, which lies along the long one. Kept only where the surface stays closed and consistently wound: all at once if
+    that holds, else in halves, down to one sliver at a time (the Enyaq kept 111 before, 2026-12-14). flat: the slivers, per
+    face. (faces, number removed, number left)."""
+    flat = np.flatnonzero(flat)
+    if not len(flat):
+        return F, 0, 0
+    P = V[F[flat]]
+    L = np.linalg.norm(P - np.roll(P, -1, axis=1), axis=2)
+    long = np.argmax(L, axis=1)
+    a, b, c = F[flat, long], F[flat, (long + 1) % 3], F[flat, (long + 2) % 3]
+    near_a = np.linalg.norm(V[c] - V[a], axis=1) <= np.linalg.norm(V[c] - V[b], axis=1)
+    to, other = np.where(near_a, a, b), np.where(near_a, b, a)
+
+    def collapse(F, cs, ts):
+        m = np.arange(n_nodes)
+        m[cs] = ts
+        m = m[m]                                       # chains: a node moved onto one that also moves
+        hit = (m[F] != F).any(1)                       # only the faces at a moved node change
+        G = m[F[hit]]
+        keep = (G[:, 0] != G[:, 1]) & (G[:, 1] != G[:, 2]) & (G[:, 2] != G[:, 0])
+        return np.r_[F[~hit], G[keep]]
+    mark = np.zeros(n_nodes, bool)
+    mark[np.r_[a, b, c]] = True
+    here = mark[F].any(1)                              # every face a collapse or its check can reach: worked on alone
+    rest, F = F[~here], F[here]
+    done, todo = 0, [(np.arange(len(flat)), to)]
+    while todo:
+        part, goal = todo.pop()
+        cs, ts = c[part], goal[part]
+        _, first = np.unique(cs, return_index=True)    # a node moves once
+        cs, ts = cs[first], ts[first]
+        G = collapse(F, cs, ts)
+        near = np.unique(np.r_[cs, ts])
+        if _sound(F, n_nodes, near) and _sound(G, n_nodes, near):    # sound there before, and still after
+            F, done = G, done + len(part)
+        elif len(part) > 1:
+            todo += [(part[: len(part) // 2], goal), (part[len(part) // 2:], goal)]
+        elif goal is to:                               # one sliver on its own: onto the far end instead
+            todo.append((part, other))
+    return np.r_[rest, F], done, int(_no_area(V, F, tol).sum())        # slivers lie only among the faces worked on
+
+
+ROUNDS = 6               # mend_slivers: times the set of slivers and their neighbours is taken again
+
+
+def _no_area(V, F, tol):
+    """Faces whose height over their longest edge is at most tol, and which are not a single point."""
+    P = V[F]
+    longest = np.linalg.norm(P - np.roll(P, -1, axis=1), axis=2).max(1)
+    height = np.linalg.norm(np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0]), axis=1) / np.maximum(longest, 1e-300)
+    return (height <= tol) & (longest > 0)
+
+
+def _mend(V, F, tol, n_nodes, passes, keys):
+    """The passes of mend_slivers over a set of faces: (faces, number merged). keys: every edge of the whole surface
+    (smaller node x n_nodes + larger). A mend adds the edge from the sliver's middle node to the far corner of its
+    neighbour; where that edge is there already, the mend would put four faces on one edge and open the surface
+    (the Enyaq, 2026-12-14), so that sliver is left."""
+    done = 0
+    added = np.zeros(0, np.int64)
     for _ in range(passes):
         P = V[F]
         e = np.stack([P[:, 1] - P[:, 0], P[:, 2] - P[:, 1], P[:, 0] - P[:, 2]], 1)          # edge k runs from corner k to k+1
@@ -735,7 +1055,7 @@ def mend_slivers(V, F, rel=1e-9, passes=50):
         long = np.argmax(L, axis=1)
         idx = np.arange(len(F))
         height = np.linalg.norm(np.cross(e[:, 0], -e[:, 2]), axis=1) / np.maximum(L[idx, long], 1e-300)
-        flat = (height <= rel * size) & (L.max(1) > 0)
+        flat = (height <= tol) & (L.max(1) > 0)
         thin = np.flatnonzero(flat)
         if not len(thin):
             break
@@ -759,16 +1079,23 @@ def mend_slivers(V, F, rel=1e-9, passes=50):
             break
         k = np.argmax((F[n] == b[s][:, None]) & (np.roll(F[n], -1, axis=1) == a[s][:, None]), axis=1)
         d = F[n, (k + 2) % 3]
+        cd = np.minimum(c[s], d) * n_nodes + np.maximum(c[s], d)
+        at = np.minimum(np.searchsorted(keys, cd), len(keys) - 1)       # keys come sorted from np.unique
+        fresh = (keys[at] != cd) & ~np.isin(cd, added) & (c[s] != d)
+        _, first = np.unique(cd, return_index=True)            # two mends making the same edge: the first only
+        once = np.zeros(len(cd), bool)
+        once[first] = True
+        ok = fresh & once
+        s, n, d, cd = s[ok], n[ok], d[ok], cd[ok]
+        if not len(s):
+            break
+        added = np.r_[added, cd]
         new = np.r_[np.c_[b[s], c[s], d], np.c_[c[s], a[s], d]]
         mask = np.ones(len(F), bool)
         mask[s] = mask[n] = False
         F = np.r_[F[mask], new]
         done += len(s)
-    P = V[F]
-    longest = np.linalg.norm(P - np.roll(P, -1, axis=1), axis=2).max(1)
-    height = np.linalg.norm(np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0]), axis=1) / np.maximum(longest, 1e-300)
-    left = int(((height <= rel * size) & (longest > 0)).sum())
-    return V, F, done, left
+    return F, done
 
 
 BLUNT_BACK = .7          # a face looks backwards when its normal is within about 45 degrees of straight back
@@ -867,35 +1194,41 @@ def sharpen_edges(V, F, edges=None, taper=TAPER):
     return V, F, done, notes
 
 
-def import_model(mid, path, unit="m", progress=lambda x: None):
-    """Returns (model, warnings)."""
-    from . import simplify
+def import_model(mid, path, unit="m", progress=lambda x, stage=None: None):
+    """Returns (model, warnings). progress(share, stage) names each stage as it begins. A mesh is thinned on the way in
+    only when getting it ready would take longer than loadtime.LIMIT on this computer, and only as far as that needs."""
+    from . import loadtime, simplify
     path = Path(path)
     if path.suffix.lower() in cad.CAD_TYPES:
+        progress(0, "Reading")
         return _import_cad(mid, path, .001 if path.suffix.lower() in KNOWN_UNIT else UNITS[unit])
     warn = []
+    progress(0, "Reading")
     if path.suffix.lower() == ".3mf":
         from . import threemf
-        m = trimesh.Trimesh(*threemf.read(path, lambda x: progress(.5 * x)), process=False)
+        m = trimesh.Trimesh(*threemf.read(path, lambda x: progress(.4 * x)), process=False)
         unit = "m"
     else:
         m = trimesh.load(path, force="mesh")
-    progress(.5)
     if not isinstance(m, trimesh.Trimesh) or len(m.faces) == 0:
         raise ValueError(f"{path.name} holds no surface that can be read")
-    if len(m.faces) > simplify.MANY:
-        n0 = len(m.faces)
-        V, F, d = simplify.thin(np.asarray(m.vertices, float), np.asarray(m.faces, np.int64))
+    n0, most = len(m.faces), loadtime.most_faces()
+    if loadtime.estimate(n0) > loadtime.LIMIT:
+        progress(.4, f"Simplifying {n0:,} faces to about {most:,}, so it loads within {loadtime.LIMIT:.0f} s")
+        V, F, d = simplify.thin(np.asarray(m.vertices, float), np.asarray(m.faces, np.int64), most)
         m = trimesh.Trimesh(V, F, process=False)
-        warn.append(f"The file has {n0:,} faces. They were reduced to {len(F):,}, and no surface moved by more than about {d * UNITS[unit] * 1000:.2g} mm")
+        warn.append(f"The file has {n0:,} faces, which would take about {loadtime.estimate(n0):.0f} s to get ready. They were reduced "
+                    f"to {len(F):,}, and no surface moved by more than about {d * UNITS[unit] * 1000:.2g} mm")
+    progress(.5, "Joining")
     m.merge_vertices(merge_tex=True, merge_norm=True)
+    progress(.55, "Repairing")
     F = np.asarray(m.faces, np.int64)
     keep = ~copies(F) & (F[:, 0] != F[:, 1]) & (F[:, 1] != F[:, 2]) & (F[:, 2] != F[:, 0])
     n_copies, n_points = int(copies(F).sum()), int(((F[:, 0] == F[:, 1]) | (F[:, 1] == F[:, 2]) | (F[:, 2] == F[:, 0])).sum())
     V, F, n_slivers, n_left = mend_slivers(np.asarray(m.vertices, float), F[keep])
     m = trimesh.Trimesh(V, F, process=False)
     m.remove_unreferenced_vertices()
-    progress(.7)
+    progress(.7, "Checking the surface")
     if n_copies:
         warn.append(f"Removed {n_copies:,} faces that were exact copies of others")
     if n_points:                                                  # a corner repeated: no real edges, so nothing hangs on them
@@ -912,10 +1245,19 @@ def import_model(mid, path, unit="m", progress=lambda x: None):
     V = np.asarray(m.vertices) * UNITS[unit]
     c = (V.min(0) + V.max(0)) / 2
     out = Model(mid, path.stem, V - c, np.asarray(m.faces))
-    nose = pointed_end(out.V, F=out.F)
-    if nose is not None and nose[0] < .5:
-        out = turned(out, facing(nose))
-        warn.append("Turned so the pointed end is the nose, at the front. If that is wrong, choose another front under Front and size in the Model tab")
+    progress(.75, "Finding the front")
+    h = heading(out.V, out.F)
+    said = {"jet": "a jet, its point first", "aircraft": "an aircraft, its tail at the back",
+            "vehicle": "a vehicle, its more tapered end first"}
+    moved = (h.front is not None and h.front[0] < .5) or (h.up is not None and h.up[2] < .99)
+    if moved:
+        out = turned(out, facing(h.front if h.front is not None else (1, 0, 0), h.up))
+    if h.kind != "none":
+        if h.sure:
+            if moved:
+                warn.append(f"Turned to face forward as {said[h.kind]}. If that is wrong, choose another front under Front and size")
+        else:
+            warn.append(FrontUnsure(f"Front not certain: guessed as {said[h.kind]}. The arrow shows it; keep it or choose another"))
     return out, warn
 
 

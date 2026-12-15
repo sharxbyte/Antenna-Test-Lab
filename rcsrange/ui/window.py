@@ -50,7 +50,7 @@ class Window(QMainWindow):
         self.donate_b = button("♥ Donate", self.donate, "Support this program through PayPal (opens " + DONATE + " in your browser)")
         h.addWidget(self.donate_b)
         h.addStretch(1)
-        self.tabs = Tabs(["Test Range", "Model", "Wind Tunnel", "Test Results", "Radar Test"])
+        self.tabs = Tabs(["Test Range", "Model", "Wind Tunnel", "Radar Profile", "Small Scale Range"])
         self.tabs.changed.connect(self.show_tab)
         h.addWidget(self.tabs)
         h.addStretch(1)
@@ -76,6 +76,7 @@ class Window(QMainWindow):
 
         self.range_tab, self.model_tab, self.wind_tab, self.report_tab = RangeTab(self), ModelTab(self), WindTab(self), ReportTab(self)
         self.radar_tab = RadarTestTab(self)
+        b.insertWidget(1, self.range_tab.terrain_job_panel)    # the terrain download's slim bar, whichever tab is open
         self.pages = [self.range_tab, self.model_tab, self.wind_tab, self.report_tab, self.radar_tab]
         self.stack = QStackedWidget()
         for w in self.pages:
@@ -97,7 +98,10 @@ class Window(QMainWindow):
             QShortcut(QKeySequence(k), self, f)
         # single keys must not fire while a value is being typed
         for k, f in {"F": lambda: self.page().frame(), "Home": lambda: self.home(), "Delete": lambda: self.page().delete(),
-                     "Space": self.range_tab.toggle_play, "L": self.model_tab.toggle_lock}.items():
+                     "Space": self.range_tab.toggle_play, "L": self.model_tab.toggle_lock,
+                     "Ctrl+C": lambda: self.page() is self.range_tab and self.range_tab.copy_item(),
+                     "Ctrl+V": lambda: self.page() is self.range_tab and self.range_tab.paste_item(),
+                     "Ctrl+D": lambda: self.page() is self.range_tab and self.range_tab.duplicate_item()}.items():
             QShortcut(QKeySequence(k), self, lambda f=f: None if self.typing() else f())
         self.autosave = QTimer(self, interval=180_000)
         self.autosave.timeout.connect(self.keep_copy)
@@ -155,6 +159,7 @@ class Window(QMainWindow):
         self.act(m, "Save as…", self.save_as, "Ctrl+Shift+S")
         m.addSeparator()
         self.act(m, "Import model…", lambda: (self.show_tab(1), self.model_tab.import_file()))
+        self.act(m, "Import as another craft…", lambda: (self.show_tab(1), self.model_tab.import_another()))
         self.act(m, "Export model…", self.export_model, on=self.model_tab.m is not None)
         m.addSeparator()
         self.act(m, "Quit", self.close)
@@ -222,9 +227,14 @@ class Window(QMainWindow):
             self.check()
 
     def undo(self):
+        """An open stack draft in the Model tab takes its own steps back first, before the project's history."""
+        if self.page() is self.model_tab and self.model_tab.draft_undo(True):
+            return
         self._swap(self.undo_, self.redo_)
 
     def redo(self):
+        if self.page() is self.model_tab and self.model_tab.draft_undo(False):
+            return
         self._swap(self.redo_, self.undo_)
 
     # ------------------------------------------------------------ bars
@@ -259,6 +269,7 @@ class Window(QMainWindow):
         self.bar.show()
         self.stop_b.show()
         j.progressed.connect(lambda x: self.bar.setValue(int(1000 * x)))
+        j.staged.connect(lambda t: self.message(f"{name}: {t}…"))
 
         def end():
             self.bar.hide()
@@ -470,8 +481,8 @@ def run(path=None):
     app = QApplication.instance() or QApplication([])
     app.setStyle("Fusion")
     w = Window()
-    w.show()
-    if path:
+    w.showMaximized()                    # the whole screen it opens on, up to the taskbar wherever it sits (ROADMAP 0.5);
+    if path:                             # Windows keeps a maximised window to the work area as the taskbar moves or hides
         w.open(path)
     else:
         w.offer_copy()

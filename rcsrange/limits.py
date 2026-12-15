@@ -1,9 +1,12 @@
-"""Limits on the computer's resources for outside solvers, so the desktop never locks up (AGENTS.md, ROADMAP §15).
+"""Limits on the computer's resources, for the program and the outside solvers it starts (user rule, 2026-12-14).
 
-The same rules as the development tools' .claude/guardrails.py, which the installed program does not carry: below-normal
-priority, at most min(logical cores - 4, physical cores - 2) threads, no start that would pass 88% of the memory, one heavy
-job at a time machine-wide (the same lock file, so a test run and a solver never overlap), and less than 90% of the card's
-memory.
+The program uses the whole computer up to the limits: every thread but two cores' worth, normal priority (outside solvers
+such as PyFR too), no start that would leave less than 10% of the memory or of the card's memory free, and while any of
+processor, memory or card memory passes 85% in use, long jobs slow down (`breathe`) until it is back under. One heavy job
+at a time machine-wide (the same lock file as the development tools, so a test run and a solver never overlap).
+
+Tests keep the development rules of AGENTS.md: they run under quiet.py at below-normal priority, and a solver started
+from them inherits it (Windows gives a child its parent's below-normal class when the child asks for none).
 """
 import contextlib
 import ctypes
@@ -14,8 +17,10 @@ import tempfile
 import time
 from pathlib import Path
 
-RAM_MAX_USED = .88
-VRAM_MAX_SHARE = .90
+RAM_MAX_USED = .90                    # a start may bring memory use to this share; 10% stays free
+VRAM_MAX_SHARE = .90                  # and the card's memory to this share
+BUSY = .85                            # past this share of processor, memory or card memory, long jobs slow down
+FREE_CORES = 2                        # whole cores left to the rest of the computer
 LOCK_FILE = Path(tempfile.gettempdir()) / "agent_heavy_job.lock"
 LOCK_ENV = "GUARDRAIL_LOCK_HELD"
 THREAD_VARS = ("OMP_NUM_THREADS", "RAYON_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_MAX_THREADS")
@@ -43,9 +48,22 @@ def physical_cores():
 
 
 def max_workers():
+    """Threads the program and its solvers may use: all but FREE_CORES whole cores (with two threads to a core where the
+    processor has them: 24 of 28 on a 20-core, 28-thread processor)."""
     logical = os.cpu_count() or 1
-    phys = physical_cores()
-    return max(1, logical - 4 if phys is None else min(logical - 4, phys - 2))
+    phys = physical_cores() or logical
+    per_core = -(-logical // phys)
+    return max(1, logical - FREE_CORES * per_core)
+
+
+def set_thread_env(env=None):
+    """Thread pools of numpy's BLAS, OpenMP, rayon and numexpr sized to max_workers, unless already set. Must run before
+    numpy is first imported (main.py does it first thing)."""
+    env = os.environ if env is None else env
+    n = str(max_workers())
+    for var in THREAD_VARS:
+        env.setdefault(var, n)
+    return env
 
 
 def limited_env(base=None):
@@ -59,10 +77,11 @@ def limited_env(base=None):
 
 
 def child_flags():
-    """Windows creation flags for a solver: below-normal priority, no console window, its own group so it can be stopped."""
+    """Windows creation flags for a solver: no console window, its own group so it can be stopped. No priority class: it
+    runs at normal priority from the program (user rule, 2026-12-14), and at below-normal under a test runner."""
     if sys.platform != "win32":
         return 0
-    return subprocess.BELOW_NORMAL_PRIORITY_CLASS | subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+    return subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
 
 
 def ram():
@@ -132,3 +151,107 @@ def heavy_lock(stop=lambda: False, poll=.5, path=None):
                 fcntl.flock(f, fcntl.LOCK_UN)
     finally:
         f.close()
+
+
+# ---------------------------------------------------------------- how busy the computer is
+
+
+class _Times(ctypes.Structure):
+    _fields_ = [("lo", ctypes.c_ulong), ("hi", ctypes.c_ulong)]
+
+
+_last_cpu = None
+
+
+def cpu():
+    """Share of the processor in use since the last call (0 to 1), or None where it cannot be read."""
+    global _last_cpu
+    if sys.platform != "win32":
+        try:
+            return min(1.0, os.getloadavg()[0] / (os.cpu_count() or 1))
+        except OSError:
+            return None
+    idle, kernel, user = _Times(), _Times(), _Times()
+    if not ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
+        return None
+    now = [(t.hi << 32) | t.lo for t in (idle, kernel, user)]     # kernel time includes idle time
+    last, _last_cpu = _last_cpu, now
+    if last is None:
+        return None
+    d_idle, d_all = now[0] - last[0], (now[1] - last[1]) + (now[2] - last[2])
+    return None if d_all <= 0 else max(0.0, min(1.0, 1 - d_idle / d_all))
+
+
+def ram_used():
+    total, avail = ram()
+    return (total - avail) / total
+
+
+_pdh = None
+
+
+def vram_used(card_memory=None):
+    """Share of the graphics card's own memory in use, all programs together (Windows' "GPU Adapter Memory" counter), or
+    None where it cannot be read. card_memory: bytes on the card (gpu.device().global_mem_size)."""
+    global _pdh
+    if sys.platform != "win32" or not card_memory:
+        return None
+    try:
+        pdh = ctypes.windll.pdh
+        if _pdh is None:
+            q, c = ctypes.c_void_p(), ctypes.c_void_p()
+            if pdh.PdhOpenQueryW(None, None, ctypes.byref(q)) or pdh.PdhAddEnglishCounterW(
+                    q, "\\GPU Adapter Memory(*)\\Dedicated Usage", None, ctypes.byref(c)):
+                _pdh = False
+                return None
+            _pdh = (q, c)
+        if not _pdh:
+            return None
+        q, c = _pdh
+        if pdh.PdhCollectQueryData(q):
+            return None
+
+        class Value(ctypes.Structure):
+            _fields_ = [("status", ctypes.c_ulong), ("pad", ctypes.c_ulong), ("value", ctypes.c_longlong)]
+
+        class Item(ctypes.Structure):
+            _fields_ = [("name", ctypes.c_wchar_p), ("v", Value)]
+        size, count = ctypes.c_ulong(0), ctypes.c_ulong(0)
+        PDH_FMT_LARGE, MORE = 0x400, 0x800007D2
+        if pdh.PdhGetFormattedCounterArrayW(c, PDH_FMT_LARGE, ctypes.byref(size), ctypes.byref(count), None) & 0xFFFFFFFF != MORE:
+            return None
+        buf = ctypes.create_string_buffer(size.value)
+        if pdh.PdhGetFormattedCounterArrayW(c, PDH_FMT_LARGE, ctypes.byref(size), ctypes.byref(count), buf):
+            return None
+        items = ctypes.cast(buf, ctypes.POINTER(Item))
+        most = max((items[i].v.value for i in range(count.value)), default=0)   # the adapter in use holds the most
+        return most / card_memory
+    except (OSError, AttributeError):
+        return None
+
+
+def busiest(card_memory=None):
+    """(name, share) of the most loaded of processor, memory and card memory."""
+    loads = {"processor": cpu(), "memory": ram_used(), "graphics memory": vram_used(card_memory)}
+    name = max((k for k in loads if loads[k] is not None), key=loads.get)
+    return name, loads[name]
+
+
+_last_breath = [0.0]
+
+
+def breathe(stop=None, card_memory=None, every=1.0, most=30.0):
+    """Called often from a long job: while processor, memory or card memory is past BUSY, wait (up to `most` seconds at a
+    time) so the rest of the computer keeps working. Checks at most once every `every` seconds. Returns seconds waited."""
+    now = time.monotonic()
+    if now - _last_breath[0] < every:
+        return 0.0
+    _last_breath[0] = now
+    waited = 0.0
+    while waited < most and not (stop and stop()):
+        name, share = busiest(card_memory)
+        if share is None or share <= BUSY:
+            break
+        time.sleep(.25)
+        waited += .25
+    return waited

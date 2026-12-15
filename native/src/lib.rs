@@ -199,11 +199,54 @@ fn strokes<'py>(py: Python<'py>, x: PyReadonlyArray1<f64>, y: PyReadonlyArray1<f
     Ok(h.into_pyarray(py))
 }
 
+mod euler;
+
+/// The detailed airflow method's steps on the processor (see euler.rs). u: (5, N) cells; link: (N); six: (M, 6);
+/// ghosts: normal and wall speed (G, 4), corner cells (G, 8), weights (G, 8), speed along the wall (G, 4);
+/// inv: 1 / cell size along x, then y, then z; dims: nx, ny, nz, mirrored below, mirrored above; free: (5);
+/// alphas: CFL times each stage's share. Returns u after `steps` steps.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn euler_run<'py>(py: Python<'py>, u: PyReadonlyArray2<f32>, link: PyReadonlyArray1<i32>, six: PyReadonlyArray2<i32>,
+                  gh_n: PyReadonlyArray2<f32>, gh_i: PyReadonlyArray2<i32>, gh_w: PyReadonlyArray2<f32>,
+                  gh_t: PyReadonlyArray2<f32>, inv: PyReadonlyArray1<f32>, dims: PyReadonlyArray1<i32>,
+                  free: PyReadonlyArray1<f32>, alphas: PyReadonlyArray1<f32>, steps: usize) -> PyResult<Bound<'py, PyArray2<f32>>> {
+    let (ua, d) = (u.as_array(), dims.as_array());
+    if d.len() != 5 || ua.shape()[0] != 5 {
+        return Err(PyValueError::new_err("euler_run: dims must hold 5 numbers and u 5 rows"));
+    }
+    let n = (d[0] * d[1] * d[2]) as usize;
+    if ua.shape()[1] != n || link.as_array().len() != n {
+        return Err(PyValueError::new_err("euler_run: u and link must hold nx * ny * nz cells"));
+    }
+    let (gn, gi, gw, gt) = (gh_n.as_array(), gh_i.as_array(), gh_w.as_array(), gh_t.as_array());
+    let gh: Vec<euler::Ghost> = (0..gn.shape()[0])
+        .map(|k| euler::Ghost {
+            n: std::array::from_fn(|j| gn[[k, j]]),
+            i: std::array::from_fn(|j| gi[[k, j]]),
+            w: std::array::from_fn(|j| gw[[k, j]]),
+            t: std::array::from_fn(|j| gt[[k, j]]),
+        })
+        .collect();
+    let link: Vec<i32> = link.as_array().iter().copied().collect();
+    let six: Vec<i32> = six.as_array().iter().copied().collect();
+    let inv: Vec<f32> = inv.as_array().iter().copied().collect();
+    let fr = free.as_array();
+    let alphas: Vec<f32> = alphas.as_array().iter().copied().collect();
+    let start: Vec<f32> = ua.iter().copied().collect();                     // row by row: the five quantities in turn
+    let grid = euler::Grid { nx: d[0], ny: d[1], nz: d[2], lo: d[3] != 0, hi: d[4] != 0,
+                             free: std::array::from_fn(|j| fr[j]), link: &link, six: &six, gh: &gh, inv: &inv };
+    let out = py.detach(|| euler::run(start, &grid, &alphas, steps));
+    let arr = numpy::ndarray::Array2::from_shape_vec((5, n), out).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    Ok(arr.into_pyarray(py))
+}
+
 #[pymodule]
 fn rcsrange_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lathe, m)?)?;
     m.add_function(wrap_pyfunction!(lathes, m)?)?;
     m.add_function(wrap_pyfunction!(along, m)?)?;
     m.add_function(wrap_pyfunction!(strokes, m)?)?;
+    m.add_function(wrap_pyfunction!(euler_run, m)?)?;
     Ok(())
 }

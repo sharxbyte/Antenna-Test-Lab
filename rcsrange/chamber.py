@@ -2,7 +2,7 @@
 
 Chamber frame: the model's centre at the origin, the emitter on +x at distance r_tx, z up. The model is turned on its
 turntable by `angle`, so the direction d in the chamber is Rz(angle) d in the model's own axes, and the emitter is
-direction(angle, 0) as the Radar Test tab uses.
+direction(angle, 0) as the Small Scale Range tab uses.
 
 FIELD MAP: power density at points on a level plane through the model's centre, over the density of the emitter's wave
 where the model stands. The wave from the emitter spreads as 1/distance^2. The model's echo toward each point is its
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from . import limits
 from .model import Model, Surface, face_geometry
 from .rcs import Body, _pol_vectors, direction, scatter
 from .stack import flat_response
@@ -31,7 +32,7 @@ def _turn(angle):
     return np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1.0]])
 
 
-def field_map(model: Model, stacks, f, angle, room, r_tx=None, pol="V", n=41, step=3.0, bounces=False, progress=None, stop=None):
+def field_map(model: Model, stacks, f, angle, room, r_tx=None, pol="V", n=41, step=3.0, bounces=False, progress=None, stop=None, gpu=False):
     """dict(x, y, level, scattered, shadow, sigma_az, sigma, warnings) on an n x n grid over the floor plan of the room.
 
     room: (width along x, depth along y, height). level: dB over the emitter's density at the model. scattered: the
@@ -51,7 +52,8 @@ def field_map(model: Model, stacks, f, angle, room, r_tx=None, pol="V", n=41, st
         if stop and stop():
             from .simulate import Cancelled
             raise Cancelled()
-        r = scatter(body, f, to_tx[s:s + 15], to_rx[s:s + 15], pol=pol, stacks=stacks, edges=True, bounces=bounces)
+        limits.breathe(stop)                       # slower while the computer is past 85% busy
+        r = scatter(body, f, to_tx[s:s + 15], to_rx[s:s + 15], pol=pol, stacks=stacks, edges=True, bounces=bounces, gpu=gpu)
         sigma[s:s + 15] = r.sigma
         warn += r.warnings
         tick(.9 * min(1, (s + 15) / len(az)))
@@ -94,10 +96,13 @@ def absorbed(model: Model, stacks, f, angle, pol="V"):
     share = np.full(len(model.F), np.nan)
     power = area * np.clip(c, 0, None)
     out = dict(reflected=0.0, absorbed=0.0, through=0.0)
-    e = _pol_vectors(d, pol)                                         # the emitter's electric field
     s_ = np.cross(nrm, d)                                            # square to the plane of incidence of each face
     big = np.linalg.norm(s_, axis=1)
-    te = np.where(big > 1e-9, (s_ @ e / np.maximum(big, 1e-300)) ** 2, .5)   # share of the power that is TE there
+    if pol in ("CS", "CO"):                                          # circular: half the power in each linear part
+        te = np.full(len(model.F), .5)
+    else:
+        e = _pol_vectors(d, pol)                                     # the emitter's electric field
+        te = np.where(big > 1e-9, (s_ @ e / np.maximum(big, 1e-300)) ** 2, .5)   # share of the power that is TE there
     for i in np.unique(fs[lit]):
         on = lit & (fs == i)
         th = np.arccos(np.clip(c[on], -1, 1))

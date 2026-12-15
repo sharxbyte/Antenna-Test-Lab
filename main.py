@@ -76,6 +76,8 @@ def _simulate(p, a):
 
 
 def main():
+    from rcsrange import limits                   # before numpy loads: its thread pools take their size from these
+    limits.set_thread_env()
     for f in (sys.stdout, sys.stderr):            # a terminal's own code page may lack m², and a windowed start has none
         if f is not None:
             f.reconfigure(errors="replace", encoding="utf-8")

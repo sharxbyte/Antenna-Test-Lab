@@ -16,7 +16,7 @@ What the saved tables contain, how far each was checked, and known problems. All
 - data/aircraft/missions.csv: height and speed of 25 flights in seven kinds of mission.
 - data/aircraft/roughness_scale.csv: 11 everyday surfaces by grain size.
 - data/air/clouds.csv: five kinds of cloud. Only the water content is published; heights, cover and drop sizes are typical values, assumed.
-- data/aircraft/echo_thresholds.csv: source of the default limits in the Test Results tab, and of the stealth scale in the Radar Test tab. Rows marked "typical" come from the Wikipedia list of typical values for a centimetre wave radar; the page cites references [8] and [9] for it, not read, and gives the values in m², converted here to dBsm.
+- data/aircraft/echo_thresholds.csv: source of the default limits in the Radar Profile tab, and of the stealth scale in the Small Scale Range tab. Rows marked "typical" come from the Wikipedia list of typical values for a centimetre wave radar; the page cites references [8] and [9] for it, not read, and gives the values in m², converted here to dBsm.
 - data/textures/presets.csv: source of the pattern presets. The ready column says what is missing before one can be used.
 - data/aircraft/speeds.csv, intake_echoes.csv: where the speed presets and the engine face figure come from. Read by tests, not by the program.
 - data/aircraft/wind_checks/: measurements that the airflow tests compare with. Not read by the program. See below.

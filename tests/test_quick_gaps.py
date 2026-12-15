@@ -96,7 +96,7 @@ def test_import_turns_a_sideways_delta_nose_first(tmp_path):
     front = m.V[m.V[:, 0] > m.V[:, 0].max() - .1 * L]
     back = m.V[m.V[:, 0] < m.V[:, 0].min() + .1 * L]
     assert np.ptp(front[:, 1]) < .5 * np.ptp(back[:, 1])
-    assert any("nose" in w for w in warn)
+    assert any("point first" in w for w in warn)
     assert np.allclose(np.ptp(m.V, 0), np.ptp(V, 0), atol=1e-6)
 
 

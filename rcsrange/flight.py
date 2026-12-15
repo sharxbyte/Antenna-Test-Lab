@@ -15,7 +15,8 @@ from . import wind as W
 G0 = W.G0
 KNOT = 1852 / 3600
 ALPHAS = np.array([-4.0, 0.0, 4.0, 8.0, 12.0, 16.0, 20.0, 25.0])
-SETTINGS = dict(mass=0.0, cg=None, controls=[], height=0.0, warmer=0.0, skin=None, skin_thick=.002)      # skin: what the body is made of, and how thick in m
+DEFAULT_SKIN = "Aluminium alloy 7039"      # the body's sheet when none is chosen (user, 2026-12-14: aluminium alloy sheet)
+SETTINGS = dict(mass=0.0, cg=None, controls=[], height=0.0, warmer=0.0, skin=DEFAULT_SKIN, skin_thick=.002)      # skin: what the body is made of, and how thick in m
 
 
 def settings(m):

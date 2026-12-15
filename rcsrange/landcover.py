@@ -22,6 +22,46 @@ WORLDCOVER_CREDIT = "© ESA WorldCover project 2021 / Contains modified Copernic
 OVERPASS = "https://overpass-api.de/api/interpreter"
 OSM_CREDIT = "© OpenStreetMap contributors (ODbL)"
 OSM_MOST = 25_000.0                     # m, the widest box asked of the public Overpass server
+OSM_BOXES = 8                           # at most this many boxes, one round each group of objects (ROADMAP 0.3)
+OSM_PAUSE = 2.0                         # s between two boxes: the public server limits requests from one address
+COVER_STEP = 1_500.0                    # m between WorldCover samples over the whole map, at least ...
+COVER_LEAST, COVER_MOST = 400, 1200     # ... and this many samples along each side
+
+
+def osm_centres(points, most=OSM_BOXES):
+    """Centres of the OpenStreetMap boxes: the places on the range (m), grouped on a grid of the box's width, the groups
+    with the most places first."""
+    P = np.asarray(points, float).reshape(-1, 2)
+    if not len(P):
+        return [(0.0, 0.0)]
+    cell = np.round(P / OSM_MOST).astype(int)
+    keys, inv, cnt = np.unique(cell, axis=0, return_inverse=True, return_counts=True)
+    order = np.argsort(-cnt)[:most]
+    return [tuple(P[inv.ravel() == k].mean(0)) for k in order]
+
+
+def whole_cover(site, half, points, opener=urllib.request.urlopen, progress=None, stop=None, wait=None):
+    """(CoverMap over the whole grid, areas, rivers): WorldCover read from the reduced levels of its files over the square
+    of side 2 half, and OpenStreetMap only in a box round each group of places (`osm_centres`)."""
+    import time
+    n = int(np.clip(2 * half / COVER_STEP, COVER_LEAST, COVER_MOST))
+    grid = worldcover(site, half, n, opener, progress=lambda x: progress(.8 * x) if progress else None, stop=stop)
+    areas, rivers, seen = [], [], set()
+    cs = osm_centres(points)
+    for i, c in enumerate(cs):
+        if stop and stop():
+            raise Cancelled
+        if i:
+            (wait or time.sleep)(OSM_PAUSE)
+        a, r = osm(site, OSM_MOST / 2, opener, c)
+        for got, into in ((a, areas), (r, rivers)):       # boxes may overlap: a shape met twice is kept once
+            for k in got:
+                if repr(k) not in seen:
+                    seen.add(repr(k))
+                    into.append(k)
+        if progress:
+            progress(.8 + .2 * (i + 1) / len(cs))
+    return grid, areas, rivers
 RIVER_WIDTH = dict(river=30.0, canal=15.0, stream=5.0)    # m, when the map gives no width: assumptions, shown to the user
 BLOCK = 1 << 16
 
@@ -172,13 +212,14 @@ def osm_query(s, w, n, e):
             ");out geom;")
 
 
-def osm(site, half, opener=urllib.request.urlopen):
-    """Areas and rivers from OpenStreetMap over the range's centre square. Returns (areas, rivers): areas as
-    ["area", type, points, "osm"], rivers as (points, width, kind)."""
+def osm(site, half, opener=urllib.request.urlopen, centre=(0.0, 0.0)):
+    """Areas and rivers from OpenStreetMap over a square round centre (m on the range; the range's centre unless given).
+    Returns (areas, rivers): areas as ["area", type, points, "osm"], rivers as (points, width, kind)."""
     if site.where() is None:
         raise ValueError("The range has no position: fetch a map or type its latitude and longitude")
     half = min(half, OSM_MOST / 2)
-    (s, w), (n, e) = site.latlon(-half, -half), site.latlon(half, half)
+    cx, cy = (float(v) for v in centre)
+    (s, w), (n, e) = site.latlon(cx - half, cy - half), site.latlon(cx + half, cy + half)
     body = urllib.parse.urlencode(dict(data=osm_query(s, w, n, e))).encode()
     with opener(urllib.request.Request(OVERPASS, data=body, headers={"User-Agent": "RCS Test Range"}), timeout=90) as r:
         d = json.loads(r.read().decode("utf-8"))

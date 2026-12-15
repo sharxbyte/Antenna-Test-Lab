@@ -8,6 +8,7 @@ from math import factorial
 
 import numpy as np
 
+from . import limits
 from . import hot
 from .const import C0
 from .heat import missing, warm
@@ -88,6 +89,7 @@ def make(p: Project, model_id, freq, sonar=False, pol="V", sector="All round", e
     def calc(stacks, b=body, full=False):
         if stop and stop():
             raise Cancelled
+        limits.breathe(stop)                       # slower while the computer is past 85% busy
         r = scatter(b, freq, d, pol=pol, water=water, mats=p.mats(), edges=p.calc["edges"],
                     bounces=p.calc["bounces"], stacks=stacks, max_rays=40_000, gpu=p.use_gpu())
         state["k"] += 1

@@ -73,7 +73,7 @@ class Echo:
         self.card = None
         use = list(np.unique(m.face_stack))
         tables = {i: rcs.tile_table(m.stacks[i], f, p.mats(), water) for i in use if m.stacks[i].textured()}
-        if p.use_gpu() and not any(len(t.orders) or t.rough is not None for t in tables.values()):
+        if p.use_gpu() and pol not in rcs.CIRCULAR and not any(len(t.orders) or t.rough is not None for t in tables.values()):
             from . import gpu
             if gpu.device() is not None:
                 self.card = gpu.Tracer(body, m.stacks, tables, use, f, water, p.mats())
