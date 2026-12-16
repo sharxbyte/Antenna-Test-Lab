@@ -288,7 +288,7 @@ def notes(sources, walls, points=None):
             x, y, z = q @ sc[1], q @ sc[2], q @ sc[3]
             d = np.sqrt(np.maximum(np.maximum(-x, x - sc[4]), 0) ** 2 + np.maximum(np.maximum(-y, y - sc[5]), 0) ** 2 + z ** 2).min()
             if d < lam / 6:
-                out.append(f"{w.name} stands {d:.3g} m from {s.name}, closer than a sixth of a wave ({lam / 6:.3g} m). It would detune the antenna, "
+                out.append(f"{w.name} stands {d:.2f} m from {s.name}, closer than a sixth of a wave ({lam / 6:.3g} m). It would detune the antenna, "
                            "and its shielding there differs from the flat-wave values used: treat the fields as rough")
             elif min(sc[4], sc[5]) < lam / 2:
                 out.append(f"{w.name} is smaller than half a wave across ({lam / 2:.3g} m): waves going round it are only roughly right")

@@ -431,6 +431,29 @@ def rotation(turn, tilt=0.0):
     return np.array([[math.cos(a), -math.sin(a), 0], [math.sin(a), math.cos(a), 0], [0, 0, 1]]) @ T
 
 
+def crossing(wires):
+    """Two wires that touch anywhere but end to end, or None."""
+    A, B = np.array([w.a for w in wires], float), np.array([w.b for w in wires], float)
+    r = np.array([w.r for w in wires])
+    for i in range(len(wires) - 1):
+        a, u = A[i], B[i] - A[i]
+        c, v = A[i + 1:], B[i + 1:] - A[i + 1:]
+        near = np.maximum(r[i], r[i + 1:])
+        uu, vv, uv, w0 = u @ u, (v * v).sum(1), v @ u, a - c
+        d = uu * vv - uv ** 2
+        flat = d < 1e-9 * uu * vv                                         # parallel: try both ends of the first wire
+        for s0 in (np.where(flat, 0.0, np.clip((uv * (w0 * v).sum(1) - vv * (w0 @ u)) / np.where(flat, 1.0, d), 0, 1)), np.ones(len(c))):
+            t = np.clip(((w0 + s0[:, None] * u) * v).sum(1) / vv, 0, 1)
+            s = np.clip(((c + t[:, None] * v - a) @ u) / uu, 0, 1)
+            gap = np.linalg.norm(a + s[:, None] * u - c - t[:, None] * v, axis=1)
+            end = np.minimum(np.linalg.norm(u) * np.minimum(s, 1 - s), np.inf) <= near          # at an end of the first
+            end2 = np.sqrt(vv) * np.minimum(t, 1 - t) <= near
+            bad = np.flatnonzero((gap < near) & ~(end & end2))
+            if len(bad):
+                return wires[i], wires[i + 1 + bad[0]]
+    return None
+
+
 def check(m):
     """Refuse a model the solver cannot take, in words."""
     if not m.wires:
@@ -443,6 +466,10 @@ def check(m):
             raise ValueError(f"{w.name} has no thickness")
         if L < 2 * w.r:
             raise ValueError(f"{w.name} is shorter than it is thick: a wire model cannot show it")
+    meet = crossing(m.wires)
+    if meet:
+        a, b = meet
+        raise ValueError(f"{a.name} and {b.name} meet between their ends. Wires join only at their ends: split the one that is met, or move it away")
     if not m.feeds:
         raise ValueError("The antenna has no feed point")
     for x in m.feeds + m.loads:

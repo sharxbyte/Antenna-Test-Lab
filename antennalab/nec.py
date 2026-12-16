@@ -200,7 +200,10 @@ _ONE = threading.Lock()                      # nec2++ is given one model at a ti
 def solve(*a, **k):
     """_solve, one at a time."""
     with _ONE:
-        return _solve(*a, **k)
+        try:
+            return _solve(*a, **k)
+        except RuntimeError as e:
+            raise ValueError("The solver cannot take these wires: look for wires that cross, lie on each other, or are very short") from e
 
 
 def _solve(m, f, ground="free", earth=None, power=100.0, z0=50.0, step=0):

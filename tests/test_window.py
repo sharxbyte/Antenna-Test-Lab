@@ -82,3 +82,15 @@ def test_station_edits(win):
     p.refresh()
     spin(app, w)
     assert p.rows
+
+
+def test_own_wires(win):
+    app, w = win
+    w.tabs.set(0)
+    p = w.pages[0]
+    p._own()
+    spin(app, w)
+    n = len(w.p.design.rows)
+    p._add_wire()
+    spin(app, w)
+    assert len(w.p.design.rows) == n + 1 and len(p.model.wires) == n + 1, w.status.text()

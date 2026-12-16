@@ -14,6 +14,13 @@ def test_every_template_solves(kind):
     assert r.z[0].real > 0 and 0 < r.efficiency <= 1.02 and np.isfinite(r.gain.max())
 
 
+def test_wires_that_cross_are_named():
+    d = Design.new("phased_yagi", 28.5e6).to_own()
+    d.rows.append(["Post", "0", "0", "0", "0", "0", "1", "1 mm", "Copper", ""])
+    with pytest.raises(ValueError, match="Post"):
+        nec.of(d)
+
+
 def test_dipole_and_jpole():
     r = nec.of(Design.new("dipole", 14.2e6))
     assert 60 < r.z[0].real < 80 and nec.facts(r)["gain"] == pytest.approx(2.1, abs=.15)

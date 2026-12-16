@@ -8,6 +8,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QFileDialog, QHeaderView, QInputDialog, QLineEdit, QMenu, QSlider, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from .. import bands, nec, station
+from ..const import C0
 from ..antennas import EARTHS, GROUNDS, TEMPLATES, Design
 from ..materials import library
 from . import common
@@ -332,7 +333,14 @@ class DesignTab(Tab):
         self.later.start()
 
     def _add_wire(self):
-        self.p.design.rows.append([f"Wire {len(self.p.design.rows) + 1}", "0", "0", "0", "0", "1 m", "0", "1 mm", "Copper", ""])
+        d = self.p.design
+        try:
+            x = max(max(w.a[0], w.b[0]) for w in d._own(d.values()).wires)            # clear of the others, in front of them
+        except ValueError:
+            x = 0.0
+        x = f"{x + .05 * C0 / d.freq:.4g}"
+        half = f"{.2 * C0 / d.freq:.4g}"
+        d.rows.append([f"Wire {len(d.rows) + 1}", x, "-" + half, "0", x, half, "0", "1 mm", "Copper", ""])
         self._edited(True)
 
     def _copy_wire(self):
