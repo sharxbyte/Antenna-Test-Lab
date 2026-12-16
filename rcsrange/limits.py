@@ -230,23 +230,41 @@ def vram_used(card_memory=None):
         return None
 
 
+OWN_MARGIN = .05                      # processor share above the program's own allowance before it counts as busy
+
+
+def _processor_load():
+    """cpu(), scaled so that the program's own full allowance (max_workers of the logical threads, plus OWN_MARGIN) reads as
+    exactly BUSY. Otherwise a job that rightly uses every thread it may (24 of 28 is 86%) would read as past BUSY from its own
+    load, and breathe() would hold it back while nothing else was running."""
+    x = cpu()
+    if x is None:
+        return None
+    room = max(BUSY, max_workers() / (os.cpu_count() or 1) + OWN_MARGIN)
+    return min(1.0, x * BUSY / room)
+
+
 def busiest(card_memory=None):
     """(name, share) of the most loaded of processor, memory and card memory."""
-    loads = {"processor": cpu(), "memory": ram_used(), "graphics memory": vram_used(card_memory)}
+    loads = {"processor": _processor_load(), "memory": ram_used(), "graphics memory": vram_used(card_memory)}
     name = max((k for k in loads if loads[k] is not None), key=loads.get)
     return name, loads[name]
 
 
 ROOM = .75                            # share_out() adds another worker only while everything is under this share
-GAIN = 1.05                           # ... and only while the last one added made the work at least this much faster
+GAIN = 1.02                           # ... and only while the last ones added made the work at least this much faster
+STEP = 2                              # workers added at a time while it climbs
+FLOOR = 7 / 8                         # share of the allowed workers it goes straight to (21 of 24), with no gain test (user, 2026-12-15)
+_tuned: dict = {}                     # name -> workers the last run of that kind settled on, where the next one starts
 
 
-def share_out(work, count, start=lambda: None, most=None, stop=None, progress=None, every=.4, load=None):
+def share_out(work, count, start=lambda: None, most=None, stop=None, progress=None, every=.4, load=None, name=None):
     """[work(state, i) for i in range(count)], as many at once as the computer has room for (user, 2026-12-15).
 
-    It begins with one thread and watches processor, memory and card memory (busiest). While all are under ROOM it adds
-    another, as long as the last one still made the work faster: a card that is kept full already gains nothing from more.
-    Past BUSY it takes one away. start() makes what a thread needs for itself, such as a queue on the card. The work must
+    It watches processor, memory and card memory (busiest). It goes straight up to FLOOR of the workers allowed, as long as
+    none is past BUSY; above that it adds STEP workers at a time while all are under ROOM and the last ones still made the
+    work faster (a card that is kept full already gains nothing from more). Past BUSY it takes one away and stops adding. With a name, the number it settled on is where the next run of that name begins, so the many small runs of one
+    calculation do not each climb from a single thread again; it still climbs from there while that helps. start() makes what a thread needs for itself, such as a queue on the card. The work must
     spend its time outside Python (numpy, the card, compiled code), or the threads only wait for each other.
     stop() ends it with Cancelled; an error in one part ends all and is raised here."""
     import threading
@@ -254,7 +272,9 @@ def share_out(work, count, start=lambda: None, most=None, stop=None, progress=No
     load = load or (lambda: busiest()[1])
     most = min(most or max_workers(), count)
     out, lock, wake = [None] * count, threading.Lock(), threading.Event()
-    at = dict(next=0, done=0, want=1, live=0)
+    floor = max(1, min(most, -(-most * 7 // 8)))
+    first = max(1, min(most, _tuned.get(name, floor))) if count else 1
+    at = dict(next=0, done=0, want=first, live=0)
     error = []
 
     def worker():
@@ -283,7 +303,7 @@ def share_out(work, count, start=lambda: None, most=None, stop=None, progress=No
             at["live"] += 1
         threads.append(threading.Thread(target=worker, daemon=True))
         threads[-1].start()
-    if count:
+    for _ in range(first if count else 0):
         add()
     done, since, best, settled = 0, time.monotonic(), 0.0, False
     while True:
@@ -310,16 +330,25 @@ def share_out(work, count, start=lambda: None, most=None, stop=None, progress=No
         rate, share = (now - done) / took, load()
         if share is not None and share > BUSY:
             at["want"], settled = max(1, live - 1), True
+        elif not settled and live < floor:                       # the part it always reaches: no gain test
+            for _ in range(min(STEP, floor - live)):
+                at["want"] = live + 1
+                live += 1
+                add()
         elif not settled and live < most and (share is None or share < ROOM):
             if rate > GAIN * best:
                 best = rate
-                at["want"] = live + 1
-                add()
+                for _ in range(min(STEP, most - live)):
+                    at["want"] = live + 1
+                    live += 1
+                    add()
             else:
                 at["want"], settled = max(1, live - 1), True     # the last one did not help
         done, since = now, time.monotonic()
     for t in threads:
         t.join()
+    if name and not error:
+        _tuned[name] = at["want"]
     if error:
         raise error[0]
     return out

@@ -14,7 +14,7 @@ from .stack import gather
 from .sweep import _setup, _ticker
 
 LOBE = 14.0                                    # degrees from the tip of a full-strength lobe of the drawn pattern to its foot
-FINENESS = {"Quick": 2500, "Normal": 10_000, "Fine": 40_000}
+FINENESS = {"Quick": 2500, "Normal": 5000, "Fine": 10_000}        # directions the whole pattern is worked out in (user, 2026-12-15)
 
 
 def thresholds():
@@ -36,6 +36,35 @@ def ball(level):
     for _ in range(level):
         P = np.concatenate([P, _middles(P, web(P))])
     return P
+
+
+def level_for(wide, points):
+    """Subdivision level of the starting ball: the smallest whose direction spacing is no wider than the narrowest lobe (so a
+    bigger ship, or a higher frequency, starts finer), but with no more than a third of `points` directions."""
+    n = lambda k: 10 * 4 ** k + 2
+    k = 2
+    while k < 6 and np.sqrt(4 * np.pi / n(k)) > wide:
+        k += 1
+    while k > 2 and n(k) > points // 3:
+        k -= 1
+    return k
+
+
+def sample(P, T, s, D):
+    """Value at the directions D, read from the worked-out directions P (triangles T, values s) by linear interpolation
+    inside the triangle each D falls in."""
+    from scipy.spatial import cKDTree
+    D = np.atleast_2d(D)
+    flat = T.ravel()
+    tri_of, first = np.argsort(flat, kind="stable") // 3, np.concatenate([[0], np.cumsum(np.bincount(flat, minlength=len(P)))])
+    out = np.empty(len(D))
+    for k, (u, v) in enumerate(zip(D, cKDTree(P).query(D)[1])):
+        near = tri_of[first[v]:first[v + 1]]
+        a = np.einsum("i,cij->cj", u, np.linalg.inv(P[T[near]]))      # u = a . (the triangle's corners)
+        j = int(np.argmax(a.min(1)))
+        w = np.maximum(a[j], 0)
+        out[k] = w @ s[T[near[j]]] / max(w.sum(), 1e-300)
+    return out
 
 
 def web(P):
@@ -104,7 +133,7 @@ class Echo:
                 w.extend(more)
                 x += y
             return x
-        out[:] = limits.share_out(look, len(d), self.card.twin, most=rcs.MOST_LOOKS, progress=tick)
+        out[:] = limits.share_out(look, len(d), self.card.twin, most=rcs.MOST_LOOKS, progress=tick, name="directions")
         more = 0.0
         if not self.water:
             r = np.full(len(d), np.inf)
@@ -138,16 +167,18 @@ def _apart(new, old, least):
 
 
 def all_directions(p, model_id, f, sonar=False, pol="V", limit=None, points=10_000, progress=None, stop=None):
-    """Echo area over the whole sphere and round two rings.
+    """Echo area over the whole sphere, and along two rings read from it.
 
-    Returns dirs (n, 3), tris, sigma and share (of all directions, per direction), and the rings: top (from the nose over
+    One sphere of directions, started at a spacing that follows the ship's size in wavelengths and refined where the echo is
+    strong, so the lobes grow from the sphere itself: no direction is worked out only for a ring. Returns dirs (n, 3), tris,
+    sigma and share (of all directions, per direction), and the rings, interpolated from the sphere: top (from the nose over
     the left side) and side (from the nose upward), each against degrees.
     """
     m, body, water = _setup(p, model_id, sonar)
     lam = (water[1] if water else C0) / f
     wide = lam / (2 * max(body.size, 1e-9))            # width of the narrowest lobes, radians
     turns = int(np.clip(np.ceil(2 * np.pi / (wide / 2) / 4) * 4, 360, 1440))
-    part = _ticker(progress, stop, points + 2 * turns)
+    part = _ticker(progress, stop, points)
     done = [0]
     part(0)(0.0)
     echo = Echo(p, body, f, pol, water)
@@ -159,10 +190,8 @@ def all_directions(p, model_id, f, sonar=False, pol="V", limit=None, points=10_0
     ang = np.arange(turns) * 360 / turns
     a = np.radians(ang)
     ring = {"top": np.stack([np.cos(a), np.sin(a), 0 * a], 1), "side": np.stack([np.cos(a), 0 * a, np.sin(a)], 1)}
-    rings = {k: run(d) for k, d in ring.items()}
-    P = ball(4 if points > 4000 else 3)
-    best = [ring[k][i] for k, s in rings.items() for i in np.argsort(-s)[:30]]
-    P = np.concatenate([P, _apart(np.concatenate([_seeds(body), np.array(best)]), P, wide / 4)])
+    P = ball(level_for(wide, points))
+    P = np.concatenate([P, _apart(_seeds(body), P, wide / 4)])
     s = run(P)
     while len(P) < points:
         T = web(P)
@@ -182,6 +211,7 @@ def all_directions(p, model_id, f, sonar=False, pol="V", limit=None, points=10_0
             break
         P, s = np.concatenate([P, new]), np.concatenate([s, run(new)])
     T = web(P)
+    rings = {k: sample(P, T, s, d) for k, d in ring.items()}
     strong = np.isin(T, np.argsort(-s)[:max(20, len(s) // 50)]).any(1)
     fine = float(np.degrees(np.median(np.linalg.norm(P[T[strong]] - P[np.roll(T[strong], 1, 1)], axis=2))))
     warn = gather(echo.notes)

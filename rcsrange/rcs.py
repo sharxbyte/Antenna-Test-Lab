@@ -18,7 +18,7 @@ from .stack import Stack, flat_response, sound_response
 from .tile import tile_table
 
 MAX_RAYS = 160_000
-MOST_LOOKS = 8                        # looks on the card at once; each holds arrays the size of the model
+MOST_LOOKS = None                     # looks on the card at once: as many as limits.share_out finds room for (each holds arrays the size of the model)
 BOUNCES, DUCT_BOUNCES = 5, 40         # most hits followed, in general and where there are ducts
 WIDEST = 150.0                        # degrees between emitter and receiver up to which edge waves are used
 
@@ -356,7 +356,7 @@ def scatter(body: Body, f: float, to_tx, to_rx=None, r_tx=np.inf, r_rx=np.inf, p
         field_[j], edge_f[j] = part.sum() + e.sum() + b, e.sum()
         return part, e
     if card and nl > 3:                                          # several looks at once, as many as the computer has room for
-        part, e = limits.share_out(look, nl, card.twin, most=MOST_LOOKS, progress=progress)[-1]
+        part, e = limits.share_out(look, nl, card.twin, most=MOST_LOOKS, progress=progress, name="looks")[-1]
     else:
         for j in range(nl):
             if progress and j % 4 == 0:
