@@ -1,57 +1,57 @@
-material,radar_data,infrared_data,acoustic_data,water_rating,outer_layer_in_sonar,note
-Cardboard,entered,missing,missing,must stay dry,only with coating,"Linge 2024: flat and single-wall corrugated, 0.5-3 GHz. No measurement of double wall found"
-Printer paper,lead,missing,missing,must stay dry,only with coating,Yang 2007
-Papier-mache,missing,missing,missing,must stay dry,only with coating,Estimate with mixing formula or measure
-Balsa,lead,missing,missing,must stay dry,only with coating,"Torgovnikov 1993, by density"
-Birch plywood,proxy,proxy,missing,must stay dry,only with coating,Birch and generic plywood values; Wood Handbook plywood emissivity
-White oak,proxy,proxy,missing,must stay dry,only with coating,"'Oak' value, species not stated"
-Hickory,missing,missing,missing,must stay dry,only with coating,Keep separate from oak
-Aluminium,entered,lead,missing,waterproof,yes,"Desai 1984, and alloy 7039 from Hust 1971; Ordal 1983/1985 and Rakic 1998 for infrared"
-Copper,entered,lead,missing,waterproof,yes,Matula 1979; Ordal 1983/1985
-Iron,lead,lead,missing,waterproof,yes,No source checked yet for resistivity: the Desai 1984 papers do not cover iron. Ordal 1983/1985 for infrared
-"Steel, stainless, brass, galvanized",missing,lead,missing,waterproof,yes,"Need alloy conductivity, and permeability for steel; TPRC vol. 7"
-Graphene,lead,lead,missing,depends on product,coating by default,Hanson 2008; Balci 2015; Salihoglu 2018
-Graphite,missing,lead,missing,depends on product,coating by default,Djurisic and Li 1999; Taft and Philipp 1965 (optical)
-Glass,entered,lead,missing,waterproof,yes,Ordinary window (soda-lime) glass: ITU fit and Wallace 2020; Kitamura 2007 is silica only
-"Glass, tempered",proxy,lead,missing,waterproof,yes,Use window glass: same composition; small shift from tempering stress not found in a source
-"Glass, borosilicate",entered,missing,missing,waterproof,yes,"SCHOTT, 2.45-110 GHz"
-"Glass, laminated",proxy,missing,missing,waterproof,yes,Built as a stack: glass / PVB / glass. PVB loss is missing
-"Glass, bullet-resistant",proxy,missing,missing,waterproof,yes,Built as a stack of glass and PVB with an optional polycarbonate backing. Layer thicknesses vary by product and rating
-PVB interlayer,entered,missing,missing,absorbs some water,only with coating,Permittivity at 10 GHz only; loss not stated
-Concrete,entered,missing,missing,depends on product,coating by default,ITU fit and Wallace 2020. Moisture and mix change it strongly
-"Concrete, reinforced",missing,missing,missing,depends on product,coating by default,Steel bars are geometry; not a uniform layer. Model bars as a metal grid or treat as metal-backed
-"Ceramic, alumina",entered,missing,missing,waterproof,yes,"Ferrotec, 96 to 99.99%, 10 GHz"
-"Ceramic, silicon nitride",entered,missing,missing,waterproof,yes,"Ferrotec, 10 GHz"
-"Ceramic, aluminium nitride",entered,missing,missing,waterproof,yes,"Ferrotec, 10 GHz. Long-term reaction with water not checked"
-"Ceramic, zirconia",entered,missing,missing,waterproof,yes,"Ferrotec, 10 GHz"
-"Ceramic, silicon carbide",missing,missing,missing,waterproof,yes,Conductive; both makers leave permittivity blank
-"Ceramic, boron carbide",missing,missing,missing,waterproof,yes,Common in armour; not searched beyond the ceramic tables
-"Ceramic, porcelain and mullite",entered,missing,missing,waterproof,yes,CoorsTek at 1 MHz only; far below radar frequencies
-Ceramic tile,entered,missing,missing,depends on product,coating by default,"NIST TN 1536: glazed, unglazed and stained tile"
-Nylon,entered,missing,missing,absorbs some water,only with coating,
-Acrylic (PMMA),entered,lead,missing,waterproof,yes,Zhang 2020 for IR
-Polycarbonate,lead,lead,missing,waterproof,yes,Riddle 2003; Zhang 2020
-Polypropylene,lead,missing,missing,waterproof,yes,Lamb 1996; not in Riddle 2003 abstract
-"Polystyrene, solid",entered,lead,missing,waterproof,yes,Cross-linked grade only; Zhang 2020
-"Polystyrene, expanded",lead,missing,missing,depends on product,coating by default,Mixing formula; Plonus 1965; Chambers thesis
-HDPE,lead,missing,missing,waterproof,yes,Riddle 2003
-PTFE,entered,missing,missing,waterproof,yes,
-PVC,entered,missing,missing,waterproof,yes,
-Epoxy and polyester resin,entered,missing,missing,waterproof,yes,Two epoxies from Toray at 10 GHz. Polyester missing
-Polyurethane,missing,missing,missing,waterproof,yes,Mott 2002 for sound
-3D-printed plastics,lead,missing,missing,absorbs some water,only with coating,Deffenbaugh 2013
-Silicone and other rubbers,lead,missing,missing,waterproof,yes,von Hippel; varies with filler
-"Marble, granite",entered,lead,missing,depends on product,coating by default,Querry 1983 for IR
-Carbonyl iron in rubber,entered,missing,missing,waterproof,yes,"Gama and Rezende 2010: 50, 60 and 70% iron, 2-18 GHz, read from figures. Lower shares are in the same figures"
-Ferrites,lead,missing,missing,depends on product,coating by default,Snoek 1948; Naito and Suetake 1971
-Carbon fibre composite,entered,missing,missing,absorbs some water,only with coating,"Galehdar 2011: IM7/977-3 at 10 GHz, along and across the outer fibres. Lee 2015 not read"
-"Gold, solid",entered,lead,missing,waterproof,yes,Matula 1979. Ordal 1983/1985 for infrared
-Black iron oxide (magnetite),entered,lead,missing,depends on product,coating by default,"Ghigna 2020: powder in epoxy at 27 and 60%, 7-150 GHz, read from figures; Schlegel and Wachter 1980 (infrared)"
-Titanium alloy,entered,missing,missing,waterproof,yes,Hust 1971 (A-110AT)
-Nickel alloys,entered,missing,missing,waterproof,yes,"Hust 1971 (Inconel 718, Hastelloy X)"
-Radome laminates,entered,missing,missing,waterproof,yes,"Toray: glass or quartz cloth in epoxy or cyanate ester, 4-40 GHz"
-Aramid honeycomb,entered,missing,missing,absorbs some water,only with coating,Hexcel HRH-10 at 9.375 GHz. Loss missing
-Silicon carbide fibre composite,entered,missing,missing,depends on product,coating by default,"Ren 2020, preprint, 10 GHz. Three fibre types"
-Carbon nanotubes in epoxy,entered,missing,missing,waterproof,yes,"Wang and Zhao 2013: 10% by mass, 2-19 GHz, read from figures"
-Gold window film,entered,missing,missing,waterproof,yes,"Lemasters 2019: three films about 6 nm thick on glass, in films.csv. No figure for an aircraft canopy was found, so type it when it is known"
-Indium tin oxide window film,missing,missing,missing,waterproof,yes,Patents name the films but give no sheet resistance. Typed by the user
+material,water_rating
+Cardboard,must stay dry
+Printer paper,must stay dry
+Papier-mache,must stay dry
+Balsa,must stay dry
+Birch plywood,must stay dry
+White oak,must stay dry
+Hickory,must stay dry
+Aluminium,waterproof
+Copper,waterproof
+Iron,waterproof
+"Steel, stainless, brass, galvanized",waterproof
+Graphene,depends on product
+Graphite,depends on product
+Glass,waterproof
+"Glass, tempered",waterproof
+"Glass, borosilicate",waterproof
+"Glass, laminated",waterproof
+"Glass, bullet-resistant",waterproof
+PVB interlayer,absorbs some water
+Concrete,depends on product
+"Concrete, reinforced",depends on product
+"Ceramic, alumina",waterproof
+"Ceramic, silicon nitride",waterproof
+"Ceramic, aluminium nitride",waterproof
+"Ceramic, zirconia",waterproof
+"Ceramic, silicon carbide",waterproof
+"Ceramic, boron carbide",waterproof
+"Ceramic, porcelain and mullite",waterproof
+Ceramic tile,depends on product
+Nylon,absorbs some water
+Acrylic (PMMA),waterproof
+Polycarbonate,waterproof
+Polypropylene,waterproof
+"Polystyrene, solid",waterproof
+"Polystyrene, expanded",depends on product
+HDPE,waterproof
+PTFE,waterproof
+PVC,waterproof
+Epoxy and polyester resin,waterproof
+Polyurethane,waterproof
+3D-printed plastics,absorbs some water
+Silicone and other rubbers,waterproof
+"Marble, granite",depends on product
+Carbonyl iron in rubber,waterproof
+Ferrites,depends on product
+Carbon fibre composite,absorbs some water
+"Gold, solid",waterproof
+Black iron oxide (magnetite),depends on product
+Titanium alloy,waterproof
+Nickel alloys,waterproof
+Radome laminates,waterproof
+Aramid honeycomb,absorbs some water
+Silicon carbide fibre composite,depends on product
+Carbon nanotubes in epoxy,waterproof
+Gold window film,waterproof
+Indium tin oxide window film,waterproof

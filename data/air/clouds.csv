@@ -3,4 +3,4 @@ Low grey layer (stratus),500,1200,0.28,100,10,water published,https://en.wikiped
 Low rolls (stratocumulus),800,2000,0.45,80,10,water published,https://en.wikipedia.org/wiki/Liquid_water_content,"Heights, cover and drop size are assumed"
 Fair-weather heaps (cumulus),1000,2500,0.28,40,10,water published,https://en.wikipedia.org/wiki/Liquid_water_content,"Heights, cover and drop size are assumed"
 Storm cloud (cumulonimbus),1000,12000,2,100,10,water published,https://en.wikipedia.org/wiki/Liquid_water_content,Middle of 1 to 3 g/m3. Heights and drop size are assumed
-Thin high cloud (cirrus),8000,9000,0.03,100,30,water published,https://en.wikipedia.org/wiki/Liquid_water_content,"Ice, which hardly affects radar. Heights and crystal size are assumed"
+Thin high cloud (cirrus),8000,9000,0.03,100,30,water published,https://en.wikipedia.org/wiki/Liquid_water_content,"Ice, which hardly affects radio. Heights and crystal size are assumed"

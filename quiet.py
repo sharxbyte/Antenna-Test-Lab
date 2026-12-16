@@ -51,7 +51,7 @@ def _run(cmd, cwd):
                                  ctypes.POINTER(_Start), ctypes.POINTER(_Proc)]
     k.WaitForSingleObject.argtypes, k.CloseHandle.argtypes = [w.HANDLE, w.DWORD], [w.HANDLE]
     k.GetExitCodeProcess.argtypes = [w.HANDLE, ctypes.POINTER(w.DWORD)]
-    name = "RCSQuiet"
+    name = "AntennaLabQuiet"
     desk = user.CreateDesktopW(name, None, None, 0, ALL, None)
     if not desk:
         raise ctypes.WinError(ctypes.get_last_error())

@@ -1,15 +1,11 @@
-"""Compiles the program with Nuitka into dist/RCSTestRange, runs its self-check, then makes the Windows installer.
+"""Compiles the program with Nuitka into dist/AntennaTestLab, runs its self-check, then makes the Windows installer.
 
 The installer needs Inno Setup 6 (ISCC.exe); without it the step is skipped with a message. `build.py installer` makes only
-the installer, from an existing dist/RCSTestRange. `build.py wsl-wheels` downloads only the Linux wheels for the fine
-solver's venv inside WSL (requirements-wsl.txt) into build/wsl_wheels, which a run from source then uses offline.
+the installer, from an existing dist/AntennaTestLab. `build.py --no-install` builds without installing the result over the
+installed program (the default is to install it); a GitHub build never does.
 
-`build.py --no-install` builds without installing the result over the installed program (the default is to install it); a GitHub build never does.
-
-Needs requirements-dev.txt, a C compiler (Visual Studio Build Tools) and Rust (rustup, stable), for the compiled
-drawing module in native/, which is built and installed first so the program carries it.
+Needs requirements-dev.txt and a C compiler (Visual Studio Build Tools).
 """
-import json
 import re
 import shutil
 import subprocess
@@ -21,15 +17,13 @@ import os
 import quiet
 
 ROOT = Path(__file__).parent
-OUT = ROOT / "dist" / "RCSTestRange"
-VERSION = "0.1.8.1"
+OUT = ROOT / "dist" / "AntennaTestLab"
+VERSION = "0.0.1"
 # only the parts of imagecodecs that elevation maps use
 CODECS = ["_imcd", "_shared", "_shared_cython", "_zlib", "_deflate", "_lzma", "_zstd", "_lerc", "_jpeg", "_numpy"]
-# Left out of the compile, so a build here carries what the GitHub build does: rtree (requirements-wsl.txt), yaml
-# (from pymupdf) and charset_normalizer (from requests) are installed in a development venv and trimesh imports
-# rtree only when present; the program does not need them (v0.1.5 passed its self-check without them).
-SKIP = ["rtree", "yaml", "charset_normalizer", "matplotlib", "pyvista", "pyvistaqt", "qtpy", "tkinter", "pytest", "IPython", "pymupdf", "onnxruntime", "PIL", "pooch",
-        "requests", "rich", "tmm", "pytools.test", "mako", "vtkmodules.web", "vtkmodules.tk", "vtkmodules.wx", "vtkmodules.test"]
+# Left out of the compile: not used by the program, though a development venv or another package may bring them.
+SKIP = ["matplotlib", "contourpy", "kiwisolver", "cycler", "pylab", "mpl_toolkits", "pyparsing", "fontTools", "dateutil", "six", "pyvista", "pyvistaqt", "qtpy", "tkinter", "pytest", "IPython", "pymupdf", "PIL",
+        "pooch", "requests", "rich", "yaml", "charset_normalizer", "vtkmodules.web", "vtkmodules.tk", "vtkmodules.wx", "vtkmodules.test"]
 
 
 # --- licence texts -------------------------------------------------------------------------------------------------
@@ -46,8 +40,7 @@ NO_TEXT = re.compile(r"(vcruntime140(_1)?|msvcp140(_\d)?|vcomp140|concrt140)(-[0
 # bzip2 and xz too).
 PYTHON = re.compile(r"python3\d*\.dll|lib(crypto|ssl)-3(-x64)?\.dll|libffi-\d+\.dll|_[a-z0-9]+\.pyd|(select|pyexpat|unicodedata|winsound)\.pyd", re.I)
 # The program's own files, and what other steps of this build add.
-OWN = {"RCSTestRange.exe", "LICENSE", "data", "rcsrange_native", "third-party-licenses", "wsl_wheels", "requirements-wsl.txt",
-       "lib"}       # lib/ holds gmsh's library, where the compile puts it
+OWN = {"AntennaTestLab.exe", "LICENSE", "data", "third-party-licenses"}
 # Qt's libraries, which come with PySide6.
 QT = re.compile(r"(qt6\w+|pyside6\.abi3|shiboken6\.abi3)\.dll", re.I)
 # Libraries that wheels carry in <package>.libs, and the text in the build's third-party-licenses that covers each.
@@ -62,10 +55,8 @@ VENDORED = {
         (r"openjph", "cadquery-ocp-novtk/openjph-LICENSE"), (r"raw", "cadquery-ocp-novtk/LibRaw-COPYRIGHT"),
         (r"tiff", "cadquery-ocp-novtk/libtiff-LICENSE"), (r"zlib", "cadquery-ocp-novtk/zlib-LICENSE"),
         (r"zstd", "cadquery-ocp-novtk/zstd-LICENSE"), (r"deflate", "cadquery-ocp-novtk/libdeflate-LICENSE")],
-    "embreex.libs": [(r"embree4", "embreex/embree-LICENSE.txt"), (r"tbb12", "embreex/oneTBB-LICENSE.txt")],
     "numpy.libs": [(r"libscipy_openblas64_", "numpy/LICENSE.txt")],
     "scipy.libs": [(r"libscipy_openblas", "scipy/LICENSE.txt")],
-    "pyopencl.libs": [(r"opencl", "pyopencl/LICENSE")],
     "vtk.libs": [(r"viskores", "vtk/ThirdParty/viskores/vtkviskores/viskores/LICENSE.txt"),
                  (r"openxr_loader", "vtk/openxr_loader-LICENSE"), (r"vtk", "vtk/Copyright.txt")],
 }
@@ -201,92 +192,6 @@ def collect_licences(dest):
     dest.mkdir(parents=True)
     copy_third_party_licenses(dest)
     check_vendored(dest)
-    copy_rust_licenses(dest / "rust")
-    copy_wsl_licences(dest / "wsl")
-
-
-def native_module():
-    """Build native/ (Rust, with maturin) into a wheel and install it, so the compiled program includes it."""
-    wheels = ROOT / "build" / "wheels"
-    shutil.rmtree(wheels, ignore_errors=True)
-    subprocess.run([sys.executable, "-m", "maturin", "build", "--release", "--locked", "-m", "native/Cargo.toml", "--out", str(wheels)],
-                   cwd=ROOT, check=True)
-    wheel = next(wheels.glob("rcsrange_native-*.whl"))
-    subprocess.run([sys.executable, "-m", "pip", "install", "--force-reinstall", "--no-deps", str(wheel)], cwd=ROOT, check=True)
-
-
-def copy_rust_licenses(dest):
-    """License texts of every Rust crate in native/Cargo.lock, into dest/<crate>-<version>."""
-    meta = json.loads(subprocess.run(["cargo", "metadata", "--format-version", "1", "--locked", "--manifest-path", "native/Cargo.toml"],
-                                     cwd=ROOT, check=True, capture_output=True, text=True).stdout)
-    missing = []
-    for pkg in meta["packages"]:
-        if pkg["name"] == "rcsrange_native":
-            continue
-        src = Path(pkg["manifest_path"]).parent
-        found = [f for f in src.iterdir() if f.is_file() and f.name.casefold().startswith(("license", "licence", "copying", "notice"))]
-        if not found:
-            missing.append(f"{pkg['name']} {pkg['version']} ({pkg.get('license')})")
-            continue
-        target = dest / f"{pkg['name']}-{pkg['version']}"
-        target.mkdir(parents=True, exist_ok=True)
-        for f in found:
-            shutil.copy2(f, target / f.name)
-    if missing:
-        raise RuntimeError("Rust crates without a license file: " + ", ".join(missing))
-
-
-WSL_WHEELS = ROOT / "build" / "wsl_wheels"
-
-
-def wsl_wheels():
-    """Linux wheels for the fine solver's venv inside WSL (requirements-wsl.txt), so the program can set it up offline."""
-    shutil.rmtree(WSL_WHEELS, ignore_errors=True)
-    platforms = [x for p in ("manylinux_2_28_x86_64", "manylinux_2_17_x86_64", "manylinux2014_x86_64") for x in ("--platform", p)]
-    subprocess.run([sys.executable, "-m", "pip", "download", "--quiet", "--only-binary=:all:", *platforms, "--python-version", "3.12",
-                    "--implementation", "cp", "--abi", "cp312", "--abi", "abi3", "--abi", "none", "--no-deps",
-                    "-r", str(ROOT / "requirements-wsl.txt"), "-d", str(WSL_WHEELS)], check=True)
-    names = {w.name.split("-")[0].lower().replace("_", "-") for w in WSL_WHEELS.glob("*.whl")}
-    want = {l.split("==")[0].strip().lower().replace("_", "-") for l in (ROOT / "requirements-wsl.txt").read_text(encoding="utf-8").splitlines()
-            if l.strip() and not l.startswith("#")}
-    if want - names:
-        raise RuntimeError("No Linux wheel downloaded for: " + ", ".join(sorted(want - names)))
-    return WSL_WHEELS
-
-
-def copy_wsl_wheels():
-    """The WSL wheels beside the program, for the fine solver's venv inside WSL."""
-    shutil.copytree(wsl_wheels(), OUT / "wsl_wheels")
-    shutil.copy2(ROOT / "requirements-wsl.txt", OUT / "requirements-wsl.txt")
-
-
-def copy_wsl_licences(dest):
-    """Licence texts of the WSL wheels, from inside each wheel, else from third-party-licenses/<name>/."""
-    import zipfile
-    wheels = WSL_WHEELS if any(WSL_WHEELS.glob("*.whl")) else wsl_wheels()
-    missing = []
-    for w in sorted(wheels.glob("*.whl")):
-        with zipfile.ZipFile(w) as z:
-            names = [n for n in z.namelist() if ".dist-info/" in n and Path(n).name.casefold().startswith(TEXT)
-                     or ".dist-info/licenses/" in n and not n.endswith("/")]
-            found = {Path(n).name: z.read(n) for n in names}
-        name = w.name.split("-")[0]
-        found = found or {str(rel): p.read_bytes() for rel, p in extra_texts(name).items()}
-        if not found:
-            missing.append(w.name)
-        for n, data in found.items():
-            (dest / name / n).parent.mkdir(parents=True, exist_ok=True)
-            (dest / name / n).write_bytes(data)
-    if missing:
-        raise RuntimeError("WSL wheels without a licence text: " + ", ".join(missing) + ". Add it to third-party-licenses/")
-
-
-def copy_gmsh():
-    """gmsh.py looks for its DLL beside itself, which in the compiled program is the program's own folder."""
-    import gmsh
-    if not gmsh.libpath or not Path(gmsh.libpath).is_file():
-        raise RuntimeError("gmsh's library was not found; install requirements.txt")
-    shutil.copy2(gmsh.libpath, OUT / Path(gmsh.libpath).name)
 
 
 def iscc():
@@ -302,15 +207,15 @@ def iscc():
 
 
 def installer():
-    """dist/RCSTestRange-<version>-setup.exe from dist/RCSTestRange, or None when Inno Setup is not installed."""
-    if not (OUT / "RCSTestRange.exe").is_file():
-        sys.exit("Build the program first: dist/RCSTestRange/RCSTestRange.exe is missing")
+    """dist/AntennaTestLab-<version>-setup.exe from dist/AntennaTestLab, or None when Inno Setup is not installed."""
+    if not (OUT / "AntennaTestLab.exe").is_file():
+        sys.exit("Build the program first: dist/AntennaTestLab/AntennaTestLab.exe is missing")
     exe = iscc()
     if exe is None:
         print("Inno Setup 6 is not installed, so no installer was made")
         return None
     subprocess.run([str(exe), "/Q", f"/DAppVersion={VERSION}", "installer.iss"], cwd=ROOT, check=True)
-    out = ROOT / "dist" / f"RCSTestRange-{VERSION}-setup.exe"
+    out = ROOT / "dist" / f"AntennaTestLab-{VERSION}-setup.exe"
     print("Installer", out)
     return out
 
@@ -340,14 +245,13 @@ def install(setup):
 def main(do_install=True):
     high_priority()
     collect_licences(ROOT / "build" / "licence-check")    # a missing text stops the build here, not after the compile
-    native_module()
     cmd = [sys.executable, "-m", "nuitka", "--standalone", "--assume-yes-for-downloads", "--enable-plugin=pyside6",
-           "--msvc=latest", f"--jobs={os.cpu_count() or 1}", "--windows-console-mode=attach", "--output-dir=build", "--output-filename=RCSTestRange.exe", "--windows-icon-from-ico=data/icon.ico",
-           "--include-data-dir=data=data", "--include-package=rcsrange", "--include-package=embreex",
-           "--include-package=OCP", "--include-module=rcsrange_native", "--include-module=gmsh", "--include-package=pyopencl", "--include-package-data=pyopencl",
+           "--msvc=latest", f"--jobs={os.cpu_count() or 1}", "--windows-console-mode=attach", "--output-dir=build", "--output-filename=AntennaTestLab.exe", "--windows-icon-from-ico=data/icon.ico",
+           "--include-data-dir=data=data", "--include-package=antennalab",
+           "--include-package=OCP", "--include-module=PyNEC", "--include-module=_PyNEC", "--include-package=planegcs",
            "--include-module=vtkmodules.vtkRenderingOpenGL2", "--include-module=vtkmodules.vtkRenderingFreeType",
            "--include-module=vtkmodules.util.numpy_support", "--include-data-files=LICENSE=LICENSE",
-           "--product-name=Radar Cross Section Test Program", "--file-description=Radar Cross Section Test Program",
+           "--product-name=Antenna Test Lab", "--file-description=Antenna Test Lab",
            f"--product-version={VERSION}", f"--file-version={VERSION}"]
     cmd += [f"--include-module=imagecodecs.{m}" for m in CODECS] + [f"--nofollow-import-to={m}" for m in SKIP] + ["main.py"]
     subprocess.run(cmd, cwd=ROOT, check=True)
@@ -355,11 +259,9 @@ def main(do_install=True):
         shutil.rmtree(OUT)
     OUT.parent.mkdir(exist_ok=True)
     shutil.move(ROOT / "build" / "main.dist", OUT)
-    copy_gmsh()
-    copy_wsl_wheels()
     collect_licences(OUT / "third-party-licenses")
     audit_bundle(OUT, OUT / "third-party-licenses")
-    if quiet.run([OUT / "RCSTestRange.exe", "check"], cwd=OUT.parent):       # hidden, so no window appears
+    if quiet.run([OUT / "AntennaTestLab.exe", "check"], cwd=OUT.parent):       # hidden, so no window appears
         sys.exit("The self-check failed")
     print("Built", OUT)
     setup = installer()
@@ -370,8 +272,6 @@ def main(do_install=True):
 if __name__ == "__main__":
     if sys.argv[1:] == ["installer"]:
         installer()
-    elif sys.argv[1:] == ["wsl-wheels"]:
-        print("Linux wheels for WSL in", wsl_wheels())
     else:
         # By default a local build is installed over the installed program when it is done. --no-install builds only. A
         # build on GitHub (CI is set there) never installs.

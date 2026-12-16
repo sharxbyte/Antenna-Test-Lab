@@ -1,0 +1,492 @@
+"""Antenna design: templates, sizes as formulas, own wires, ground, tuning, and the pattern and SWR they give."""
+from __future__ import annotations
+
+from copy import deepcopy
+
+import numpy as np
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QFileDialog, QHeaderView, QInputDialog, QLineEdit, QMenu, QSlider, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+
+from .. import bands, nec, station
+from ..antennas import EARTHS, GROUNDS, TEMPLATES, Design
+from ..materials import library
+from . import common
+from .common import Formula, Later, Polar, Tab
+from .plots import XYPlot
+from .view3d import View3D
+from .widgets import Choice, Number, button, check, documents, label, remember, row
+
+GROUPS = [("Wires", ["dipole", "inverted_v", "ocf", "efhw", "folded", "delta"]), ("Verticals", ["vertical", "ground_plane", "jpole", "phased"]),
+          ("Beams", ["yagi3", "yagi5", "moxon", "quad", "lpda", "phased_yagi"]), ("Loops and coils", ["loop", "helix"])]
+WIRE_HEAD = ["Name", "X start", "Y start", "Z start", "X end", "Y end", "Z end", "Radius", "Material", "Steps"]
+
+
+def metals():
+    return [n for n, m in library().items() if m.sigma]
+
+
+class DesignTab(Tab):
+    title = "Antenna design"
+
+    def make_middle(self):
+        self.view = View3D()
+        self.table = QTableWidget(0, len(WIRE_HEAD))
+        self.table.setHorizontalHeaderLabels(WIRE_HEAD)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table.setToolTip("Every place and size may be a formula. Steps: a tube that gets thinner, from the middle outwards, as\nlength: radius; length: radius; : radius")
+        self.table.cellChanged.connect(self._cell)
+        s = QSplitter(Qt.Orientation.Vertical)
+        s.addWidget(self.view)
+        box = QWidget()
+        v = QVBoxLayout(box)
+        v.setContentsMargins(4, 4, 4, 4)
+        v.addWidget(row(label("Wires", "head", False), button("Add wire", self._add_wire), button("Copy wire", self._copy_wire, "Copy the chosen wire"),
+                        button("Delete wire", self._delete_wire, "Delete the chosen wires, with their feeds, loads and lines"), stretch=True))
+        v.addWidget(self.table)
+        s.addWidget(box)
+        s.setSizes([700, 220])
+        remember(s, self.app.settings, "design_wires")
+        self.wire_box = box
+        return s
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.result = self.facts = self.model = self.swept = None
+        self.keep = []                                     # results to compare with: (name, Result, facts, sweep)
+        self.show_pattern, self.opacity, self.fit = True, .45, True
+        self.later = Later(self, self.solve)
+        self.filling = False
+        self.numbers = label("", wrap=True)
+        self.numbers.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.az, self.el = Polar("Seen from above, dBi"), Polar("Seen from the side, dBi")
+        self.swr, self.ohm = XYPlot(200), XYPlot(200)
+        self.match = label("", "muted")
+        self.notes = label("", "warn")
+        self.side.head("Result")
+        self.side.add(self.numbers, self.notes, self.az, self.el)
+        self.side.head("Match against frequency")
+        self.side.add(self.swr, self.ohm)
+        self.side.head("Matching parts")
+        self.side.add(self.match)
+
+    # ------------------------------------------------------------ controls
+    def refresh(self):
+        p, d = self.panel, self.p.design
+        p.reset()
+        p.add(row(Choice([(x.name, i) for i, x in enumerate(self.p.designs)], self.p.current, self._choose), button("New", self._new, "Start another antenna from a template"), button("⋯", self._more, "Rename, copy, delete, import and export")))
+        about = TEMPLATES[d.kind].about if d.kind != "own" else "Your own wires. Edit them in the table under the picture."
+        p.add(label(about, "muted"))
+        p.head("Frequency and power")
+        f = Number(d.freq, "MHz", 1e-6, .003, 300_000, 6, .05, lambda v: self._set("freq", v))
+        f.setToolTip("The frequency the antenna is made for. Sizes written with wavelength follow it")
+        p.field("Frequency", f)
+        p.field("Band", self._band())
+        p.field("Power", Number(d.power, "W", 1, 0, 2e6, 3, 10, lambda v: self._set("power", max(v, 1e-9))))
+        p.head("Sizes")
+        info = {k: (a, t) for k, a, _, t in TEMPLATES[d.kind].params} if d.kind != "own" else {}
+        for k, v in d.params.items():
+            a, t = info.get(k, (k, "Your own value"))
+            plain = not any(u in v for u in ("wavelength", "in", "mm", "cm", " m", "ft"))
+            p.field(a, Formula(v, lambda s, k=k: self._param(k, s), self._known, f"{t}\nName in formulas: {k}", not plain, self.app.unit))
+        p.add(row(button("Add a value", self._add_value, "A named number or length that formulas can use"), *([button("Remove a value", self._drop_value)] if d.kind == "own" and d.params else []), stretch=True))
+        if d.kind != "own":
+            p.add(button("Edit every wire", self._own, "Turn this antenna into own wires with its present sizes. Wires, feeds, loads and lines can then be changed one by one"))
+        else:
+            self._parts(p, d)
+        p.head("Where it stands")
+        p.field("Ground", Choice([(v, k) for k, v in GROUNDS.items()], d.ground, lambda v: self._set("ground", v, True)))
+        if d.ground == "real":
+            p.field("Kind of ground", Choice([(e.replace(" (ITU)", ""), e) for e in EARTHS], d.earth, lambda v: self._set("earth", v)))
+        if d.ground != "free":
+            p.field("Height", Formula(d.height, lambda v: self._set("height", v), self._known, "Of the antenna's own zero above the ground", True, self.app.unit))
+        p.field("Turned", Number(d.turn, "°", 1, -360, 360, 1, 5, lambda v: self._set("turn", v)))
+        p.field("Tipped over", Number(d.tilt, "°", 1, -180, 180, 1, 15, lambda v: self._set("tilt", v)))
+        p.head("Tuning")
+        names = list(d.params)
+        if names:
+            w = Choice([(info.get(k, (k, ""))[0], k) for k in names], TEMPLATES[d.kind].tune if d.kind != "own" else names[0])
+            w.setToolTip("The value that may change")
+            p.field("Change", w)
+            p.add(row(button("Make it resonate", lambda: self._tune(w.value(), "resonance"), "Find the size at which the reactance is zero"),
+                      button("Lowest SWR", lambda: self._tune(w.value(), "swr"), "Find the size with the best match to the resistance below"), stretch=True))
+        p.field("SWR against", Number(d.z0, "Ω", 1, 1, 10_000, 1, 5, lambda v: self._set("z0", v)))
+        p.head("Picture")
+        p.add(check("Show the pattern", self.show_pattern, self._pattern_on, "The gain in every direction, as a surface round the antenna"))
+        s = QSlider(Qt.Orientation.Horizontal)
+        s.setRange(5, 100)
+        s.setValue(int(self.opacity * 100))
+        s.valueChanged.connect(self._opacity)
+        p.field("Solidness", s)
+        p.add(row(button("Keep to compare", self._hold, "Keep these curves while you change the antenna"), *([button("Forget", self._forget, "Remove the kept curves")] if self.keep else []), stretch=True))
+        self._fill_table()
+        self.later.start()
+
+    def _parts(self, p, d):
+        """Feeds, loads and lines of own wires."""
+        n = [(r[0], i) for i, r in enumerate(d.rows)]
+
+        def put(rows, i, k, v):
+            rows[i][k] = v
+            self._edited()
+
+        def drop(rows, i):
+            rows.pop(i)
+            self._edited(True)
+        p.head("Feed points")
+        for i, f in enumerate(d.feeds):
+            p.field("On wire", Choice(n, f[0], lambda v, i=i: put(d.feeds, i, 0, v)))
+            p.field("Place along it", Number(f[1], "", 1, 0, 1, 3, .05, lambda v, i=i: put(d.feeds, i, 1, v)))
+            if len(d.feeds) > 1:
+                p.field("Share of current", Number(f[2], "", 1, 0, 100, 3, .1, lambda v, i=i: put(d.feeds, i, 2, v)))
+                p.field("Phase", Number(f[3], "°", 1, -360, 360, 1, 5, lambda v, i=i: put(d.feeds, i, 3, v)))
+                p.add(button("Remove this feed", lambda i=i: drop(d.feeds, i)))
+        if d.rows:
+            p.add(button("Add a feed point", lambda: (d.feeds.append([0, .5, 1.0, 0.0]), self._edited(True))))
+        p.head("Coils, capacitors and resistors")
+        for i, x in enumerate(d.loads):
+            p.field("On wire", Choice(n, x[0], lambda v, i=i: put(d.loads, i, 0, v)))
+            p.field("Place along it", Number(x[1], "", 1, 0, 1, 3, .05, lambda v, i=i: put(d.loads, i, 1, v)))
+            for k, t in ((2, "Ohm"), (3, "Microhenry"), (4, "Picofarad")):
+                p.field(t, Formula(x[k], lambda v, i=i, k=k: put(d.loads, i, k, v), self._known, "0 for none", False))
+            p.add(check("Side by side (a trap)", bool(x[5]), lambda v, i=i: put(d.loads, i, 5, v), "Off: one after the other"), button("Remove this part", lambda i=i: drop(d.loads, i)))
+        if d.rows:
+            p.add(button("Add a part", lambda: (d.loads.append([0, .5, "0", "1", "0", False]), self._edited(True))))
+        if len(d.rows) > 1 or d.lines:
+            p.head("Lines between wires")
+            for i, x in enumerate(d.lines):
+                p.field("From", Choice(n, x[0], lambda v, i=i: put(d.lines, i, 0, v)))
+                p.field("To", Choice(n, x[1], lambda v, i=i: put(d.lines, i, 1, v)))
+                p.field("Ohm", Formula(x[2], lambda v, i=i: put(d.lines, i, 2, v), self._known, "Impedance of the line", False))
+                p.field("Length", Formula(x[3], lambda v, i=i: put(d.lines, i, 3, v), self._known, "0: the straight distance. Divide a real length by the velocity factor", True, self.app.unit))
+                p.add(check("Crossed", bool(x[4]), lambda v, i=i: put(d.lines, i, 4, v), "The two conductors swap sides once"), button("Remove this line", lambda i=i: drop(d.lines, i)))
+            if len(d.rows) > 1:
+                p.add(button("Add a line", lambda: (d.lines.append([0, 1, "250", "0", False]), self._edited(True))))
+
+    def _band(self):
+        here = bands.at(self.p.design.freq)
+        rows = [("None chosen" if not here else here[0]["service"] + ", " + here[0]["name"], None)]
+        for s in bands.services():
+            rows += [(f"{s}: {b['name']}" if b["name"] else s, (b["low"] + b["high"]) / 2) for b in bands.table() if b["service"] == s]
+        w = Choice(rows, None, lambda v: v and self._set("freq", v, True))
+        lim = "\n".join(f"{b['service']} {b['name']}: {b['limit']} ({b['source']})" for b in here[:4])
+        w.setToolTip("US bands, read December 2026. Choosing one sets its middle.\n" + lim)
+        return w
+
+    def _known(self):
+        return self.p.design.values()
+
+    # ------------------------------------------------------------ changes
+    def _edited(self, rebuild=False):
+        self.changed()
+        if rebuild:
+            self.refresh()
+        else:
+            self.later.start()
+
+    def _set(self, k, v, rebuild=False):
+        setattr(self.p.design, k, v)
+        self._edited(rebuild or k == "freq")
+
+    def _param(self, k, text):
+        d = self.p.design
+        old = d.params[k]
+        d.params[k] = text
+        try:
+            d.values()
+        except ValueError as e:
+            d.params[k] = old
+            self.app.say(str(e), True)
+            return
+        self._edited()
+
+    def _add_value(self):
+        n, ok = QInputDialog.getText(self, "Add a value", "Name (letters, digits and _):")
+        n = n.strip()
+        if not ok:
+            return
+        if not n.isidentifier() or n in self.p.design.values():
+            self.app.say("The name must be new, and made of letters, digits and _", True)
+            return
+        self.p.design.params[n] = "1 m"
+        self._edited(True)
+
+    def _drop_value(self):
+        d = self.p.design
+        n, ok = QInputDialog.getItem(self, "Remove a value", "Value:", list(d.params), 0, False)
+        if ok:
+            old = d.params.pop(n)
+            try:
+                d.model()
+            except ValueError as e:
+                d.params[n] = old
+                self.app.say(f"{n} is still in use: {e}", True)
+            self._edited(True)
+
+    def _choose(self, i):
+        self.p.current, self.fit = i, True
+        self._edited(True)
+
+    def _new(self):
+        m = QMenu(self)
+        for g, ks in GROUPS:
+            s = m.addMenu(g)
+            for k in ks:
+                a = s.addAction(TEMPLATES[k].title, lambda k=k: self._start(k))
+                a.setToolTip(TEMPLATES[k].about)
+            s.setToolTipsVisible(True)
+        m.addAction("Own wires", lambda: self._start("own"))
+        m.exec(self.cursor().pos())
+
+    def _start(self, kind):
+        f = 28.5e6 if kind == "phased_yagi" else self.p.design.freq
+        d = Design.new(kind, f) if kind != "own" else Design("Own wires", "own", f, rows=[["Wire 1", "0", "-0.239 * wavelength", "0", "0", "0.239 * wavelength", "0", "1 mm", "Copper", ""]], feeds=[[0, .5, 1.0, 0.0]])
+        d.power = self.p.design.power
+        self.p.designs.append(d)
+        self._choose(len(self.p.designs) - 1)
+
+    def _more(self):
+        m = QMenu(self)
+        m.addAction("Rename", self._rename)
+        m.addAction("Copy", self._copy)
+        a = m.addAction("Delete", self._delete)
+        a.setEnabled(len(self.p.designs) > 1)
+        m.addSeparator()
+        m.addAction("Import a NEC file", self._import)
+        m.addAction("Export a NEC file", self._export)
+        m.addAction("Save the pattern as CSV", self._save_pattern).setEnabled(self.result is not None)
+        m.exec(self.cursor().pos())
+
+    def _rename(self):
+        n, ok = QInputDialog.getText(self, "Rename", "Name:", QLineEdit.EchoMode.Normal, self.p.design.name)
+        if ok and n.strip():
+            self.p.design.name = n.strip()
+            self._edited(True)
+
+    def _copy(self):
+        d = deepcopy(self.p.design)
+        d.name += " copy"
+        self.p.designs.append(d)
+        self._choose(len(self.p.designs) - 1)
+
+    def _delete(self):
+        i = self.p.current
+        self.p.designs.pop(i)
+        for s in [*self.p.lab["sources"], self.p.station]:
+            s["design"] = max(0, s["design"] - (s["design"] >= i))
+        self._choose(max(0, i - 1))
+
+    def _own(self):
+        self.p.designs[self.p.current] = self.p.design.to_own()
+        self._edited(True)
+
+    def _import(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Import a NEC file", documents(), "NEC files (*.nec *.inp *.txt)")
+        if not path:
+            return
+        from pathlib import Path
+        try:
+            d, notes = nec.from_nec(Path(path).read_text(encoding="latin-1"), Path(path).stem)
+        except (ValueError, OSError) as e:
+            self.app.say(str(e), True)
+            return
+        self.p.designs.append(d)
+        self._choose(len(self.p.designs) - 1)
+        self.app.say(". ".join(notes) or f"{d.name} was read")
+
+    def _export(self):
+        path, _ = QFileDialog.getSaveFileName(self, "Export a NEC file", documents(self.p.design.name + ".nec"), "NEC files (*.nec)")
+        if path:
+            self.app.guard(lambda: open(path, "w", encoding="ascii", errors="replace").write(nec.to_nec(self.p.design)), f"Saved {path}")
+
+    def _save_pattern(self):
+        path, _ = QFileDialog.getSaveFileName(self, "Save the pattern", documents(self.p.design.name + " pattern.csv"), "CSV (*.csv)")
+        if path:
+            r = self.result
+            T, F = np.meshgrid(90 - r.theta, r.phi, indexing="ij")
+            self.app.guard(lambda: np.savetxt(path, np.c_[T.ravel(), F.ravel(), r.gain.ravel(), r.gain_v.ravel(), r.gain_h.ravel()], "%.6g", ",", header="elevation_deg,azimuth_deg,gain_dbi,vertical_dbi,horizontal_dbi", comments=""), f"Saved {path}")
+
+    # ------------------------------------------------------------ the wire table
+    def _fill_table(self):
+        d, t = self.p.design, self.table
+        self.wire_box.setVisible(d.kind == "own")
+        if d.kind != "own":
+            return
+        self.filling = True
+        t.setRowCount(len(d.rows))
+        for i, r in enumerate(d.rows):
+            r += [""] * (len(WIRE_HEAD) - len(r))
+            for j, v in enumerate(r):
+                if j == 8:
+                    t.setCellWidget(i, j, Choice(metals(), v, lambda m, i=i: self._cell_set(i, 8, m)))
+                else:
+                    t.setItem(i, j, QTableWidgetItem(str(v)))
+        self.filling = False
+
+    def _cell(self, i, j):
+        if not self.filling and self.table.item(i, j) is not None:
+            self._cell_set(i, j, self.table.item(i, j).text())
+
+    def _cell_set(self, i, j, v):
+        self.p.design.rows[i][j] = v
+        self.changed()
+        self.later.start()
+
+    def _add_wire(self):
+        self.p.design.rows.append([f"Wire {len(self.p.design.rows) + 1}", "0", "0", "0", "0", "1 m", "0", "1 mm", "Copper", ""])
+        self._edited(True)
+
+    def _copy_wire(self):
+        i = self.table.currentRow()
+        if i >= 0:
+            self.p.design.rows.append(list(self.p.design.rows[i]))
+            self._edited(True)
+
+    def _delete_wire(self):
+        d = self.p.design
+        for i in sorted({x.row() for x in self.table.selectedIndexes()}, reverse=True):
+            d.rows.pop(i)
+            for rows in (d.feeds, d.loads):
+                rows[:] = [[x[0] - (x[0] > i), *x[1:]] for x in rows if x[0] != i]
+            d.lines[:] = [[x[0] - (x[0] > i), x[1] - (x[1] > i), *x[2:]] for x in d.lines if i not in x[:2]]
+        self._edited(True)
+
+    # ------------------------------------------------------------ solving
+    def solve(self):
+        d = deepcopy(self.p.design)
+
+        def work(progress, stop):
+            m = d.model()
+            r = nec.of(d)
+            progress(.2)
+            f = d.freq * np.linspace(.94, 1.06, 61)
+            z = nec.sweep(d, f, lambda x: progress(.2 + .8 * x), stop)
+            return d, m, r, f, z
+        self.run.start(work, self._solved, "Solving the antenna", self._failed)
+
+    def _failed(self, text):
+        if text:
+            self.notes.setText(text + ". The pictures show the last antenna that could be solved")
+
+    def _solved(self, out):
+        d, self.model, self.result, f, z = out
+        r = self.result
+        self.facts = q = nec.facts(r)
+        self.swept = f, z, d.z0
+        s = nec.swr(z, d.z0)
+        b = nec.band(f, s)
+        self.app.results[d.name] = r
+        w = [f"Gain {q['gain']:.2f} dBi ({q['gain'] - 2.15:.2f} dBd), strongest {q['elevation']:.0f}° above the horizon" if r.ground != "free" or q["elevation"] else f"Gain {q['gain']:.2f} dBi ({q['gain'] - 2.15:.2f} dBd)",
+             f"Impedance {r.z[0].real:.1f} {'+' if r.z[0].imag >= 0 else '−'} j{abs(r.z[0].imag):.1f} Ω, SWR {r.swr:.2f} against {d.z0:g} Ω"]
+        if len(r.z) > 1:
+            w[1] += "\nOther feeds: " + ", ".join(f"{x.real:.1f} {'+' if x.imag >= 0 else '−'} j{abs(x.imag):.1f} Ω" for x in r.z[1:])
+        if q["front_back"] > .5:
+            w.append(f"Front to back {q['front_back']:.1f} dB, front to rear {q['front_rear']:.1f} dB")
+        w.append("Beam " + ", ".join(f"{v:.0f}° {t}" for v, t in ((q["width_az"], "wide"), (q["width_el"], "high")) if v) if q["width_az"] or q["width_el"] else "No beam: it sends nearly alike in all directions of its strongest cut")
+        w.append(f"SWR below 2 from {b[0] / 1e6:.4g} to {b[1] / 1e6:.4g} MHz ({(b[1] - b[0]) / 1e3:,.0f} kHz)" + (", or wider" if b[0] <= f[0] or b[1] >= f[-1] else "") if b else "SWR stays above 2 within 6% of this frequency")
+        w.append(f"{r.efficiency:.0%} of the power is radiated" + (" into the sky; the rest warms the ground and the wires" if r.ground == "real" else ""))
+        w.append(f"{d.power:g} W into it is {d.power * 10 ** (q['gain'] / 10):.4g} W EIRP, {d.power * 10 ** ((q['gain'] - 2.15) / 10):.4g} W ERP")
+        e = bands.exempt_distance(d.freq, d.power * 10 ** ((q["gain"] - 2.15) / 10))
+        if e:
+            w.append(f"Beyond {self.length(e[0])}, US rules ask for no exposure study of a fixed station of this ERP ({e[1].split(',')[0]})")
+        self.numbers.setText("\n".join(w))
+        notes = list(r.notes)
+        lim = bands.amateur_power(d.freq)
+        if lim:
+            have = d.power if lim[1] != "radiated" else d.power * 10 ** ((q["gain"] - (0 if "EIRP" in lim[2] else 2.15)) / 10)
+            if have > lim[0]:
+                notes.append(f"More than the amateur limit of {lim[0]:g} {lim[2]}")
+        self.notes.setText("\n".join(notes))
+        self.draw()
+        self._plots(d)
+        self._matching(d)
+
+    def _plots(self, d):
+        az, el = common.cuts(self.result, self.facts)
+        A, E = [(d.name, *az, "s1", False)], [(d.name, *el, "s1", False)]
+        f, z, z0 = self.swept
+        mhz = f / 1e6
+        S = [("SWR now", np.minimum(nec.swr(z, z0), 10), "s1", False)]
+        for k, (n, r, q, (f2, z2, r0)) in enumerate(self.keep[-3:]):
+            a, e = common.cuts(r, q)
+            c = ("s2", "s3", "s4")[k]
+            A.append((n, *a, c, True))
+            E.append((n, *e, c, True))
+            S.append((n, np.interp(mhz, f2 / 1e6, np.minimum(nec.swr(z2, r0), 10), np.nan, np.nan), c, True))
+        top = float(np.ceil(max(np.max(x[2]) for x in A + E) / 2) * 2)
+        self.az.set(A, top)
+        self.el.set(E, top)
+        self.swr.set(mhz, S, "Frequency, MHz", "SWR", 1, min(10, max(3, float(np.nanmax(S[0][1])))), level=(2, "SWR 2"))
+        self.swr.mark = self.ohm.mark = d.freq / 1e6
+        self.ohm.set(mhz, [("Resistance", z.real, "s1", False), ("Reactance", z.imag, "s2", True)], "Frequency, MHz", "Ω", level=(0, ""))
+
+    def _matching(self, d):
+        z = complex(self.result.z[0])
+        if self.result.swr < 1.1:
+            self.match.setText(f"None needed: the SWR against {d.z0:g} Ω is {self.result.swr:.2f}")
+            return
+        out = []
+        if abs(z) > 3 * 50 or abs(z) < 50 / 3:
+            n, s = station.transformer(z, 50.0)
+            if n > 1:
+                out.append(f"To 50 Ω: a {n:g}:1 transformer leaves an SWR of {s:.1f}")
+        for k in station.l_networks(z, 50.0, d.freq)[:4]:
+            t = station.stresses(k, z, d.freq, d.power)
+            out.append(f"To 50 Ω: {k['text']}. At {d.power:g} W: {max(t['series_volts'], t['shunt_volts']):,.0f} V peak, {max(t['series_amps'], t['shunt_amps']):.1f} A")
+        self.match.setText("\n\n".join(out))
+
+    # ------------------------------------------------------------ the picture
+    def draw(self):
+        if self.model is None:
+            return
+        v, m, r = self.view, self.model, self.result
+        lo, hi = m.extent()
+        mid, size = (lo + hi) / 2, float(np.linalg.norm(hi - lo))
+        common.antenna(v, "ant", m, r)
+        v.remove("grid", "ground")
+        if r.ground != "free":
+            common.grid(v, max(size * 2, hi[2] * 1.5))
+        if self.show_pattern:
+            common.pattern(v, "pattern", r, mid if r.ground == "free" else (mid[0], mid[1], 0), max(size, 1e-3) * (.75 if r.ground == "free" else 1.0), self.opacity)
+        else:
+            v.remove("pattern")
+        q = self.facts
+        a, t = np.radians(q["phi"]), np.radians(q["theta"])
+        L = size * .95
+        base = mid if r.ground == "free" else np.array([mid[0], mid[1], 0])
+        common.arrows(v, "beam", base, np.array([[np.sin(t) * np.cos(a), np.sin(t) * np.sin(a), np.cos(t)]]) * L, "s2", 3)
+        v.corner_text("tl", f"{self.p.design.name}   {q['gain']:.1f} dBi")
+        v.corner_text("bl", "Colour along the wires: current, from grey (none) to orange (most). Pink dot: feed point. Orange arrow: strongest direction")
+        if self.fit:
+            v.look(base, size * 3.2)
+            self.fit = False
+        v.redraw()
+
+    def _pattern_on(self, on):
+        self.show_pattern = on
+        self.draw()
+
+    def _opacity(self, x):
+        self.opacity = x / 100
+        a = self.view.actors.get("pattern")
+        if a is not None:
+            a.GetProperty().SetOpacity(self.opacity)
+            self.view.redraw()
+
+    def _hold(self):
+        if self.result is not None:
+            self.keep.append((f"Kept {len(self.keep) + 1}", self.result, self.facts, self.swept))
+            self.refresh()
+
+    def _forget(self):
+        self.keep = []
+        self.refresh()
+
+    def _tune(self, name, goal):
+        d = deepcopy(self.p.design)
+
+        def done(out):
+            new, q = out
+            self.p.designs[self.p.current] = new
+            self.app.say(f"{name} is now {q['value']:.6g}: {q['z'].real:.1f} {'+' if q['z'].imag >= 0 else '−'} j{abs(q['z'].imag):.1f} Ω, SWR {q['swr']:.2f}")
+            self._edited(True)
+        self.run.start(lambda p, s: nec.tune(d, name, goal, p, s), done, "Tuning")

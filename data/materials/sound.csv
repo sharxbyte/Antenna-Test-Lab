@@ -1,2 +1,0 @@
-material,condition,density_kg_m3,youngs_modulus_mpa,loss_factor,poissons_ratio,f_min_khz,f_max_khz,source,location,status
-Tile rubber (Yang 2024),,1090,30,0.249,0.49,0.2,20,Yang et al. 2024 (doi 10.24425/aoa.2024.148777),"read in arXiv 2611.25977, section 4",calculated with

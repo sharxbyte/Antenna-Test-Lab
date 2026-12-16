@@ -1,0 +1,8 @@
+name,kind,wire_mm,spacing_mm,material,note
+"Aluminium foil, 16 micrometres",foil,0.016,,Aluminium,household foil; thickness varies by maker
+"Copper foil, 35 micrometres",foil,0.035,,Copper,the foil of 1 oz/ft2 circuit board
+"Copper mesh, 16 per inch",mesh,0.28,1.5875,Copper,bonded crossings; wire size is an example
+"Window screen, aluminium, 18 x 16",mesh,0.28,1.5,Aluminium 6061-T6,crossings touch but are not bonded: expect less shielding
+"Hardware cloth, 1/2 inch",mesh,1.04,12.7,Stainless steel 304,bonded by the zinc; wire size is an example; steel taken as stainless 304 until a sourced value for zinc-coated steel is added
+"Chicken wire, 1 inch",mesh,0.9,25.4,Stainless steel 304,hexagonal; calculated as a square mesh of the same spacing; steel taken as stainless 304 until a sourced value for zinc-coated steel is added
+"Reinforcing bars, 150 mm grid",mesh,12,150,Stainless steel 304,"tied, not welded: expect less shielding; steel taken as stainless 304 until a sourced value for zinc-coated steel is added"

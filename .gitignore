@@ -33,3 +33,6 @@ sources/
 
 # Benchmark papers kept for test validation only, not distributed
 docs/*.pdf
+
+# Published antenna articles used for checks (copyrighted; kept locally only)
+Antenna designs to test/

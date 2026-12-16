@@ -1,15 +1,10 @@
 # Run the program
 cadquery-ocp-novtk==8.0.1.1.0
-embreex==4.4.0.post1
-gmsh==4.15.2
 imagecodecs==2026.11.11
-lxml==6.2.1
-manifold3d==4.0.0
-networkx==3.7
 numpy==2.5.5
-pyopencl==2026.1.5
+planegcs==0.9.6
+PyNEC==2.4.1
 PySide6_Essentials==6.12.1
 scipy==1.18.1
 tifffile==2026.11.26
-trimesh==5.2.4
 vtk==9.7.2

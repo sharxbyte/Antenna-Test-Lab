@@ -10,8 +10,6 @@ cadquery-ocp-novtk/LibRaw-LICENSE.LGPL,https://raw.githubusercontent.com/LibRaw/
 cadquery-ocp-novtk/LibRaw-LICENSE.CDDL,https://raw.githubusercontent.com/LibRaw/LibRaw/master/LICENSE.CDDL,0e3098d2d54a12434715f6679ea408d57da5e8d613c385c58ecc6fe5d30cc81f
 cadquery-ocp-novtk/LibRaw-COPYRIGHT,https://raw.githubusercontent.com/LibRaw/LibRaw/master/COPYRIGHT,c91cd5a149e87f1c88e2ca8c31e66bab4ada32024ae3902fd7dccaf0250a42b4
 cadquery-ocp-novtk/Imath-LICENSE.md,https://raw.githubusercontent.com/AcademySoftwareFoundation/Imath/main/LICENSE.md,c20236d3b39fd20eba8e3d1fb3b892a5483df2e7d8d61bf43f165d3fac22f601
-embreex/embree-LICENSE.txt,https://raw.githubusercontent.com/RenderKit/embree/master/LICENSE.txt,cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
-embreex/oneTBB-LICENSE.txt,https://raw.githubusercontent.com/uxlfoundation/oneTBB/master/LICENSE.txt,c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4
 vtk/openxr_loader-LICENSE,https://raw.githubusercontent.com/KhronosGroup/OpenXR-SDK/main/LICENSE,cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
 PySide6_Essentials/LGPL-3.0-only.txt,https://raw.githubusercontent.com/spdx/license-list-data/main/text/LGPL-3.0-only.txt,996af0513df21f7496288951c41428a03c174e9e4a9d63665c57d670f845ccb1
 cadquery-ocp-novtk/libdeflate-LICENSE,"imagecodecs 2026.11.11 wheel, imagecodecs/licenses/LICENSE-libdeflate",5d246dd2537307b80fed9ba5fdddf5d0fe7a8f023393a071182b9daed56b40fe
@@ -88,6 +86,4 @@ vtk/Utilities/DICOMParser/Copyright.txt,"https://www.vtk.org/files/release/9.7/V
 vtk/Utilities/KWIML/vtkkwiml/Copyright.txt,"https://www.vtk.org/files/release/9.7/VTK-9.7.2.tar.gz, VTK-9.7.2/Utilities/KWIML/vtkkwiml/Copyright.txt",2c1b4faf0e1f1a23a56c657959eb138add74e175b8c8949275f9f54d3a376365
 vtk/Utilities/KWSys/vtksys/Copyright.txt,"https://www.vtk.org/files/release/9.7/VTK-9.7.2.tar.gz, VTK-9.7.2/Utilities/KWSys/vtksys/Copyright.txt",7aa92ae0b86f73f81947d177639556fe7f8ea42a74762ecdf563e3daf7106a40
 vtk/Utilities/MetaIO/vtkmetaio/License.txt,"https://www.vtk.org/files/release/9.7/VTK-9.7.2.tar.gz, VTK-9.7.2/Utilities/MetaIO/vtkmetaio/License.txt",de2b1b69404af9ca85e649957a57ea0b0cd2fa89c90ca999954d8ca9fae0c09b
-siphash24/Apache-2.0.txt,"siphash24 1.9 source archive on PyPI, LICENSES/Apache-2.0.txt",074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff
-siphash24/LGPL-2.1-or-later.txt,"siphash24 1.9 source archive on PyPI, LICENSES/LGPL-2.1-or-later.txt",fa6f36630bb1e0c571d34b2bbdf188d08495c9dbf58f28cac112f303fc1f58fb
 cadquery-ocp-proxy/LICENSE,"https://raw.githubusercontent.com/CadQuery/OCP/master/LICENSE (Apache-2.0, the licence its METADATA names; same project as cadquery-ocp-novtk)",a13caea71627202ad33cc4cafafdd18e667e16716488f8d9c568127121fb89fd

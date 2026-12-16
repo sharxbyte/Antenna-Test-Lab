@@ -1,0 +1,8 @@
+cable,z0_ohm,velocity,a,b,source,status
+LMR-400,50,0.84,0.12229,0.00026,"Times Microwave data sheet constants (dB/100 ft = a sqrt(MHz) + b MHz), see docs/RESEARCH.md",data sheet
+LMR-400-UF,50,,0.146748,0.000312,"Times Microwave data sheet constants (dB/100 ft = a sqrt(MHz) + b MHz), see docs/RESEARCH.md",data sheet
+LMR-400-LLPL,50,0.76,0.12914,0.00015,"Times Microwave data sheet constants (dB/100 ft = a sqrt(MHz) + b MHz), see docs/RESEARCH.md",data sheet
+LMR-400-75,75,0.85,0.11557,0.00026,"Times Microwave data sheet constants (dB/100 ft = a sqrt(MHz) + b MHz), see docs/RESEARCH.md",data sheet
+RG-58 (Belden 8259),50,0.66,0.453649,0.008475,"Belden technical data, 8259; points 10, 50 and 400 MHz read in a search extract, 2026-12; a and b fitted to them",fitted
+RG-213 (Belden 8267),50,,0.169384,0.001805,"Belden technical data, 8267; points 10, 50 and 400 MHz read in a search extract, 2026-12; a and b fitted to them",fitted
+RG-8X (Belden 9258),50,0.82,0.276977,0.002668,"Belden technical data, 9258; points 10, 50 and 400 MHz read in a search extract, 2026-12; a and b fitted to them",fitted

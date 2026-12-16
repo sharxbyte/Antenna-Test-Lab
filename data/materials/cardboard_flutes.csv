@@ -1,6 +1,0 @@
-flute,height_mm,pitch_mm,take_up_min,take_up_max,source
-A,4.7,9.2,1.5,1.55,Heights and pitch: Snap-on CS19. Take-up: FEFCO
-B,2.5,6.5,1.3,1.35,Height given as 0.097 in. Take-up: FEFCO
-C,3.6,7.8,1.4,1.45,Snap-on CS19; FEFCO
-E,1.2,3.4,1.2,1.35,Snap-on CS19; FEFCO
-F,0.8,2.4,,,Snap-on CS19

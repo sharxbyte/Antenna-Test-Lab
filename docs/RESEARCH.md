@@ -58,4 +58,15 @@ Space weather from NOAA, public domain with conditions ([terms](https://www.weat
 | Electrical code, NFPA 70 Article 810 | Antenna grounding and clearances. Only summaries of the 2011 to 2020 editions were found |
 | ANSI/TIA-222, ASCE 7 | Tower and wind loads. Paid standards, not read |
 
-Suppliers (Digi-Key, Mouser, McMaster-Carr): see `ROADMAP.md`, section 12.
+Suppliers (Digi-Key, Mouser, McMaster-Carr): see `ROADMAP.md`, section 9.
+
+## Conductors and cable
+
+Read in search extracts on 2026-12-16, not yet on the page: marked "unverified" in the tables.
+
+| Values | Source |
+|---|---|
+| Aluminium 6061-T6, stainless steel 304 | [Conductivity table, ETHER NDE](https://ethernde.com/download_file/view/56/291) |
+| Same, cross-check | [AEEM-727 lecture notes](https://www.mikrocontroller.net/attachment/335395/AEEM-727_lecture_6th_part__eddy_current_inspection.pdf) |
+| Brass C26000 | [Iowa State, Meas. Sci. Technol. 2005](https://home.engineering.iastate.edu/nbowler/pdf%20final%20versions/ACPD/MST2005.pdf) |
+| Belden cables | [8259](https://www.belden.com/products/cable/coax-triax-cable/50-ohm-coax-cable/8259), [8267](https://catalog.belden.com/techdata/en/8267_techdata.pdf), [9258](https://www.mouser.com/datasheet/3/6/1/9258_techdata.pdf) |

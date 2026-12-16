@@ -1,19 +1,16 @@
 # Handoff State
 
-- **Active goal:** turn this copy of Open RCS and Aerodynamics SimLab into Antenna Test Lab, following `ROADMAP.md` in section order.
-- **Repository:** `origin` is sharxbyte/Antenna-Test-Lab; `upstream` is the RCS program. Do not push antenna work to `upstream`.
+- **Goal:** Antenna Test Lab, following `ROADMAP.md`.
+- **Repository:** `origin` is sharxbyte/Antenna-Test-Lab; `upstream` is the RCS program. Never push antenna work to `upstream`, nor the old version tags to `origin`: a pushed `v*` tag starts a release build.
 
-## Done
+## State at 0.0.1
 
-- Branched from RCS `main` at cf5b507, without the old version tags (a pushed `v*` tag starts a release build).
-- `ROADMAP.md` and `UI.md` rewritten for the antenna goals. No program code has changed yet.
-- Test suite before any change: 13 passed. The tests in `tests/test_battle.py` go when the strike game goes (section 2).
-
-## Next
-
-- `ROADMAP.md` section 1, starting with the new identity. Do not install a build before that: it would replace the installed RCS program.
+- Seven tabs work: Antenna design, CAD, Antenna Lab, Coverage Map, Wind Load, Station, Band conditions.
+- The old engine, native code, data and tests are gone. They are in the git history before 0.0.1 and in `upstream`.
+- The 10 m Yagi of the article in `Antenna designs to test/` was drawn in the CAD tab with dimensions, made into wires, and tried in every tab. It matches the article: 53 ohm, SWR 1.08, 6.8 dBi, 17 dB front to back at 28.5 MHz. Wind ratings agree only in part, because the article does not give its tube thickness or safety factor.
 
 ## Know before starting
 
-- There is no `.venv` in this folder, and drive M: had about 1.5 GB free on 2026-12-16.
-- `docs/` holds only `docs.7z`; the notes `CLAUDE.md` points to are inside it.
+- Python environment: `E:\C Drive Storage\antenna-test-lab-venv`.
+- Builds come from GitHub: set `VERSION` in `build.py` and `__version__` in `antennalab/__init__.py`, write `docs/RELEASE_NOTES.md`, commit, then push a tag `v<version>`. Versions 0.0.x are marked as pre-releases.
+- The installer has its own AppId, so both programs can be installed side by side.

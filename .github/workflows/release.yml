@@ -1,4 +1,4 @@
-# Builds the Windows program on GitHub's servers and publishes it as a release when a tag like v0.1.4 is pushed.
+# Builds the Windows program on GitHub's servers and publishes it as a release when a tag like v0.0.1 is pushed.
 # The tag must match VERSION in build.py.
 name: Release
 
@@ -45,30 +45,15 @@ jobs:
             nuitka-${{ runner.os }}-${{ hashFiles('requirements*.txt') }}-
             nuitka-${{ runner.os }}-
 
-      - name: Restore the Rust build
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            native/target
-          key: cargo-${{ runner.os }}-${{ hashFiles('native/Cargo.lock', 'native/src/**') }}
-          restore-keys: cargo-${{ runner.os }}-
-
       - name: Install requirements
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt
 
-      - name: Install Rust
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-
       - name: Install Inno Setup
         run: choco install innosetup --no-progress -y
 
-      # The runner has no OpenGL beyond 1.1, so the self-check's window (VTK inside Qt) crashed the program (v0.1.4).
+      # The runner has no OpenGL beyond 1.1, so the self-check's window (VTK inside Qt) would crash the program.
       # Mesa's software OpenGL (llvmpipe), installed system-wide, stands in for a graphics card.
       - name: Install software OpenGL
         uses: pyvista/setup-headless-display-action@v5
@@ -76,7 +61,7 @@ jobs:
           pyvista: "false"
           install-mesa3d-offscreen: "false"
 
-      - name: Build the Rust module, the program, self-check and the installer
+      - name: Build the program, self-check and the installer
         env:
           LP_NUM_THREADS: "0"
         run: python build.py
@@ -85,9 +70,9 @@ jobs:
         shell: bash
         run: |
           v=${VERSION:-$(python -c "import build; print(build.VERSION)")}
-          test -f "dist/RCSTestRange-$v-setup.exe" || { echo "Installer missing"; exit 1; }
-          (cd dist && 7z a -tzip "RCSTestRange-$v-windows.zip" RCSTestRange > /dev/null)
-          git archive --format=zip --prefix="RCSTestRange-$v-source/" -o "dist/RCSTestRange-$v-source.zip" HEAD
+          test -f "dist/AntennaTestLab-$v-setup.exe" || { echo "Installer missing"; exit 1; }
+          (cd dist && 7z a -tzip "AntennaTestLab-$v-windows.zip" AntennaTestLab > /dev/null)
+          git archive --format=zip --prefix="AntennaTestLab-$v-source/" -o "dist/AntennaTestLab-$v-source.zip" HEAD
           ls -l dist
 
       - uses: actions/upload-artifact@v4
@@ -104,9 +89,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         # A rebuilt tag (the release already published) replaces the release's files instead of failing.
         run: |
-          files="dist/RCSTestRange-$VERSION-setup.exe dist/RCSTestRange-$VERSION-windows.zip dist/RCSTestRange-$VERSION-source.zip"
+          files="dist/AntennaTestLab-$VERSION-setup.exe dist/AntennaTestLab-$VERSION-windows.zip dist/AntennaTestLab-$VERSION-source.zip"
           if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" $files --clobber
           else
-            gh release create "$GITHUB_REF_NAME" $files --title "$GITHUB_REF_NAME" --generate-notes
+            gh release create "$GITHUB_REF_NAME" $files --title "$GITHUB_REF_NAME" --notes-file docs/RELEASE_NOTES.md $([[ "$VERSION" == 0.0.* ]] && echo --prerelease)
           fi

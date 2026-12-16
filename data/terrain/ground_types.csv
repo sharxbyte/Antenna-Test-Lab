@@ -1,4 +1,4 @@
-type,z0_m,z0_class,z0_source,radar_ground,cover_m,cover_method,worldcover
+type,z0_m,z0_class,z0_source,ground_material,cover_m,cover_method,worldcover
 grass,0.03,"Open flat terrain; grass, few isolated obstacles","WMO-No. 8, Guide to Meteorological Instruments and Methods of Observation, p. I.5-13 (Davenport classes as revised by Wieringa); read through Wikipedia 'Roughness length', which quotes the table",Medium dry ground (ITU),0,,30;100
 crops,0.10,"Low crops; occasional large obstacles","WMO-No. 8 p. I.5-13 (as above)",Medium dry ground (ITU),0,,40
 shrub,0.5,"Parkland, bushes; numerous obstacles","WMO-No. 8 p. I.5-13 (as above)",Medium dry ground (ITU),0,,20

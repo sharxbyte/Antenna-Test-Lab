@@ -1,17 +1,17 @@
 ; Windows installer for the compiled program. build.py runs it after a successful build:
-;   ISCC /DAppVersion=x.y.z installer.iss   (reads dist\RCSTestRange, writes dist\RCSTestRange-x.y.z-setup.exe)
+;   ISCC /DAppVersion=x.y.z installer.iss   (reads dist\AntennaTestLab, writes dist\AntennaTestLab-x.y.z-setup.exe)
 #ifndef AppVersion
   #define AppVersion "0.0.0"
 #endif
 
 [Setup]
-AppId={{6F4C2E1A-9B7D-4E3F-8A21-5C0D7B3E9F42}
-AppName=Open RCS and Aerodynamics SimLab
+AppId={{A1D7C5B2-3E68-4F0B-9C4D-72E9B8560F13}
+AppName=Antenna Test Lab
 AppVersion={#AppVersion}
 AppPublisher=sharxbyte
-AppPublisherURL=https://github.com/sharxbyte/Open-RCS-and-Aerodynamics-Simlab
-DefaultDirName={autopf}\RCS Test Range
-DefaultGroupName=RCS Test Range
+AppPublisherURL=https://github.com/sharxbyte/Antenna-Test-Lab
+DefaultDirName={autopf}\Antenna Test Lab
+DefaultGroupName=Antenna Test Lab
 ; Always per-user, so an upgrade can never land in a second (all-users) copy beside the first.
 PrivilegesRequired=lowest
 ; Upgrades: same AppId and folder, the running program is closed, and the old version is uninstalled first (see [Code]).
@@ -21,9 +21,9 @@ CloseApplications=force
 RestartApplications=no
 LicenseFile=LICENSE
 SetupIconFile=data\icon.ico
-UninstallDisplayIcon={app}\RCSTestRange.exe
+UninstallDisplayIcon={app}\AntennaTestLab.exe
 OutputDir=dist
-OutputBaseFilename=RCSTestRange-{#AppVersion}-setup
+OutputBaseFilename=AntennaTestLab-{#AppVersion}-setup
 Compression=lzma2/max
 SolidCompression=yes
 ArchitecturesAllowed=x64compatible
@@ -34,15 +34,15 @@ WizardStyle=modern
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "dist\RCSTestRange\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "dist\AntennaTestLab\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\RCS Test Range"; Filename: "{app}\RCSTestRange.exe"
-Name: "{group}\Uninstall RCS Test Range"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\RCS Test Range"; Filename: "{app}\RCSTestRange.exe"; Tasks: desktopicon
+Name: "{group}\Antenna Test Lab"; Filename: "{app}\AntennaTestLab.exe"
+Name: "{group}\Uninstall Antenna Test Lab"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\Antenna Test Lab"; Filename: "{app}\AntennaTestLab.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\RCSTestRange.exe"; Description: "{cm:LaunchProgram,RCS Test Range}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\AntennaTestLab.exe"; Description: "{cm:LaunchProgram,Antenna Test Lab}"; Flags: nowait postinstall skipifsilent
 
 [Code]
 // Upgrade in place: before copying files, run the installed version's own uninstaller silently. It removes exactly the
@@ -66,5 +66,5 @@ begin
   Exe := OldUninstaller();
   if (Exe <> '') and FileExists(Exe) then
     if not Exec(Exe, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
-      Result := 'The installed version could not be removed first (code ' + IntToStr(Code) + '). Close RCS Test Range and try again.';
+      Result := 'The installed version could not be removed first (code ' + IntToStr(Code) + '). Close Antenna Test Lab and try again.';
 end;

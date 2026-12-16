@@ -1,3 +1,0 @@
-adhesive,kind,from_c,to_c,energy_j_m2,status,source,location,note
-Supreme 10HT epoxy,"Toughened, slightly flexible",-269,204,5254,published by the maker,"Master Bond, sponsored article in IEEE Spectrum","https://spectrum.ieee.org/high-strength-nasa-low-outgassing-approved-epoxy : T-peel up to 30 pli, serviceable from 4 K to 400 F","Highest figure the maker gives. Peel force per width, which includes the stretching of the glue. Measured at room temperature. Hard when cured (Shore D 80)"
-DOWSIL 93-076 silicone,"Soft, flexible, hottest",-65,260,12000,data sheet,"Dow, form 10-1073-01 B (2018)","p. 2, peel strength 12 kN/m","Peel force per width, which includes the stretching of the glue. Measured at room temperature"

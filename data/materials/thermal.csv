@@ -1,142 +1,7 @@
 material,property,temperature_c,value,source,location,status
-Nickel alloy Inconel 718,density_kg_m3,21,8220.93,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 2, aged",datasheet
-Nickel alloy Inconel 718,melt_c,,1260,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 2, start of melting",datasheet
-Nickel alloy Inconel 718,heat_c_j_kgk,21,435,"Special Metals, INCONEL alloy 718 bulletin (2007)",Table 2,datasheet
-Nickel alloy Inconel 718,modulus_gpa,21.1,199.948,"Special Metals, INCONEL alloy 718 bulletin (2007)",Table 4,datasheet
-Nickel alloy Inconel 718,modulus_gpa,93.3,195.811,"Special Metals, INCONEL alloy 718 bulletin (2007)",Table 4,datasheet
-Nickel alloy Inconel 718,modulus_gpa,204.4,190.295,"Special Metals, INCONEL alloy 718 bulletin (2007)",Table 4,datasheet
-Nickel alloy Inconel 718,modulus_gpa,315.6,184.09,"Special Metals, INCONEL alloy 718 bulletin (2007)",Table 4,datasheet
-Nickel alloy Inconel 718,modulus_gpa,426.7,177.885,"Special Metals, INCONEL alloy 718 bulletin (2007)",Table 4,datasheet
-Nickel alloy Inconel 718,modulus_gpa,537.8,170.99,"Special Metals, INCONEL alloy 718 bulletin (2007)",Table 4,datasheet
-Nickel alloy Inconel 718,modulus_gpa,648.9,163.406,"Special Metals, INCONEL alloy 718 bulletin (2007)",Table 4,datasheet
-Nickel alloy Inconel 718,modulus_gpa,760,153.753,"Special Metals, INCONEL alloy 718 bulletin (2007)",Table 4,datasheet
-Nickel alloy Inconel 718,modulus_gpa,871.1,139.274,"Special Metals, INCONEL alloy 718 bulletin (2007)",Table 4,datasheet
-Nickel alloy Inconel 718,poisson,21.1,0.294,"Special Metals, INCONEL alloy 718 bulletin (2007)",Table 4,datasheet
-Nickel alloy Inconel 718,poisson,315.6,0.272,"Special Metals, INCONEL alloy 718 bulletin (2007)",Table 4,datasheet
-Nickel alloy Inconel 718,poisson,648.9,0.283,"Special Metals, INCONEL alloy 718 bulletin (2007)",Table 4,datasheet
-Nickel alloy Inconel 718,poisson,871.1,0.331,"Special Metals, INCONEL alloy 718 bulletin (2007)",Table 4,datasheet
-Nickel alloy Inconel 718,heat_k_w_mk,21.1,11.394,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 5, annealed and aged",datasheet
-Nickel alloy Inconel 718,heat_k_w_mk,93.3,12.5478,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 5, annealed and aged",datasheet
-Nickel alloy Inconel 718,heat_k_w_mk,204.4,14.4228,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 5, annealed and aged",datasheet
-Nickel alloy Inconel 718,heat_k_w_mk,315.6,16.1535,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 5, annealed and aged",datasheet
-Nickel alloy Inconel 718,heat_k_w_mk,426.7,17.8843,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 5, annealed and aged",datasheet
-Nickel alloy Inconel 718,heat_k_w_mk,537.8,19.615,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 5, annealed and aged",datasheet
-Nickel alloy Inconel 718,heat_k_w_mk,648.9,21.3457,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 5, annealed and aged",datasheet
-Nickel alloy Inconel 718,heat_k_w_mk,760,23.2207,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 5, annealed and aged",datasheet
-Nickel alloy Inconel 718,heat_k_w_mk,871.1,24.9514,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 5, annealed and aged",datasheet
-Nickel alloy Inconel 718,conductivity_ratio,21.1,1,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 5, annealed and aged: resistivity at 70 F over resistivity",datasheet
-Nickel alloy Inconel 718,conductivity_ratio,93.3,0.989086,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 5, annealed and aged: resistivity at 70 F over resistivity",datasheet
-Nickel alloy Inconel 718,conductivity_ratio,204.4,0.960265,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 5, annealed and aged: resistivity at 70 F over resistivity",datasheet
-Nickel alloy Inconel 718,conductivity_ratio,315.6,0.94401,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 5, annealed and aged: resistivity at 70 F over resistivity",datasheet
-Nickel alloy Inconel 718,conductivity_ratio,426.7,0.935484,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 5, annealed and aged: resistivity at 70 F over resistivity",datasheet
-Nickel alloy Inconel 718,conductivity_ratio,537.8,0.920051,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 5, annealed and aged: resistivity at 70 F over resistivity",datasheet
-Nickel alloy Inconel 718,conductivity_ratio,648.9,0.913098,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 5, annealed and aged: resistivity at 70 F over resistivity",datasheet
-Nickel alloy Inconel 718,conductivity_ratio,760,0.909661,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 5, annealed and aged: resistivity at 70 F over resistivity",datasheet
-Nickel alloy Inconel 718,conductivity_ratio,871.1,0.910804,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 5, annealed and aged: resistivity at 70 F over resistivity",datasheet
-Nickel alloy Inconel 718,expansion_1e6_k,-195.6,10.62,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 5, mean from 70 F",datasheet
-Nickel alloy Inconel 718,expansion_1e6_k,93.3,13.158,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 5, mean from 70 F",datasheet
-Nickel alloy Inconel 718,expansion_1e6_k,204.4,13.554,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 5, mean from 70 F",datasheet
-Nickel alloy Inconel 718,expansion_1e6_k,315.6,13.932,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 5, mean from 70 F",datasheet
-Nickel alloy Inconel 718,expansion_1e6_k,426.7,14.346,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 5, mean from 70 F",datasheet
-Nickel alloy Inconel 718,expansion_1e6_k,537.8,14.562,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 5, mean from 70 F",datasheet
-Nickel alloy Inconel 718,expansion_1e6_k,648.9,15.102,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 5, mean from 70 F",datasheet
-Nickel alloy Inconel 718,expansion_1e6_k,760,16.038,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 5, mean from 70 F",datasheet
-Nickel alloy Inconel 718,strength_mpa,21.1,1365.16,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 19, hot-rolled and aged",datasheet
-Nickel alloy Inconel 718,strength_mpa,315.6,1265.19,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 19, hot-rolled and aged",datasheet
-Nickel alloy Inconel 718,strength_mpa,537.8,1192.79,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 19, hot-rolled and aged",datasheet
-Nickel alloy Inconel 718,strength_mpa,648.9,1103.16,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 19, hot-rolled and aged",datasheet
-Nickel alloy Inconel 718,strength_mpa,704.4,1006.63,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 19, hot-rolled and aged",datasheet
-Nickel alloy Inconel 718,strength_mpa,760,851.502,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 19, hot-rolled and aged",datasheet
-Nickel alloy Inconel 718,strength_mpa,815.6,723.949,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 19, hot-rolled and aged",datasheet
-Nickel alloy Inconel 718,yield_mpa,21.1,1123.85,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 19, hot-rolled and aged",datasheet
-Nickel alloy Inconel 718,yield_mpa,315.6,1075.58,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 19, hot-rolled and aged",datasheet
-Nickel alloy Inconel 718,yield_mpa,537.8,1020.42,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 19, hot-rolled and aged",datasheet
-Nickel alloy Inconel 718,yield_mpa,648.9,965.266,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 19, hot-rolled and aged",datasheet
-Nickel alloy Inconel 718,yield_mpa,704.4,930.792,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 19, hot-rolled and aged",datasheet
-Nickel alloy Inconel 718,yield_mpa,760,799.792,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 19, hot-rolled and aged",datasheet
-Nickel alloy Inconel 718,yield_mpa,815.6,689.476,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 19, hot-rolled and aged",datasheet
-Nickel alloy Inconel 718,elongation_pct,21.1,21,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 19, hot-rolled and aged",datasheet
-Nickel alloy Inconel 718,elongation_pct,315.6,16,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 19, hot-rolled and aged",datasheet
-Nickel alloy Inconel 718,elongation_pct,537.8,16,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 19, hot-rolled and aged",datasheet
-Nickel alloy Inconel 718,elongation_pct,648.9,15,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 19, hot-rolled and aged",datasheet
-Nickel alloy Inconel 718,elongation_pct,704.4,8,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 19, hot-rolled and aged",datasheet
-Nickel alloy Inconel 718,elongation_pct,760,5,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 19, hot-rolled and aged",datasheet
-Nickel alloy Inconel 718,elongation_pct,815.6,15,"Special Metals, INCONEL alloy 718 bulletin (2007)","Table 19, hot-rolled and aged",datasheet
-Nickel alloy Hastelloy X,density_kg_m3,22,8220,"Haynes International, HASTELLOY X brochure",Physical properties,datasheet
-Nickel alloy Hastelloy X,melt_c,,1260,"Haynes International, HASTELLOY X brochure","Physical properties, start of melting",datasheet
-Nickel alloy Hastelloy X,heat_c_j_kgk,21,486,"Haynes International, HASTELLOY X brochure",PDF p. 8,datasheet
-Nickel alloy Hastelloy X,heat_c_j_kgk,100,487,"Haynes International, HASTELLOY X brochure",PDF p. 8,datasheet
-Nickel alloy Hastelloy X,heat_c_j_kgk,200,484,"Haynes International, HASTELLOY X brochure",PDF p. 8,datasheet
-Nickel alloy Hastelloy X,heat_c_j_kgk,300,491,"Haynes International, HASTELLOY X brochure",PDF p. 8,datasheet
-Nickel alloy Hastelloy X,heat_c_j_kgk,400,507,"Haynes International, HASTELLOY X brochure",PDF p. 8,datasheet
-Nickel alloy Hastelloy X,heat_c_j_kgk,500,531,"Haynes International, HASTELLOY X brochure",PDF p. 8,datasheet
-Nickel alloy Hastelloy X,heat_c_j_kgk,600,564,"Haynes International, HASTELLOY X brochure",PDF p. 8,datasheet
-Nickel alloy Hastelloy X,heat_c_j_kgk,700,606,"Haynes International, HASTELLOY X brochure",PDF p. 8,datasheet
-Nickel alloy Hastelloy X,heat_c_j_kgk,800,657,"Haynes International, HASTELLOY X brochure",PDF p. 8,datasheet
-Nickel alloy Hastelloy X,heat_c_j_kgk,900,716,"Haynes International, HASTELLOY X brochure",PDF p. 8,datasheet
-Nickel alloy Hastelloy X,heat_c_j_kgk,1000,784,"Haynes International, HASTELLOY X brochure",PDF p. 8,datasheet
-Nickel alloy Hastelloy X,expansion_1e6_k,100,13.9,"Haynes International, HASTELLOY X brochure","PDF p. 8, mean from 26 C",datasheet
-Nickel alloy Hastelloy X,expansion_1e6_k,500,15,"Haynes International, HASTELLOY X brochure","PDF p. 8, mean from 26 C",datasheet
-Nickel alloy Hastelloy X,expansion_1e6_k,600,15.3,"Haynes International, HASTELLOY X brochure","PDF p. 8, mean from 26 C",datasheet
-Nickel alloy Hastelloy X,expansion_1e6_k,700,15.7,"Haynes International, HASTELLOY X brochure","PDF p. 8, mean from 26 C",datasheet
-Nickel alloy Hastelloy X,expansion_1e6_k,800,16,"Haynes International, HASTELLOY X brochure","PDF p. 8, mean from 26 C",datasheet
-Nickel alloy Hastelloy X,expansion_1e6_k,900,16.4,"Haynes International, HASTELLOY X brochure","PDF p. 8, mean from 26 C",datasheet
-Nickel alloy Hastelloy X,expansion_1e6_k,975,16.6,"Haynes International, HASTELLOY X brochure","PDF p. 8, mean from 26 C",datasheet
-Nickel alloy Hastelloy X,modulus_gpa,21,205,"Haynes International, HASTELLOY X brochure",PDF p. 8,datasheet
-Nickel alloy Hastelloy X,modulus_gpa,100,202,"Haynes International, HASTELLOY X brochure",PDF p. 8,datasheet
-Nickel alloy Hastelloy X,modulus_gpa,200,198,"Haynes International, HASTELLOY X brochure",PDF p. 8,datasheet
-Nickel alloy Hastelloy X,modulus_gpa,300,192,"Haynes International, HASTELLOY X brochure",PDF p. 8,datasheet
-Nickel alloy Hastelloy X,modulus_gpa,400,187,"Haynes International, HASTELLOY X brochure",PDF p. 8,datasheet
-Nickel alloy Hastelloy X,modulus_gpa,500,180,"Haynes International, HASTELLOY X brochure",PDF p. 8,datasheet
-Nickel alloy Hastelloy X,modulus_gpa,600,173,"Haynes International, HASTELLOY X brochure",PDF p. 8,datasheet
-Nickel alloy Hastelloy X,modulus_gpa,700,165,"Haynes International, HASTELLOY X brochure",PDF p. 8,datasheet
-Nickel alloy Hastelloy X,modulus_gpa,800,157,"Haynes International, HASTELLOY X brochure",PDF p. 8,datasheet
-Nickel alloy Hastelloy X,modulus_gpa,900,148,"Haynes International, HASTELLOY X brochure",PDF p. 8,datasheet
-Nickel alloy Hastelloy X,poisson,22,0.32,"Haynes International, HASTELLOY X brochure",PDF p. 8,datasheet
-Nickel alloy Hastelloy X,yield_mpa,21,376,"Haynes International, HASTELLOY X brochure","PDF p. 5, sheet",datasheet
-Nickel alloy Hastelloy X,yield_mpa,538,253,"Haynes International, HASTELLOY X brochure","PDF p. 5, sheet",datasheet
-Nickel alloy Hastelloy X,yield_mpa,649,241,"Haynes International, HASTELLOY X brochure","PDF p. 5, sheet",datasheet
-Nickel alloy Hastelloy X,yield_mpa,760,233,"Haynes International, HASTELLOY X brochure","PDF p. 5, sheet",datasheet
-Nickel alloy Hastelloy X,yield_mpa,871,193,"Haynes International, HASTELLOY X brochure","PDF p. 5, sheet",datasheet
-Nickel alloy Hastelloy X,yield_mpa,982,88,"Haynes International, HASTELLOY X brochure","PDF p. 5, sheet",datasheet
-Nickel alloy Hastelloy X,yield_mpa,1093,43,"Haynes International, HASTELLOY X brochure","PDF p. 5, sheet",datasheet
-Nickel alloy Hastelloy X,strength_mpa,21,783,"Haynes International, HASTELLOY X brochure","PDF p. 5, sheet",datasheet
-Nickel alloy Hastelloy X,strength_mpa,538,628,"Haynes International, HASTELLOY X brochure","PDF p. 5, sheet",datasheet
-Nickel alloy Hastelloy X,strength_mpa,649,580,"Haynes International, HASTELLOY X brochure","PDF p. 5, sheet",datasheet
-Nickel alloy Hastelloy X,strength_mpa,760,424,"Haynes International, HASTELLOY X brochure","PDF p. 5, sheet",datasheet
-Nickel alloy Hastelloy X,strength_mpa,871,251,"Haynes International, HASTELLOY X brochure","PDF p. 5, sheet",datasheet
-Nickel alloy Hastelloy X,strength_mpa,982,130,"Haynes International, HASTELLOY X brochure","PDF p. 5, sheet",datasheet
-Nickel alloy Hastelloy X,strength_mpa,1093,65,"Haynes International, HASTELLOY X brochure","PDF p. 5, sheet",datasheet
-Nickel alloy Hastelloy X,elongation_pct,21,46.5,"Haynes International, HASTELLOY X brochure","PDF p. 5, sheet",datasheet
-Nickel alloy Hastelloy X,elongation_pct,538,53.6,"Haynes International, HASTELLOY X brochure","PDF p. 5, sheet",datasheet
-Nickel alloy Hastelloy X,elongation_pct,649,65.5,"Haynes International, HASTELLOY X brochure","PDF p. 5, sheet",datasheet
-Nickel alloy Hastelloy X,elongation_pct,760,95.6,"Haynes International, HASTELLOY X brochure","PDF p. 5, sheet",datasheet
-Nickel alloy Hastelloy X,elongation_pct,871,117.9,"Haynes International, HASTELLOY X brochure","PDF p. 5, sheet",datasheet
-Nickel alloy Hastelloy X,elongation_pct,982,81.5,"Haynes International, HASTELLOY X brochure","PDF p. 5, sheet",datasheet
-Nickel alloy Hastelloy X,elongation_pct,1093,50.6,"Haynes International, HASTELLOY X brochure","PDF p. 5, sheet",datasheet
-Nickel alloy Hastelloy X,heat_k_w_mk,25,9.2,"Haynes International, HASTELLOY X brochure",Physical properties,datasheet
-Nickel alloy Hastelloy X,heat_k_w_mk,100,11.2,"Haynes International, HASTELLOY X brochure",Physical properties,datasheet
-Nickel alloy Hastelloy X,heat_k_w_mk,200,14.1,"Haynes International, HASTELLOY X brochure",Physical properties,datasheet
-Nickel alloy Hastelloy X,heat_k_w_mk,600,20.9,"Haynes International, HASTELLOY X brochure",Physical properties,datasheet
-Nickel alloy Hastelloy X,heat_k_w_mk,700,22.8,"Haynes International, HASTELLOY X brochure",Physical properties,datasheet
-Nickel alloy Hastelloy X,heat_k_w_mk,800,24.7,"Haynes International, HASTELLOY X brochure",Physical properties,datasheet
-Nickel alloy Hastelloy X,heat_k_w_mk,900,26.7,"Haynes International, HASTELLOY X brochure",Physical properties,datasheet
-Nickel alloy Hastelloy X,conductivity_ratio,24,1,"Haynes International, HASTELLOY X brochure",Physical properties: resistivity at 24 C over resistivity,datasheet
-Nickel alloy Hastelloy X,conductivity_ratio,205,0.96642,"Haynes International, HASTELLOY X brochure",Physical properties: resistivity at 24 C over resistivity,datasheet
-Nickel alloy Hastelloy X,conductivity_ratio,427,0.937311,"Haynes International, HASTELLOY X brochure",Physical properties: resistivity at 24 C over resistivity,datasheet
-Nickel alloy Hastelloy X,conductivity_ratio,649,0.912726,"Haynes International, HASTELLOY X brochure",Physical properties: resistivity at 24 C over resistivity,datasheet
-Nickel alloy Hastelloy X,conductivity_ratio,871,0.907747,"Haynes International, HASTELLOY X brochure",Physical properties: resistivity at 24 C over resistivity,datasheet
-Nickel alloy Hastelloy X,conductivity_ratio,1094,0.912073,"Haynes International, HASTELLOY X brochure",Physical properties: resistivity at 24 C over resistivity,datasheet
-Titanium alloy A-110AT,yield_mpa,-196,1205.2,"Sullivan 1968, NASA TN D-4444","Table I, p. 25, Ti-5Al-2.5Sn of the extra-low-interstitial grade, middle of both directions",similar material
-Titanium alloy A-110AT,yield_mpa,21,725.328,"Sullivan 1968, NASA TN D-4444","Table I, p. 25, Ti-5Al-2.5Sn of the extra-low-interstitial grade, middle of both directions",similar material
-Titanium alloy A-110AT,strength_mpa,-196,1246.57,"Sullivan 1968, NASA TN D-4444","Table I, p. 25, Ti-5Al-2.5Sn of the extra-low-interstitial grade, middle of both directions",similar material
-Titanium alloy A-110AT,strength_mpa,21,765.318,"Sullivan 1968, NASA TN D-4444","Table I, p. 25, Ti-5Al-2.5Sn of the extra-low-interstitial grade, middle of both directions",similar material
-Titanium alloy A-110AT,modulus_gpa,21,112.729,"Sullivan 1968, NASA TN D-4444","Table I, p. 25, Ti-5Al-2.5Sn of the extra-low-interstitial grade, middle of both directions",similar material
-Titanium alloy A-110AT,expansion_1e6_k,21,8.4,NIST cryogenic material properties,"Ti-6Al-4V, mean from 200 to 293 K, calculated from the fit",similar material
-Aluminium alloy 7039,expansion_1e6_k,21,22.5,NIST cryogenic material properties,"6061-T6, mean from 250 to 293 K, calculated from the fit",similar material
 Aluminium,expansion_1e6_k,21,22.5,NIST cryogenic material properties,"6061-T6, mean from 250 to 293 K, calculated from the fit",similar material
-Aluminium alloy 7039; Aluminium,modulus_gpa,21,70.4,NIST cryogenic material properties,"6061-T6 at 293 K, calculated from the fit",similar material
-Aluminium alloy 7039; Aluminium,heat_c_j_kgk,27,954,NIST cryogenic material properties,"6061-T6 at 300 K, calculated from the fit, 5% error",similar material
+Aluminium,modulus_gpa,21,70.4,NIST cryogenic material properties,"6061-T6 at 293 K, calculated from the fit",similar material
+Aluminium,heat_c_j_kgk,27,954,NIST cryogenic material properties,"6061-T6 at 300 K, calculated from the fit, 5% error",similar material
 Aluminium,heat_k_w_mk,27,212,NIST cryogenic material properties,"1100 aluminium at 300 K, calculated from the fit",similar material
 Aluminium,conductivity_ratio,-73.1,1.67298,Desai et al. 1984 (doi 10.1063/1.555725),"Table 1, p. 1133: resistivity at 293 K over resistivity",measured
 Aluminium,conductivity_ratio,-23.1,1.2297,Desai et al. 1984 (doi 10.1063/1.555725),"Table 1, p. 1133: resistivity at 293 K over resistivity",measured
@@ -235,13 +100,6 @@ Zirconia (94%),expansion_1e6_k,800,10.4,"Ferrotec, Fine Ceramics characteristics
 Zirconia (94%),heat_k_w_mk,20,3,"Ferrotec, Fine Ceramics characteristics table",thermal conductivity,datasheet
 Zirconia (94%),poisson,20,0.31,"Kyocera, Characteristic Table of Fine Ceramics",ZO201N,similar material
 Zirconia (94%),heat_c_j_kgk,20,460,"Kyocera, Characteristic Table of Fine Ceramics",ZO201N,similar material
-Low-expansion ceramic (LE101),strength_mpa,20,200,"Ferrotec, Fine Ceramics characteristics table",bending strength,datasheet
-Low-expansion ceramic (LE101),modulus_gpa,20,140,"Ferrotec, Fine Ceramics characteristics table",Young's modulus,datasheet
-Low-expansion ceramic (LE101),expansion_1e6_k,500,0.5,"Ferrotec, Fine Ceramics characteristics table","thermal expansion from room temperature, printed as under 0.5 to 500 C",datasheet
-Low-expansion ceramic (LE101),expansion_1e6_k,800,2,"Ferrotec, Fine Ceramics characteristics table","thermal expansion from room temperature, printed as under 0.5 to 500 C",datasheet
-Low-expansion ceramic (LE101),heat_k_w_mk,20,4,"Kyocera, Characteristic Table of Fine Ceramics","CO720O, a cordierite with the same density, strength and stiffness",similar material
-Low-expansion ceramic (LE101),poisson,20,0.31,"Kyocera, Characteristic Table of Fine Ceramics",CO720O,similar material
-Low-expansion ceramic (LE101),heat_c_j_kgk,20,740,"Kyocera, Characteristic Table of Fine Ceramics",CO720O,similar material
 Porcelain,strength_mpa,20,130,"CoorsTek, Ceramic Properties Standard, 8510-1042 Rev. J",flexural strength,datasheet
 Porcelain,modulus_gpa,20,104,"CoorsTek, Ceramic Properties Standard, 8510-1042 Rev. J",elastic modulus,datasheet
 Porcelain,heat_k_w_mk,20,5,"CoorsTek, Ceramic Properties Standard, 8510-1042 Rev. J",thermal conductivity,datasheet
@@ -334,9 +192,6 @@ Nylon,heat_k_w_mk,27,0.337,NIST cryogenic material properties,"polyamide at 300 
 Nylon,heat_c_j_kgk,27,1619,NIST cryogenic material properties,"polyamide at 300 K, calculated from the fit",calculated with
 PVC,expansion_1e6_k,21,47.6,NIST cryogenic material properties,"mean from 250 to 293 K, calculated from the fit, which is stated up to 280 K",calculated with
 PVC,heat_c_j_kgk,27,1167,NIST cryogenic material properties,"at 300 K, calculated from the fit",calculated with
-"Carbonyl iron in silicone rubber, 50% iron by mass; Carbonyl iron in silicone rubber, 60% iron by mass; Carbonyl iron in silicone rubber, 70% iron by mass",strength_mpa,20,2.06153,"ARC Technologies, DD-10456, flexible magnetic absorber made from silicone rubber",p. 1,similar material
-"Carbonyl iron in silicone rubber, 50% iron by mass; Carbonyl iron in silicone rubber, 60% iron by mass; Carbonyl iron in silicone rubber, 70% iron by mass",elongation_pct,20,265,"ARC Technologies, DD-10456, flexible magnetic absorber made from silicone rubber",p. 1,similar material
-"Carbonyl iron in silicone rubber, 50% iron by mass; Carbonyl iron in silicone rubber, 60% iron by mass; Carbonyl iron in silicone rubber, 70% iron by mass",limit_c,,190,"ARC Technologies, DD-10456, flexible magnetic absorber made from silicone rubber","p. 1, highest operating temperature",similar material
 E-glass and epoxy laminate (EX-1522); E-glass and epoxy laminate (BT250E-1),expansion_1e6_k,21,11.6,NIST cryogenic material properties,"G-10 CR glass cloth and epoxy, along the cloth, mean from 250 to 293 K, calculated from the fit",similar material
 E-glass and epoxy laminate (EX-1522); E-glass and epoxy laminate (BT250E-1),expansion_through_1e6_k,21,40.3,NIST cryogenic material properties,"G-10 CR glass cloth and epoxy, through the thickness, mean from 250 to 293 K, calculated from the fit",similar material
 E-glass and epoxy laminate (EX-1522); E-glass and epoxy laminate (BT250E-1),heat_k_w_mk,21,0.608,NIST cryogenic material properties,"G-10 CR glass cloth and epoxy, through the thickness at 300 K, calculated from the fit",similar material
@@ -346,16 +201,9 @@ E-glass and epoxy laminate (BT250E-1); Epoxy resin (BT250E-1),soften_c,,125,"Tor
 Quartz and cyanate ester laminate (BTCy-1A),soften_c,,207,"Toray, Radome and Antenna Materials Selector Guide","pp. 4-5, dry glass transition, start of softening, with post cure",datasheet
 Cyanate ester resin (BTCy-1A),soften_c,,185,"Toray, Radome and Antenna Materials Selector Guide","pp. 4-5, dry glass transition, start of softening, without post cure",datasheet
 "Aramid honeycomb (HRH-10), 48 kg/m3; Aramid honeycomb (HRH-10), 96 kg/m3",soften_c,,230,"Hexcel, HexWeb HRH-10 data sheet","p. 5, softens from 230 to 260 C",datasheet
-"Carbon fibre laminate (IM7/977-3), along the outer fibres; Carbon fibre laminate (IM7/977-3), across the outer fibres",limit_c,,177,"Cytec, CYCOM 977-3 technical data sheet","p. 1, dry service; 132 C when wet",datasheet
-"Carbon fibre laminate (IM7/977-3), along the outer fibres; Carbon fibre laminate (IM7/977-3), across the outer fibres",soften_c,,178,"Cytec, CYCOM 977-3 technical data sheet","Table 1, p. 2, resin G', after soaking in water",datasheet
 Aluminium,density_kg_m3,,2699,NIST X-ray mass attenuation coefficients,"Table 1, elements",measured
 Copper,density_kg_m3,,8960,NIST X-ray mass attenuation coefficients,"Table 1, elements",measured
 "Gold, solid",density_kg_m3,,19320,NIST X-ray mass attenuation coefficients,"Table 1, elements",measured
-Titanium alloy A-110AT,density_kg_m3,,4540,NIST X-ray mass attenuation coefficients,"Table 1, elements: pure titanium",similar material
-Aluminium alloy 7039,density_kg_m3,,2740,"Wikipedia, 7039 aluminium alloy","property tables, temper not stated. Secondary source",datasheet
-Aluminium alloy 7039,melt_c,,482,"Wikipedia, 7039 aluminium alloy","property tables, temper not stated. Secondary source. Melts from 482 to 638 C",datasheet
-Aluminium alloy 7039,yield_mpa,20,380,"Wikipedia, 7039 aluminium alloy","property tables, temper not stated. Secondary source",datasheet
-Aluminium alloy 7039,strength_mpa,20,450,"Wikipedia, 7039 aluminium alloy","property tables, temper not stated. Secondary source",datasheet
 "Alder, 11.6% water",density_kg_m3,,459,"Wood Handbook, FPL-GTR-282, chapter 5 (2021)","Table 5-3a, p. 5-4, Alder, red: specific gravity 0.41 at 12% water, plus the water",measured
 "Alder, dry",density_kg_m3,,410,"Wood Handbook, FPL-GTR-282, chapter 5 (2021)","Table 5-3a, p. 5-4, Alder, red: specific gravity 0.41 by its size at 12% water",measured
 "Alder, dry; Alder, 11.6% water",modulus_gpa,21,9.5,"Wood Handbook, FPL-GTR-282, chapter 5 (2021)","Table 5-3a, p. 5-4, Alder, red, along the grain, 12% water",measured
@@ -540,8 +388,6 @@ Copper,yield_mpa,21,70,"Engineering Toolbox, Young's modulus","Copper, yield",se
 "Gold, solid",strength_mpa,21,100,"Wikipedia, Yield (engineering)","Gold, pull",secondary source
 Aluminium,yield_mpa,21,15,"Wikipedia, Yield (engineering)","Pure aluminium, low end of 15 to 20",secondary source
 Aluminium,strength_mpa,21,40,"Wikipedia, Yield (engineering)","Pure aluminium, low end of 40 to 50",secondary source
-Titanium alloy A-110AT,melt_c,,1668,"Wikipedia, Titanium",Pure titanium. The alloy starts to melt somewhat lower,secondary source
-Titanium alloy A-110AT,heat_c_j_kgk,21,524,"Wikipedia, Titanium",Pure titanium,secondary source
 Nylon,modulus_gpa,21,2.93,"Wikipedia, Young's modulus",Nylon 66,secondary source
 Nylon,strength_mpa,21,75,"Wikipedia, Ultimate tensile strength","Moulded nylon 6, low end of 75 to 85",secondary source
 Nylon,melt_c,,264,"Wikipedia, Nylon 66",Melting point,secondary source
@@ -549,7 +395,3 @@ PVC,modulus_gpa,21,3.4,"Wikipedia, Polyvinyl chloride",Rigid,secondary source
 PVC,yield_mpa,21,31,"Wikipedia, Polyvinyl chloride","Rigid, low end of 31 to 60",secondary source
 PVC,limit_c,,60,"Engineering Toolbox, thermoplastics",Highest usable temperature,secondary source
 PVC,density_kg_m3,21,1400,"Engineering Toolbox, thermoplastics",PVC,secondary source
-"Carbonyl iron in epoxy, as much iron as the 50% rubber; Carbonyl iron in epoxy, as much iron as the 60% rubber; Carbonyl iron in epoxy, as much iron as the 70% rubber",limit_c,,204,"Master Bond Supreme 10HT, IEEE Spectrum sponsored article","serviceable up to 400 F, the rating of the bare epoxy",similar material
-"Black iron oxide powder in silicone rubber, as much powder as the 27% epoxy; Black iron oxide powder in silicone rubber, as much powder as the 60% epoxy",strength_mpa,20,2.06153,"ARC Technologies, DD-10456, flexible magnetic absorber made from silicone rubber",p. 1,similar material
-"Black iron oxide powder in silicone rubber, as much powder as the 27% epoxy; Black iron oxide powder in silicone rubber, as much powder as the 60% epoxy",elongation_pct,20,265,"ARC Technologies, DD-10456, flexible magnetic absorber made from silicone rubber",p. 1,similar material
-"Black iron oxide powder in silicone rubber, as much powder as the 27% epoxy; Black iron oxide powder in silicone rubber, as much powder as the 60% epoxy",limit_c,,190,"ARC Technologies, DD-10456, flexible magnetic absorber made from silicone rubber","p. 1, highest operating temperature",similar material
