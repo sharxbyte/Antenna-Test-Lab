@@ -4,6 +4,8 @@ The installer needs Inno Setup 6 (ISCC.exe); without it the step is skipped with
 the installer, from an existing dist/RCSTestRange. `build.py wsl-wheels` downloads only the Linux wheels for the fine
 solver's venv inside WSL (requirements-wsl.txt) into build/wsl_wheels, which a run from source then uses offline.
 
+`build.py --no-install` builds without installing the result over the installed program (the default is to install it); a GitHub build never does.
+
 Needs requirements-dev.txt, a C compiler (Visual Studio Build Tools) and Rust (rustup, stable), for the compiled
 drawing module in native/, which is built and installed first so the program carries it.
 """
@@ -20,7 +22,7 @@ import quiet
 
 ROOT = Path(__file__).parent
 OUT = ROOT / "dist" / "RCSTestRange"
-VERSION = "0.1.8"
+VERSION = "0.1.8.1"
 # only the parts of imagecodecs that elevation maps use
 CODECS = ["_imcd", "_shared", "_shared_cython", "_zlib", "_deflate", "_lzma", "_zstd", "_lerc", "_jpeg", "_numpy"]
 # Left out of the compile, so a build here carries what the GitHub build does: rtree (requirements-wsl.txt), yaml
@@ -313,7 +315,30 @@ def installer():
     return out
 
 
-def main():
+def high_priority():
+    """This process, and so the compiler and every program it starts, at High priority (user, 2026-12-16)."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.GetCurrentProcess.restype = ctypes.c_void_p
+    k.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+    if not k.SetPriorityClass(k.GetCurrentProcess(), 0x80):                  # HIGH_PRIORITY_CLASS
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+def install(setup):
+    """Install the built program over the one installed (same AppId and folder, so it upgrades in place). The installer closes
+    the program if it is running."""
+    if setup is None:
+        print("No installer was made, so nothing was installed")
+        return
+    subprocess.run([str(setup), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], check=True)
+    print("Installed", setup.name)
+
+
+def main(do_install=True):
+    high_priority()
     collect_licences(ROOT / "build" / "licence-check")    # a missing text stops the build here, not after the compile
     native_module()
     cmd = [sys.executable, "-m", "nuitka", "--standalone", "--assume-yes-for-downloads", "--enable-plugin=pyside6",
@@ -337,7 +362,9 @@ def main():
     if quiet.run([OUT / "RCSTestRange.exe", "check"], cwd=OUT.parent):       # hidden, so no window appears
         sys.exit("The self-check failed")
     print("Built", OUT)
-    installer()
+    setup = installer()
+    if do_install:
+        install(setup)
 
 
 if __name__ == "__main__":
@@ -346,4 +373,6 @@ if __name__ == "__main__":
     elif sys.argv[1:] == ["wsl-wheels"]:
         print("Linux wheels for WSL in", wsl_wheels())
     else:
-        main()
+        # By default a local build is installed over the installed program when it is done. --no-install builds only. A
+        # build on GitHub (CI is set there) never installs.
+        main(do_install="--no-install" not in sys.argv[1:] and not os.environ.get("CI"))

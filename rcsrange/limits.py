@@ -5,8 +5,8 @@ such as PyFR too), no start that would leave less than 10% of the memory or of t
 processor, memory or card memory passes 85% in use, long jobs slow down (`breathe`) until it is back under. One heavy job
 at a time machine-wide (the same lock file as the development tools, so a test run and a solver never overlap).
 
-Tests keep the development rules of AGENTS.md: they run under quiet.py at below-normal priority, and a solver started
-from them inherits it (Windows gives a child its parent's below-normal class when the child asks for none).
+Tests keep the development rules of AGENTS.md: they run under quiet.py at high priority, and a solver started
+from them inherits it (Windows gives a child its parent's class when the child asks for none).
 """
 import contextlib
 import ctypes
@@ -78,7 +78,7 @@ def limited_env(base=None):
 
 def child_flags():
     """Windows creation flags for a solver: no console window, its own group so it can be stopped. No priority class: it
-    runs at normal priority from the program (user rule, 2026-12-14), and at below-normal under a test runner."""
+    runs at its parent's priority: normal from the program (user rule, 2026-12-14), high under a test runner."""
     if sys.platform != "win32":
         return 0
     return subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP

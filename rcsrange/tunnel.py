@@ -157,6 +157,51 @@ def whole(V, F, pieces=20000):
     return replace(b, V=V, F=F, noses=noses, src=src, group=np.arange(len(F)), tails=np.zeros((0, 4), int), note=[], base=0.0)
 
 
+def fine_mesh(m, b):
+    """The model as imported, for drawing the result on: (V, F, split). Only faces longer than about two panels are halved
+    (the shape stays exactly the same: a flat face in two flat halves), so the pressure, worked out on the solver's panels,
+    shows across a big flat face and not as one colour. Faces that are already small are never touched."""
+    V, F = np.asarray(m.V, float), np.asarray(m.F, np.int64)
+    if not len(F):
+        return V, F, False
+    area = float(W.geometry(b.V, b.F)[2].mean())
+    limit = 2.3 * np.sqrt(area)                                      # about 1.5 times the edge of a panel
+    most = len(F) + 12 * len(b.F)
+    split = False
+    for _ in range(40):
+        P = V[F]
+        L = np.linalg.norm(np.roll(P, -1, 1) - P, axis=2)
+        on = L.max(1) > limit
+        if not on.any() or len(F) > most:
+            break
+        split = True
+        i, k = np.flatnonzero(on), L[on].argmax(1)
+        p, q, r = F[i, k], F[i, (k + 1) % 3], F[i, (k + 2) % 3]
+        mid = len(V) + np.arange(len(i))
+        V = np.vstack([V, (V[p] + V[q]) / 2])
+        F = np.concatenate([F[~on], np.c_[p, mid, r], np.c_[mid, q, r]])
+    return V, F, split
+
+
+def face_map(V, F, b):
+    """For each face of (V, F), the solver panel of b nearest to it on the same side, or -1 where none is near (a part left out
+    of the wind). The pressure is worked out on the panels but shown on these faces."""
+    from scipy.spatial import cKDTree
+    if not len(F):
+        return np.zeros(0, np.int32)
+    cm, nm, _ = W.geometry(V, F)
+    if (np.cross(V[F[:, 0]], V[F[:, 1]]) * V[F[:, 2]]).sum() < 0:        # outward, as W.prepare makes the panels
+        nm = -nm
+    cb, nb, ab = W.geometry(b.V, b.F)
+    k = min(4, len(cb))
+    d, j = cKDTree(cb).query(cm, k=k)
+    d, j = d.reshape(len(cm), k), j.reshape(len(cm), k)
+    pick = (nb[j] * nm[:, None, :]).sum(2).argmax(1)                  # of the nearest few, the one facing the same way
+    rows = np.arange(len(cm))
+    near = d[rows, pick] <= 3 * np.sqrt(float(ab.sum()) / len(cb)) + 1e-9 * max(float(np.ptp(V, axis=0).max()), 1.0)
+    return np.where(near, j[rows, pick], -1).astype(np.int32)
+
+
 def through(b, pas, air, mach, quick=False, rule="speed"):
     """(body, notes): the body with air blown through the lids of its passages and the force of the air inside them.
     rule: how the duct treats the air, see ducts.py."""
@@ -338,7 +383,12 @@ def run(m, o, progress=None, stop=None, gpu=True, mats=None):
     d.update(model=m.name, height=o["height"], speed=mach * air.a, q=float(d_q(air, mach)), re=float(re), area=b.area, span=b.span,
              chord=b.chord, centre=b.centre.tolist(), V=b.V.astype(np.float32), F=b.F.astype(np.int32), cp=main.cp.astype(np.float32),
              lines=air_lines, shocks=jumps.astype(np.float32), notes=notes, stall=top, stall_how=how, tails=b.V[b.tails[:, :2]].astype(np.float32),
-             curve=dict(alpha=[r.alpha for r in rows], lift=[r.lift for r in rows], drag=[r.drag for r in rows], pitch=[r.pitch for r in rows]))
+             curve=dict(alpha=[r.alpha for r in rows], lift=[r.lift for r in rows], drag=[r.drag for r in rows], pitch=[r.pitch for r in rows]),
+             )
+    Vd, Fd, split = fine_mesh(m, b)                            # the model as imported, to draw the result on in full detail
+    d["face_of"] = face_map(Vd, Fd, b)                         # each of its faces -> the solver panel nearest it
+    if split:                                                  # only where big faces were halved is a mesh of its own kept
+        d["draw_V"], d["draw_F"] = Vd.astype(np.float32), Fd.astype(np.int32)
     return d
 
 

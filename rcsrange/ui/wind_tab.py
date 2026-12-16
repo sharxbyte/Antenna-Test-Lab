@@ -8,8 +8,8 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QFileDialog, QHeaderView, QLineEdit, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import QFileDialog, QHeaderView, QLineEdit, QSlider, QSplitter, QVBoxLayout, QWidget
 
 from .. import airview, ducts, flight, flow, gpu, hot, native, openings, section, surfaces, thrust, tunnel
 from .. import wind as W
@@ -34,11 +34,26 @@ RECALL = 12                                        # recent runs kept in memory
 
 MIST = .0055                  # size of the puffs the air is drawn with, as a share of the model's length
 WISP = 7                      # puffs in each wisp that drifts along a path
+TIP, BELLY = .08, 1.6         # size of the air at the ends of a stream and in the middle of it, against the puff size MIST
+AIR_BASE = 30                 # slider value of the airflow opacity that looks as it did before the slider existed
+
+
+def taper(u):
+    """Size factor along a stream, u from 0 at its start to 1 at its end: from a point, widening to the middle and back to a
+    point. The sine to a power a little over 1 keeps the tips slim for longer, so they end gradually pointed."""
+    return TIP + (BELLY - TIP) * np.sin(np.pi * np.clip(np.asarray(u, float), 0, 1)) ** 1.25
+
+
+def line_fraction(lines):
+    """How far along its own line each point of lines["points"] lies, 0 to 1."""
+    counts = np.asarray(lines["count"], int)
+    first = np.repeat(np.cumsum(counts) - counts, counts)
+    return (np.arange(counts.sum()) - first) / np.maximum(np.repeat(counts, counts) - 1, 1)
 
 
 class WindTab(QWidget):
     OPT = dict(what="model", model=None, method="Quick", detail="Normal", mach=.23, unit="Mach", alpha=4.0, beta=0.0, height=0.0, warmer=0.0, curve=True,
-               flight="aerodynamics", ground=5.0, lines=True, shocks=True, contours=False, vortices=False, colour="pressure", edges=False, arrows=True, animate=True, freq=10e9, pol="V", seen=45.0,
+               flight="aerodynamics", ground=5.0, lines=True, shocks=True, contours=False, vortices=False, colour="pressure", edges=False, arrows=True, animate=True, freq=10e9, pol="V", seen=45.0, air_opacity=AIR_BASE,
                source="cut", at=.25, code="0012", chord=1.0, smach=.2, through=True, speeds="", diff=None, **tunnel.SMOOTH)
 
     def __init__(self, win):
@@ -121,6 +136,18 @@ class WindTab(QWidget):
         else:
             self.sync_animation()
 
+    def air_k(self):
+        """How much denser than before the airflow is drawn, from the opacity slider."""
+        return float(self.opt["air_opacity"]) / AIR_BASE
+
+    def set_air_opacity(self, v):
+        """The slider: only the air is drawn again, not the model and its colours."""
+        self.opt["air_opacity"] = v
+        air = getattr(self, "_streams", None)
+        if air is not None and self.opt["lines"] and "w_air" in self.view.actors:
+            self.view.cloud("w_air", air[0], air[1], min(.07 * self.air_k(), 1.0))
+            self.view.redraw()
+
     def sync_animation(self):
         on = self.opt["animate"] and self.win.tabs.index() == 2 and bool(self._flow_paths or self._lift_path is not None)
         if on and not self.animation_timer.isActive():
@@ -162,7 +189,8 @@ class WindTab(QWidget):
             at = (start[..., None] + dash[:, None, None] * np.linspace(0, 1, WISP)).reshape(len(lines), -1)      # two wisps per line
             puffs = native.along(list(lines), list(distances), at).reshape(-1, 3)
             swell = np.tile(np.sin(np.pi * (np.arange(WISP) + .5) / WISP), len(puffs) // WISP)        # thin at both ends
-            self.view.cloud("w_air_wisps", puffs, self._mist * (1 + .9 * swell), .05 + .2 * swell)
+            along = np.clip(at / total[:, None], 0, 1).reshape(-1)       # how far along its stream each puff is
+            self.view.cloud("w_air_wisps", puffs, self._mist * (1 + .9 * swell) * taper(along), np.clip((.05 + .2 * swell) * self.air_k(), 0, 1))
         if self._lift_path is not None:
             a, b = self._lift_path
             start = phase * .8
@@ -637,6 +665,12 @@ class WindTab(QWidget):
         P.add(check("Airflow", o["lines"], self.put("lines", False)))
         if o["lines"]:
             P.add(check("Animate the airflow", o["animate"], self.set_animation, "Wisps drift along the paths at the air's own speed"))
+            see = QSlider(Qt.Orientation.Horizontal)
+            see.setRange(0, 100)
+            see.setValue(int(o["air_opacity"]))
+            see.setToolTip("How thick the air is drawn. Further right shows it more strongly, to the left it fades away")
+            see.valueChanged.connect(self.set_air_opacity)
+            P.field("Airflow opacity", see)
         if tunnel.method_for(o["mach"], o["method"])[0] == "Detailed":
             P.add(check("Shock waves", o["shocks"], self.put("shocks", False),
                         "Drawn as surfaces where the detailed run kept its airflow data, else as dots"))
@@ -985,7 +1019,13 @@ class WindTab(QWidget):
         lo, hi = (float(np.quantile(val, q)) for q in (.05, .98))
         lo, hi = float(np.clip(lo, -3, -.02)), float(np.clip(hi, .02, 3))
         t = np.where(val < 0, -val / lo, val / hi)
-        self.view.mesh("w_model", r["V"], r["F"], rgb=two_sided(np.clip(t, -1, 1)))
+        V, F, own = r["V"], r["F"], self.m
+        fo = r.get("face_of")
+        mine = ((r["draw_V"], r["draw_F"]) if "draw_F" in r else (own.V, own.F)) if fo is not None else None
+        if mine is not None and len(mine[1]) == len(fo):       # the model as imported, each face coloured from its nearest panel
+            fo = np.asarray(fo, np.int64)
+            t, (V, F) = np.where(fo >= 0, t[np.maximum(fo, 0)], 0.0), mine
+        self.view.mesh("w_model", V, F, rgb=two_sided(np.clip(t, -1, 1)))
         self.scale.set(list(POLES[theme.name()]), [f"{lo:.2g} or lower, {words[0]}", "0", f"{words[1]}, {hi:.2g} or higher"])
 
     def airflow(self, r):
@@ -1028,7 +1068,8 @@ class WindTab(QWidget):
                                   + (" Lines across the air: Mach number, middle plane." if o["contours"] and self.airflow(r) is not None else ""))
             if o["lines"] and len(r["lines"]["points"]):
                 self._mist = MIST * float(np.ptp(r["V"], axis=0).max())
-                v.cloud("w_air", r["lines"]["points"], self._mist, .07)
+                self._streams = (np.asarray(r["lines"]["points"], float), self._mist * taper(line_fraction(r["lines"])))
+                v.cloud("w_air", self._streams[0], self._streams[1], min(.07 * self.air_k(), 1.0))
                 self.prepare_animation(r["lines"])
             air = self.airflow(r)
             if o["shocks"] and air is not None:

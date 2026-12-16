@@ -96,8 +96,8 @@ def weights(P, T):
 class Echo:
     """Echo of one body straight back to distant emitters. Uses the graphics card for faces and bounces where it can."""
 
-    def __init__(self, p, body, f, pol, water, tick=None):
-        self.p, self.body, self.f, self.pol, self.water = p, body, f, pol, water
+    def __init__(self, p, body, f, pol, water, tick=None, stop=None):
+        self.p, self.body, self.f, self.pol, self.water, self.stop = p, body, f, pol, water, stop
         self.kw = dict(pol=pol, water=water, mats=p.mats(), edges=p.calc["edges"], bounces=p.calc["bounces"], gpu=p.use_gpu())
         m = body.model
         first = rcs.scatter(body, f, direction(0, 0), max_rays=20_000, **self.kw)       # for its notes, and to fill the tables
@@ -110,6 +110,12 @@ class Echo:
             if gpu.device() is not None:
                 self.card = gpu.Tracer(body, m.stacks, tables, use, f, water, p.mats())
                 self.methods = sorted({*self.methods, "All directions calculated on " + gpu.name()})
+
+    def _halt(self):
+        """Ends the look at once when Stop was pressed: each thread would otherwise finish its whole direction first."""
+        if self.stop and self.stop():
+            from .const import Cancelled
+            raise Cancelled
 
     def __call__(self, d, tick=None):
         d = np.atleast_2d(d)
@@ -125,15 +131,18 @@ class Echo:
 
         def look(card, j):
             u = d[j]
+            self._halt()
             x = card.faces(k, u, u, np.inf, np.inf, self.pol, self.pol, self.water)
+            self._halt()
             if do_edges:
                 x += rcs._edge_field(b, m.stacks, self.f, k, u, u, np.inf, np.inf, 1.0, self.pol, self.pol, self.water, self.kw["mats"], w).sum()
+            self._halt()
             if self.kw["bounces"] and not b.convex:
                 y, more = card.bounces(k, u, u, np.inf, np.inf, self.pol, self.pol, self.water, 240_000)
                 w.extend(more)
                 x += y
             return x
-        out[:] = limits.share_out(look, len(d), self.card.twin, most=rcs.MOST_LOOKS, progress=tick, name="directions")
+        out[:] = limits.share_out(look, len(d), self.card.twin, most=rcs.MOST_LOOKS, progress=tick, stop=self.stop, name="directions")
         more = 0.0
         if not self.water:
             r = np.full(len(d), np.inf)
@@ -181,7 +190,7 @@ def all_directions(p, model_id, f, sonar=False, pol="V", limit=None, points=10_0
     part = _ticker(progress, stop, points)
     done = [0]
     part(0)(0.0)
-    echo = Echo(p, body, f, pol, water)
+    echo = Echo(p, body, f, pol, water, stop=stop)
 
     def run(d):
         s = echo(d, lambda x: part(done[0])(x * len(d)))

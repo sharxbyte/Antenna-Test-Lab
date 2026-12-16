@@ -3,7 +3,7 @@
 
 A Job prepares nothing itself: the solver's own module writes the case folder and gives the command, the memory it expects
 and a function that reads progress from the solver's output. The Job checks the limits (limits.py), waits its turn for the
-one heavy job allowed at a time, starts the solver below normal priority with capped threads, follows its output into a
+one heavy job allowed at a time, starts the solver at its parent's priority with capped threads, follows its output into a
 log, and stops the whole process tree when asked.
 """
 import os

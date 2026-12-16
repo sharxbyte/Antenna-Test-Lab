@@ -1,6 +1,6 @@
 """System resource guardrails for tests, solvers and subagents (see AGENTS.md / CLAUDE.md).
 
-- CPU: run at BelowNormal priority; cap workers at min(logical - 4, physical - 2).
+- CPU: run at High priority; cap workers at min(logical - 4, physical - 2).
 - RAM: refuse to start when total use would pass 88 %.
 - GPU / heavy jobs: one at a time, machine-wide, through a lock file.
 - VRAM: peak below 21.5 GB (10 % of 24 GB free); exported as GUARDRAIL_VRAM_BYTES for solvers to size chunks.
@@ -15,7 +15,7 @@ from pathlib import Path
 
 RAM_MAX_USED = 0.88
 VRAM_MAX_BYTES = int(21.5 * 2**30)
-BELOW_NORMAL_PRIORITY_CLASS = 0x4000
+HIGH_PRIORITY_CLASS = 0x80                       # user, 2026-12-16: high or real time is fine; below normal made builds and tests slow
 LOCK_FILE = Path(tempfile.gettempdir()) / "agent_heavy_job.lock"
 LOCK_ENV = "GUARDRAIL_LOCK_HELD"
 THREAD_VARS = ("OMP_NUM_THREADS", "RAYON_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS",
@@ -62,12 +62,12 @@ def apply_env() -> None:
 
 
 def lower_priority() -> None:
-    """Put this process (and the children it starts) at BelowNormal priority."""
+    """Put this process (and the children it starts) at High priority on Windows. (The name is kept for its callers.)"""
     if sys.platform == "win32":
         k = ctypes.WinDLL("kernel32", use_last_error=True)
         k.GetCurrentProcess.restype = ctypes.c_void_p
         k.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
-        if not k.SetPriorityClass(k.GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS):
+        if not k.SetPriorityClass(k.GetCurrentProcess(), HIGH_PRIORITY_CLASS):
             raise ctypes.WinError(ctypes.get_last_error())
     else:
         os.nice(5)

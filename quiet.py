@@ -10,7 +10,7 @@ from ctypes import wintypes as w
 from pathlib import Path
 
 ALL, INHERIT = 0x10000000, 0x100                         # GENERIC_ALL, STARTF_USESTDHANDLES
-BELOW_NORMAL = 0x4000                                    # BELOW_NORMAL_PRIORITY_CLASS: keeps two cores' worth of headroom for the desktop
+HIGH = 0x80                                              # HIGH_PRIORITY_CLASS (user, 2026-12-16: high or real time is fine, below normal slowed builds and tests); two cores' worth of threads stay free for the desktop
 
 
 def _guardrails():
@@ -33,7 +33,7 @@ class _Proc(ctypes.Structure):
 
 
 def run(cmd, cwd=None):
-    """Run cmd to its end, at BelowNormal priority with capped threads, and return its exit code."""
+    """Run cmd to its end, at High priority with capped threads, and return its exit code."""
     g = _guardrails()
     g.apply_env()                                        # the child inherits this environment
     g.check_ram()
@@ -63,7 +63,7 @@ def _run(cmd, cwd):
             k.SetHandleInformation(h, 1, 1)
     try:
         line = ctypes.create_unicode_buffer(subprocess.list2cmdline([str(x) for x in cmd]))
-        if not k.CreateProcessW(None, line, None, None, True, BELOW_NORMAL, None, str(cwd) if cwd else None, ctypes.byref(s), ctypes.byref(p)):
+        if not k.CreateProcessW(None, line, None, None, True, HIGH, None, str(cwd) if cwd else None, ctypes.byref(s), ctypes.byref(p)):
             raise ctypes.WinError(ctypes.get_last_error())
         while k.WaitForSingleObject(p.process, 500) == 258:             # wakes twice a second so Ctrl+C works
             pass
