@@ -7,7 +7,7 @@ These were programmed using Visual Studio Code, with the assistance of Claude Co
 ## What it does
  --Import your own models or someone else's. 
  --test the aerodynamics using PyFR fluid simulation
-![Star Citizen Aegis Reclaimer in wind tunnel](https://imgur.com/zgu15s0)
+![Star Citizen Aegis Reclaimer in wind tunnel](https://github.com/sharxbyte/Open-RCS-and-Aerodynamics-Simlab/blob/main/zgu15s0%20-%20Imgur.png?raw=true)
  
  --scan with 2500, 5000, or 10000 simulated radar directions at various frequencies to test the Radar Cross Section from all directions.
  ![Radar Cross Section](https://github.com/sharxbyte/Open-RCS-and-Aerodynamics-Simlab/blob/main/YJCxIkl%20-%20Imgur.png)
