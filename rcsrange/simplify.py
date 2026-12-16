@@ -20,7 +20,8 @@ KEEP_SHAPE = .02                  # what a chosen distance may change the volume
 EASE = 4                          # halvings of the distance tried before a result that breaks the surface is shown
 MANY = 1_500_000                   # faces `thin` keeps when not told otherwise (imports ask loadtime.most_faces)
 THIN_STEPS = (1e-5, 2e-5, 5e-5, 1e-4, 2e-4, 5e-4, 1e-3)    # distances `thin` tries, as shares of the model's size
-NARROW = 3                         # halvings between the last two steps, so a thinned mesh keeps close to the faces allowed
+NARROW = 3                         # tries between the last two steps at most, so a thinned mesh keeps close to the faces allowed
+CLOSE = .7                         # ... which is close enough from this share of them
 
 
 class Stopped(Exception):
@@ -588,11 +589,91 @@ def auto(m, job=None, progress=lambda x: None, stop=lambda: False):
         mid = (lo + hi) // 2
         lo, hi = (mid, hi) if fits(STEPS[mid]) else (lo, mid)
         progress(.5 + .3 * (1 - (hi - lo) / len(STEPS)))
-    for i in range(lo, -1, -1):
+    best, low, high = None, -1, lo + 1             # the largest of those distances whose result is sound: that one first, since
+    i = lo                                         # it mostly is, then by halves (one by one the Reclaimer took 200 s)
+    while low < i < high:
         r = j.measured(_mirrored(m, j.run(STEPS[i] * j.size, np.radians(8))))
         if r.most <= 1.5 * r.distance and abs(r.area) <= 2 * KEEP_AREA and r.valid:
-            return r
-    return j.measured(_mirrored(m, j.run(0.0, flat=False)))
+            best, low = r, i
+        else:
+            high = i
+        progress(.8 + .2 * (1 - (high - low) / (lo + 2)))
+        i = (low + high) // 2
+    return best or j.measured(_mirrored(m, j.run(0.0, flat=False)))
+
+
+# ---------------------------------------------------------------- large models, in a helper process
+
+LARGE = 100_000                    # faces from which the window has the work done in a helper: starting one takes 1 to 2 s
+
+
+def _far_child(asks, q, halt, m, faces, close, best):
+    """Makes the Job ready, answers once, then answers every (distance, angle, flat) asked for."""
+    from .procs import SAYS
+    say, stop = lambda x: q.put((SAYS, x)), halt.is_set
+
+    def answer(fn):
+        try:
+            q.put(("ok", fn()))
+        except Stopped:
+            q.put(("stopped", None))
+        except MemoryError:
+            q.put(("error", "This needs more memory than the computer has"))
+        except Exception as e:                                    # raised again in the program, which shows it
+            q.put(("error", str(e) if isinstance(e, ValueError) else f"{type(e).__name__}: {e}"))
+    j = []
+
+    def ready():
+        if best:
+            inner = len(m.stacks) > 1 and len(np.unique(m.face_stack)) > 1
+            j.append(Job(m, None, True, not inner, lambda x: say(.5 * x), stop))
+            r = auto(m, j[0], say, stop)
+        else:
+            j.append(Job(m, faces, close, False, say, stop))
+            r = None
+        return j[0].partial, j[0].cleaned, r
+    answer(ready)
+    while j:
+        d, a, flat = asks.get()
+        answer(lambda: j[0].preview(d, a, flat))
+
+
+class Far:
+    """A Job kept in a helper process: the library that merges faces lets nothing else in its process run meanwhile, so a
+    large model froze the window (2026-12-15)."""
+
+    def __init__(self, m, faces=None, close=False, best=False, progress=lambda x: None, stop=lambda: False):
+        from .procs import Helper
+        self.stop, self.closed = stop, False
+        self.helper = Helper(_far_child, (m, faces, close, best))
+        try:
+            self.partial, self.cleaned, self.best = self._take(self.helper.answer(stop, progress))
+        except BaseException:
+            self.close()
+            raise
+
+    def _take(self, got):
+        kind, what = got
+        if kind == "stopped":
+            raise Stopped
+        if kind == "error":
+            raise ValueError(what)
+        return what
+
+    def preview(self, distance, angle, flat=True):
+        from .procs import Died
+        if self.closed:
+            raise Stopped
+        try:
+            return self._take(self.helper.ask((distance, angle, flat), lambda: self.stop()))
+        except (Died, OSError, ValueError):
+            if self.closed:                                       # the preview was left while this was under way
+                raise Stopped from None
+            raise
+
+    def close(self):
+        self.closed = True
+        self.helper.close()
 
 
 def thin(V, F, most=MANY, progress=lambda x: None, distance=None):
@@ -603,20 +684,33 @@ def thin(V, F, most=MANY, progress=lambda x: None, distance=None):
     V2, F2, _, n, _ = closed_up(V, F[i], False)
     ids = np.r_[np.zeros(n, int), np.full(len(F2) - n, -1)]
     x, names = _solid(V2, F2, ids)
-    fine = None                                    # the largest distance found that still leaves too many faces
-    for k in ((distance / size,) if distance else THIN_STEPS):
-        y = x.simplify(k * size)
+    made = [(0.0, x)]                              # solids already made lighter, by growing distance
+
+    def lighter(k):
+        """By a distance of k sizes, starting from a solid made lighter by a quarter of that at most: from the whole mesh each
+        time, the Reclaimer's 5.9 million faces took 101 s. From a closer one, only the small rest of the distance would
+        count, and narrowing down would change nothing (a ball of 81,920 faces kept 11,294 of 20,000 allowed)."""
+        d, s = max((m for m in made if m[0] <= k / 4), key=lambda m: m[0])
+        return s.simplify((k - d) * size)
+    fine, many = 0.0, 0                            # the largest distance found that still leaves too many faces, and how many
+    for k in (distance / size,) if distance else THIN_STEPS:
+        y = lighter(k)
         if y.num_tri() <= most:
             break
-        fine = k
-    if not distance and fine is not None:          # the steps are 2 to 2.5 times apart: go no further than needed
-        for _ in range(NARROW):
-            mid = np.sqrt(fine * k)
-            z = x.simplify(mid * size)
+        if not distance:
+            fine, many = k, y.num_tri()
+            made.append((k, y))
+    if not distance and fine:                      # the steps are 2 to 2.5 times apart: go no further than needed. The count
+        for _ in range(NARROW):                    # falls about as a power of the distance: aim between the two found
+            if y.num_tri() >= CLOSE * most:
+                break
+            part = np.log(many / ((1 + CLOSE) / 2 * most)) / np.log(many / max(y.num_tri(), 1))
+            mid = fine * (k / fine) ** np.clip(part, .1, .9)
+            z = lighter(mid)
             if z.num_tri() <= most:
                 k, y = mid, z
             else:
-                fine = mid
+                fine, many = mid, z.num_tri()
     V, F, ids = _mesh_of(y, names)
     F = F[ids != -1]
     V, F = weld(V, F, 1e-9 * size)

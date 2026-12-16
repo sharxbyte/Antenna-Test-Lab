@@ -43,6 +43,7 @@ class XYPlot(QWidget):
         self.setMouseTracking(True)
         self.x, self.series, self.xlab, self.ylab, self.mouse = np.zeros(0), [], "", "", None
         self.mark, self.level, self.lo, self.hi, self.floor, self.scrubs, self.left = None, None, None, None, None, False, 58
+        self.right, self.view, self.wheel = 14, None, None         # view: (first, last) shown of the axis, None for all; wheel: who takes the wheel
 
     def set(self, x, series, xlab, ylab, lo=None, hi=None, floor=None, level=None):
         """floor: the axis never reaches further than this below the top. level: (value, name) of a line across."""
@@ -60,7 +61,13 @@ class XYPlot(QWidget):
         return a - pad if self.lo is None else self.lo, b + pad if self.hi is None else self.hi
 
     def _box(self):
-        return self.left, 30, self.width() - self.left - 14, self.height() - 74
+        return self.left, 30, self.width() - self.left - self.right, self.height() - 74
+
+    def ends(self):
+        return self.view or (float(self.x[0]), float(self.x[-1]))
+
+    def wheelEvent(self, e):
+        self.wheel(e) if self.wheel else e.ignore()
 
     def paintEvent(self, _):
         p = QPainter(self)
@@ -69,7 +76,7 @@ class XYPlot(QWidget):
             return
         L, T, w, h = self._box()
         a, b = self.span()
-        x0, x1 = float(self.x[0]), float(self.x[-1])
+        x0, x1 = self.ends()
         X = lambda v: L + (v - x0) / (x1 - x0) * w
         Y = lambda v: T + (b - np.clip(v, a, b)) / (b - a) * h
         at = L
@@ -99,6 +106,8 @@ class XYPlot(QWidget):
             p.setPen(QPen(theme.q("text"), 1, Qt.PenStyle.DashLine))
             p.drawLine(QPointF(L, Y(self.level[0])), QPointF(L + w, Y(self.level[0])))
             p.drawText(QRectF(L + 4, Y(self.level[0]) - 18, w - 8, 18), RIGHT | MIDDLE, self.level[1])
+        if self.view:
+            p.setClipRect(QRectF(L, T - 2, w, h + 4))
         for s in self.series:
             y = np.asarray(s[1], float)
             if len(s) > 4:                           # its own places along the axis: dots
@@ -115,7 +124,8 @@ class XYPlot(QWidget):
                 if ok[i]:
                     q = [QPointF(X(u), Y(v)) for u, v in zip(self.x[i:j], y[i:j])]
                     p.drawPolyline(QPolygonF(q)) if len(q) > 1 else p.drawPoint(q[0])
-        if self.mark is not None:
+        p.setClipping(False)
+        if self.mark is not None and (not self.view or x0 <= self.mark <= x1):
             p.setPen(QPen(theme.q("accent"), 2))
             p.drawLine(QPointF(X(np.clip(self.mark, x0, x1)), T), QPointF(X(np.clip(self.mark, x0, x1)), T + h))
         if self.mouse is not None and L <= self.mouse.x() <= L + w:
@@ -145,7 +155,8 @@ class XYPlot(QWidget):
     def _scrub(self, e):
         L, _, w, _ = self._box()
         if self.scrubs and len(self.x) > 1 and e.buttons():
-            self.scrubbed.emit(float(self.x[0] + np.clip((e.position().x() - L) / w, 0, 1) * (self.x[-1] - self.x[0])))
+            a, b = self.ends()
+            self.scrubbed.emit(float(a + np.clip((e.position().x() - L) / w, 0, 1) * (b - a)))
 
     def mousePressEvent(self, e):
         self._scrub(e)

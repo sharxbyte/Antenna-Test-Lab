@@ -9,14 +9,13 @@ log, and stops the whole process tree when asked.
 import os
 import queue
 import shutil
-import signal
 import subprocess
 import sys
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 
-from . import limits
+from . import limits, procs
 from .backend import Backend
 
 
@@ -30,6 +29,7 @@ class Failed(Exception):
 
 class Runner:
     name = "runner"
+    guarded = False                                       # whether its solvers run where procs cannot end them, under GUARD
 
     def available(self):
         """(usable, why not)."""
@@ -65,11 +65,28 @@ def wsl_path(p):
     return "/mnt/" + w.drive[0].lower() + "/" + "/".join(w.parts[1:])
 
 
+# Run inside Linux, where ending wsl.exe may leave the solver running: the solver gets a process group of its own, which is
+# ended as soon as this script's input closes. The program holds the other end, so that happens however the program ends.
+GUARD = """exec 3<&0
+setsid "$@" </dev/null 3<&- &
+solver=$!
+( while read -r _ <&3; do :; done; kill -KILL -- "-$solver" ) >/dev/null 2>&1 &
+guard=$!
+exec 3<&-
+wait "$solver"
+code=$?
+kill "$guard" 2>/dev/null
+exit "$code"
+"""
+GUARD_NAME = "run_guarded.sh"
+
+
 class Wsl(Runner):
     """The Linux build of a solver, inside WSL2."""
     name = "WSL2"
+    guarded = True
 
-    def __init__(self, distro=None, run=subprocess.run):
+    def __init__(self, distro=None, run=procs.run):
         self.distro, self._run = distro, run
 
     def available(self):
@@ -151,12 +168,16 @@ class Job:
             return self._run(progress, stop)
 
     def _run(self, progress, stop):
-        cmd = self.runner.command(self.argv, self.case)
+        argv = self.argv
+        if self.runner.guarded:
+            (self.case / GUARD_NAME).write_bytes(GUARD.encode("ascii"))
+            argv = ["bash", self.runner.path(self.case / GUARD_NAME, self.case), *argv]
+        cmd = self.runner.command(argv, self.case)
         log = open(self.case / self.log_name, "w", encoding="utf-8", errors="replace")
         try:
-            p = subprocess.Popen(cmd, cwd=self.case, env={**limits.limited_env(), limits.LOCK_ENV: str(os.getpid())}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                 stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
-                                 creationflags=limits.child_flags(), start_new_session=sys.platform != "win32")
+            p = procs.popen(cmd, cwd=self.case, env={**limits.limited_env(), limits.LOCK_ENV: str(os.getpid())}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            stdin=subprocess.PIPE if self.runner.guarded else subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
+                            creationflags=limits.child_flags(), start_new_session=sys.platform != "win32")
         except OSError as e:
             log.close()
             raise Failed(f"The solver could not be started ({cmd[0]}): {e}") from e
@@ -169,7 +190,6 @@ class Job:
                     line = lines.get(timeout=.2)
                 except queue.Empty:
                     if stop():
-                        kill_tree(p)
                         raise Stopped
                     continue
                 if line is None:
@@ -181,23 +201,13 @@ class Job:
                     if share is not None:
                         progress(min(max(share, 0.0), 1.0))
                 if stop():
-                    kill_tree(p)
                     raise Stopped
             code = p.wait()
         finally:
+            if p.stdin:
+                p.stdin.close()                           # the guard inside WSL ends the solver on this
+            procs.kill(p)                                 # nothing to do after a normal end
             log.close()
         if code != 0:
             raise Failed(f"The solver stopped with code {code}. Its last lines:\n" + "\n".join(tail))
         return (self.case / self.log_name).read_text(encoding="utf-8", errors="replace")
-
-
-def kill_tree(p):
-    """Stop a solver and everything it started (MPI starts several)."""
-    if p.poll() is not None:
-        return
-    if sys.platform == "win32":
-        subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], stdin=subprocess.DEVNULL, capture_output=True,
-                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    else:
-        os.killpg(p.pid, signal.SIGKILL)
-    p.wait()

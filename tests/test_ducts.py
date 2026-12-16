@@ -97,9 +97,10 @@ def test_stability_uses_the_passages_too():
 
 
 def test_detailed_method_blows_through_the_passages():
-    """On this jet the exhaust blows straight up into the passing air. A jet across a crossflow sheds vortices, so the
-    lift swings by a few percent and the run may say it is unsteady; it must still be clearly lower than with the
-    passages closed, as the air in and the jet out both push down."""
+    """On this jet the exhaust blows straight up into the passing air. A jet across a crossflow sheds vortices, and so does
+    this thick delta with the passages closed: its lift swings by 2 to 5% however long it runs (9,000 steps at 4.6 million
+    cells, 2026-12-15), so either run may say it is unsteady. The lift must still be clearly lower with the passages open,
+    as the air in and the jet out both push down."""
     m = jet()
     o = dict(O, mach=.5, method="Detailed")
     V, F, p = ducts.outside(m)
@@ -108,7 +109,7 @@ def test_detailed_method_blows_through_the_passages():
     assert (box.vn > 0).any() and (box.vn < 0).any()
     assert np.abs(box.vn).max() == pytest.approx(.5 * np.abs(b.blow).max(), rel=1e-5)
     on, off = tunnel.run(m, o), tunnel.run(m, dict(o, through=False))
-    assert not any("never settled" in n for n in off["notes"])
+    assert off["lift"] == pytest.approx(.147, abs=.012)          # the mean of the long run, and its swing
     assert on["lift"] < off["lift"] - .02 and "duct" in on["parts"]
 
 

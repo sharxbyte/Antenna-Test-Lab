@@ -11,11 +11,11 @@ from PySide6.QtGui import QBrush, QIcon, QImage, QPainter, QPen, QPixmap, QPolyg
 from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGridLayout, QInputDialog, QLineEdit,
                                QListWidget, QMessageBox, QSizePolicy, QSplitter, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
-from .. import cad, design, flight, hot, loadtime, openings, parts, presets, sparam, surfaces
+from .. import cad, design, flight, hot, loadtime, looks, openings, parts, presets, sparam, surfaces
 from ..const import C0
 from ..materials import AIR, PEC, THERMAL, films, import_table
 from ..model import (IMPORT_TYPES, KNOWN_UNIT, PRINTED, SHAPES, UNITS, Model, real_scale, scale_words, Surface, areas, both_faces, both_moves, both_nodes, patches, edge_chain, face_geometry,
-                     find_symmetry, finer, import_model, join_parts, merge_close, mirror_half, morph, new_shape, put_inside, refine, repair,
+                     find_symmetry, finer, import_apart, import_model, join_parts, merge_close, mirror_half, morph, new_shape, put_inside, refine, repair,
                      round_edges, sharp_edges, solid_of, split_at_mirror, tidy, tile_map, whole_parts, FRONTS, FrontUnsure, facing)
 from ..openings import body_of, build as cut_openings, painted, scaled, through, turned
 from ..project import load_skin, save_skin, under_water
@@ -773,7 +773,7 @@ class ModelTab(QWidget):
                 return
         mid = self.p.new_id()
 
-        begun = [time.monotonic(), None]
+        begun, large = [time.monotonic(), None], Path(path).stat().st_size > 5e6
 
         def read(progress=lambda x, stage=None: None, stop=lambda: False):
             from ..simulate import Cancelled
@@ -785,6 +785,8 @@ class ModelTab(QWidget):
                 if stop():
                     raise Cancelled
             try:
+                if large:                                # in a helper process, so the window stays usable
+                    return import_apart(mid, path, unit, tick, stop)
                 m, w = import_model(mid, path, unit, tick)
             except Cancelled:
                 raise
@@ -814,7 +816,7 @@ class ModelTab(QWidget):
             self.win.message(". ".join(w) if w else f"Imported {m.name}: {len(m.F):,} faces, {s[0]:,.4g} × {s[1]:,.4g} × {s[2]:,.4g} mm. "
                              "Its front and size can be set under Shape", "warn" if w else None)
             self.ask_real_size()
-        if Path(path).stat().st_size > 5e6:             # large files are read while the window stays usable
+        if large:                                       # large files are read while the window stays usable
             self.win.start(read, done, f"Reading {Path(path).name}")
             return
         try:
@@ -1071,11 +1073,11 @@ class ModelTab(QWidget):
         """Blunt trailing edges found (`model.blunt_edges`), shown on the model and listed with a tick each; the ticked ones
         are sharpened (`model.sharpen_edges`) as one undo step (ROADMAP 0.2: user, 2026-12-14)."""
         from PySide6.QtWidgets import QListWidgetItem
-        from ..model import blunt_edges, sharpen_edges
+        from ..model import sharpen_edges, wing_edges
         m = self.m
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            found = blunt_edges(m.V, m.F)
+            found = wing_edges(m.V, m.F)
         finally:
             QApplication.restoreOverrideCursor()
         if not found:
@@ -1624,12 +1626,13 @@ class ModelTab(QWidget):
             self.put_layer("Change material", True, material=k, thickness=0.0, sheet_ohm=films()[k][i]["ohm"], sheet_react=0.0, pattern="flat", sculpt=None)
         if sheet:
             made = films().get(l.material)
-            P.field("Film", Choice([("Own resistance", None)] + [(k, k) for k in films()], l.material if made else None,
-                                   lambda k: film(k) if k else self.put_layer("Change sheet", True, material=AIR)))
+            P.field("Film", with_pictures(Choice([("Own resistance", None)] + [(k, k) for k in films()], l.material if made else None,
+                                                 lambda k: film(k) if k else self.put_layer("Change sheet", True, material=AIR))))
             if made:
                 now = next((i for i, x in enumerate(made) if abs(x["ohm"] - l.sheet_ohm) < 1e-6), None)
                 P.field("Measured film", Choice([(f"{x['ohm']:g} Ω, {x['nm']:g} nm", i) for i, x in enumerate(made)] + ([] if now is not None else [("Own resistance", None)]),
                                                 now, lambda i: film(l.material, i) if i is not None else None))
+                P.add(about(l.material, None, f))
                 P.add(label(f"{made[now]['made']}. Source: {made[now]['source']} ({made[now]['status']}). " if now is not None else "Typed by you. ", "muted"))
                 P.add(label("Films differ with how they were made, and a film conducts worse than solid gold. No figure for an aircraft canopy was found. "
                             "If you know the resistance of yours, type it below.", "muted"))
@@ -1642,7 +1645,8 @@ class ModelTab(QWidget):
         outside = self.layer_i == max((i for i, x in enumerate(self.s.layers) if not x.sheet_ohm), default=-1)
         if wet and outside:
             names = [k for k in names if k in films() or lib[k].water == "waterproof" or k == l.material]
-        P.field("Material", Choice(names, l.material, lambda v: film(v) if v in films() else self.put_layer("Change material", True, material=v)))
+        P.field("Material", with_pictures(Choice(names, l.material, lambda v: film(v) if v in films() else self.put_layer("Change material", True, material=v))))
+        P.add(about(l.material, lib[l.material], f))
         if wet and outside:
             P.add(label(f"{wet} is under water, so only waterproof materials are offered for this outer layer.", "muted"))
         below = any(x.textured() for x in self.s.layers[:self.layer_i])
@@ -2256,6 +2260,39 @@ def pattern_icon(k, l):
         h = raw_heights(x, n)
     a = np.ascontiguousarray(height_image(h)[:, ::-1].transpose(1, 0, 2))
     return QIcon(QPixmap.fromImage(QImage(a.tobytes(), n, n, 3 * n, QImage.Format.Format_RGB888)))
+
+
+def material_pixmap(name, n=128):
+    a = looks.picture(name, n)
+    return QPixmap.fromImage(QImage(a.tobytes(), n, n, 3 * n, QImage.Format.Format_RGB888))
+
+
+def with_pictures(c):
+    """A list of materials with each one's picture before its name."""
+    c.setIconSize(QSize(18, 18))
+    for i in range(c.count()):
+        if c.itemData(i):
+            c.setItemIcon(i, QIcon(material_pixmap(c.itemData(i), 64)))
+    return c
+
+
+def about(name, m, f):
+    """Picture of a material and what it is, in plain words. m: None for a film, which has no bulk values."""
+    w = QWidget()
+    g = QGridLayout(w)
+    g.setContentsMargins(0, 2, 0, 2)
+    g.setHorizontalSpacing(10)
+    pic = label("")
+    pic.setPixmap(material_pixmap(name).scaled(72, 72, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+    pic.setToolTip("Roughly what it looks like. Made by the program, for the eye only")
+    x = looks.look(name)
+    said = looks.describe(m, f) if m is not None else [("What it is", x.what + "."), ("How it behaves", x.feel + "."), ("Common uses", x.uses + ".")] if x else []
+    g.addWidget(pic, 0, 0, Qt.AlignmentFlag.AlignTop)
+    g.addWidget(label("<br>".join(f"<b>{h}</b>: {t}" for h, t in said[:2])), 0, 1, Qt.AlignmentFlag.AlignTop)
+    g.addWidget(label("<br>".join(f"<b>{h}</b>: {t}" for h, t in said[2:])), 1, 0, 1, 2)
+    g.addWidget(label("The picture is approximate and changes no result.", "muted"), 2, 0, 1, 2)
+    g.setColumnStretch(1, 1)
+    return w
 
 
 def gallery(l, pick):

@@ -32,6 +32,10 @@ DRAG = {"lift": "From lift", "friction": "Friction (formula)", "blunt": "Blunt a
 RECALL = 12                                        # recent runs kept in memory
 
 
+MIST = .0055                  # size of the puffs the air is drawn with, as a share of the model's length
+WISP = 7                      # puffs in each wisp that drifts along a path
+
+
 class WindTab(QWidget):
     OPT = dict(what="model", model=None, method="Quick", detail="Normal", mach=.23, unit="Mach", alpha=4.0, beta=0.0, height=0.0, warmer=0.0, curve=True,
                flight="aerodynamics", ground=5.0, lines=True, shocks=True, contours=False, vortices=False, colour="pressure", edges=False, arrows=True, animate=True, freq=10e9, pol="V", seen=45.0,
@@ -47,7 +51,7 @@ class WindTab(QWidget):
         self._passages = {}                            # shape key -> ducts.Passages
         self.recall = {}                               # (name, key) -> result of recent runs, so going back to earlier settings shows them at once
         self._flow_paths, self._lift_path = [], None
-        self._animation_started = 0.0
+        self._animation_started, self._mist = 0.0, MIST          # _mist: size of a puff of drawn air, m
         self.animation_timer = QTimer(self, interval=80)
         self.animation_timer.timeout.connect(self.animation_frame)
         self.win.tabs.changed.connect(self.tab_changed)
@@ -93,14 +97,14 @@ class WindTab(QWidget):
         self.opt["flight"] = "aerodynamics"            # older projects may have saved a parked kind of flight
         self.framed = None
         self._flow_paths, self._lift_path = [], None
-        self.view.remove("w_air_pulses")
+        self.view.remove("w_air_pulses", "w_air_wisps")
         self.sync_animation()
 
     def set_animation(self, on):
         self.opt["animate"] = bool(on)
         self.sync_animation()
         if not self.opt["animate"]:
-            self.view.remove("w_air_pulses")
+            self.view.remove("w_air_pulses", "w_air_wisps")
         self.view.redraw()
 
     def toggle_animation(self):
@@ -113,7 +117,7 @@ class WindTab(QWidget):
     def tab_changed(self, index):
         if index != 2:
             self.animation_timer.stop()
-            self.view.remove("w_air_pulses")
+            self.view.remove("w_air_pulses", "w_air_wisps")
         else:
             self.sync_animation()
 
@@ -152,11 +156,13 @@ class WindTab(QWidget):
         if self._flow_paths:
             lines, distances = zip(*self._flow_paths)
             total = np.array([d[-1] for d in distances])
-            dash = total * .06                        # in time along each line
+            dash = total * .08                        # in time along each line
             shift = np.arange(len(lines)) * .61803398875
             start = ((phase + np.array([0, .5])[None] + shift[:, None]) % 1.0) * (total - dash)[:, None]
-            at = np.stack([start, start + dash[:, None]], -1).reshape(len(lines), 4)   # two dashes per line
-            vertices = list(native.along(list(lines), list(distances), at).reshape(-1, 3))
+            at = (start[..., None] + dash[:, None, None] * np.linspace(0, 1, WISP)).reshape(len(lines), -1)      # two wisps per line
+            puffs = native.along(list(lines), list(distances), at).reshape(-1, 3)
+            swell = np.tile(np.sin(np.pi * (np.arange(WISP) + .5) / WISP), len(puffs) // WISP)        # thin at both ends
+            self.view.cloud("w_air_wisps", puffs, self._mist * (1 + .9 * swell), .05 + .2 * swell)
         if self._lift_path is not None:
             a, b = self._lift_path
             start = phase * .8
@@ -372,7 +378,7 @@ class WindTab(QWidget):
             if isinstance(b, str):
                 return b
             try:
-                self._cost[k] = flow.cost(b, o["mach"], o["detail"], o["beta"], flow.CELLS[o["detail"]] / (1 if card else flow.SLOW), card)
+                self._cost[k] = flow.cost(b, o["mach"], o["detail"], o["beta"], flow.cells_for(b, o["detail"], card), card)
             except ValueError as e:
                 return str(e)
         c = self._cost[k]
@@ -628,9 +634,9 @@ class WindTab(QWidget):
         P.head("Shown on the model")
         P.field("Colour", Choice([("Pressure", "pressure"), ("Lift", "lift"), ("Forward force and drag", "drag")], o["colour"],
                                  self.put("colour", False)))
-        P.add(check("Airflow lines", o["lines"], self.put("lines", False)))
+        P.add(check("Airflow", o["lines"], self.put("lines", False)))
         if o["lines"]:
-            P.add(check("Animate the airflow", o["animate"], self.set_animation, "Dashes run along the lines at the air's own speed"))
+            P.add(check("Animate the airflow", o["animate"], self.set_animation, "Wisps drift along the paths at the air's own speed"))
         if tunnel.method_for(o["mach"], o["method"])[0] == "Detailed":
             P.add(check("Shock waves", o["shocks"], self.put("shocks", False),
                         "Drawn as surfaces where the detailed run kept its airflow data, else as dots"))
@@ -1021,9 +1027,8 @@ class WindTab(QWidget):
                                   + f"Colour: {what[o['colour']]}." + shock_words
                                   + (" Lines across the air: Mach number, middle plane." if o["contours"] and self.airflow(r) is not None else ""))
             if o["lines"] and len(r["lines"]["points"]):
-                k = np.cumsum(r["lines"]["count"])
-                i = np.setdiff1d(np.arange(len(r["lines"]["points"]) - 1), k - 1)
-                v.lines("w_air", r["lines"]["points"], np.c_[i, i + 1], "text", 1.2, .55, front="near")
+                self._mist = MIST * float(np.ptp(r["V"], axis=0).max())
+                v.cloud("w_air", r["lines"]["points"], self._mist, .07)
                 self.prepare_animation(r["lines"])
             air = self.airflow(r)
             if o["shocks"] and air is not None:

@@ -35,6 +35,14 @@ SLOW = 10                                 # times fewer cells without a graphics
 G = 1.4
 STAGES = (.1918, .4929, 1.0)
 CFL = .8
+CREVICE = -.1                             # walls of one cell whose outward directions have a smaller cosine than this face each other
+CORNER = .3                               # the same for a cell with three walls
+GAP = .20                                 # share of the body's length: gaps up to this wide count as closed (user, 2026-12-15: 18 to 20%)
+PILLAR = .10                              # the same: thickest part between two gaps in line that still makes them a row
+FLAT = 1.5                                # gap over depth up to which the wind passes over a gap as over a flat wall (our choice)
+BRIDGED = 8.0                             # and from which it reaches the floor, so the gap is solved as open air: NASA, see PROGRAM_NOTES
+SLIM = .03                                # front-facing area over length squared, up to which CELLS is enough: about a fighter
+MOST_MORE = 4.0                           # times more cells than CELLS at most
 BYTES = 72                                # per cell, with working copies
 KEEP = 16                                 # checks of 50 steps averaged when the air does not settle
 
@@ -110,9 +118,31 @@ void hllc(Q a, Q b, int d, float *f) {
         for (int k = 0; k < 5; k++) f[k] += s * (V[k] - U[k]);
     }
 }
-__kernel void gather(__global const float *U, __global const int *idx, __global float *out, int N, int count) {
-    int i = get_global_id(0), k = get_global_id(1);
-    if (i < count && k < 5) out[k * count + i] = U[k * N + idx[i]];
+/* Pressure coefficient and velocity over the wind's at each face, as _surface: s holds 16 cells and 16 weights a face, for the
+   point near it and the one farther out; poor: bit 0 no air at the near one, bit 1 at the far one. */
+typedef struct { int i[16]; float w[16]; } Probe;
+__kernel void surface(__global const float *U, int N, __global const Probe *s, __global const uchar *poor, float mach, __global float *cp, __global float *v) {
+    int f = get_global_id(0);
+    float p[2] = {0, 0}, u[3] = {0, 0, 0};
+    for (int k = 0; k < 16; k++) {
+        float w = s[f].w[k];
+        if (w == 0) continue;
+        Q q = raw(U, N, s[f].i[k]);
+        p[k / 8] += w * q.p;
+        if (k < 8) { u[0] += w * q.u; u[1] += w * q.v; u[2] += w * q.w; }
+    }
+    int no = poor[f];
+    float r = no & 2 ? p[0] : p[0] + clamp(.6f * (p[0] - p[1]), -.15f * p[0], .15f * p[0]);
+    if (no & 1) r = no & 2 ? 1 / G : p[1];
+    cp[f] = (r * G - 1) / (G / 2 * mach * mach);
+    for (int k = 0; k < 3; k++) v[3 * f + k] = u[k] / mach;
+}
+/* sets bad where the air in a cell is no longer physical, as sane() */
+__kernel void check(__global const float *U, int N, float fastest, float4 ends, __global int *bad) {
+    int i = get_global_id(0);
+    float r = U[i], a = U[N + i] / r, b = U[2 * N + i] / r, c = U[3 * N + i] / r, s = a * a + b * b + c * c;
+    float p = (G - 1) * (U[4 * N + i] - .5f * r * s);
+    if (!(r > ends.x && r < ends.y && p > ends.z / G && p < ends.w / G && s < fastest * fastest)) *bad = 1;
 }
 __kernel void stage(__global const float *U0, __global const float *U, __global float *O, __global const int *link,
                     __global const int *six, __global const Ghost *gh, __global const float *inv, __constant Box *b, float alpha) {
@@ -223,6 +253,14 @@ def lines(body, cells, mach, half, slab=None):
     return make(b)
 
 
+def _spread(work, *args):
+    """[work(*a) for a in zip(*args)], each in a thread of its own: numpy lets the others run during its long loops."""
+    from concurrent.futures import ThreadPoolExecutor
+    args = list(zip(*args))
+    with ThreadPoolExecutor(min(len(args), limits.max_workers())) as pool:
+        return list(pool.map(lambda a: work(*a), args))
+
+
 def _hits(V, F, c, axis, side=1):
     """Where lines through the cell middles along one axis cross the surface: (line in each other axis, place, face)."""
     u, v = [k for k in range(3) if k != axis]
@@ -259,9 +297,8 @@ def _hits(V, F, c, axis, side=1):
 
 def _walls(V, F, n, c, axis):
     """Crossings as in _hits, with the way the wall faces: the mean of both faces where a line meets an edge exactly."""
-    i, j, at, f = _hits(V, F, c, axis)
+    (i, j, at, f), (a, b, at2, f2) = _spread(lambda side: _hits(V, F, c, axis, side), (1, -1))
     m = n[f].copy()
-    a, b, at2, f2 = _hits(V, F, c, axis, -1)
     wide = len(c[[k for k in range(3) if k != axis][1]])
     p, q = i * wide + j, a * wide + b
     o, r = np.lexsort((at, p)), np.lexsort((at2, q))
@@ -287,6 +324,7 @@ class Box:
     slab: bool
     vn: np.ndarray = None              # images: speed of the air out through the wall there, over the speed of sound
     vt: np.ndarray = None              # images: (3) speed of blown-out air along the wall, likewise
+    closed: np.ndarray = None          # per cell: air in a gap treated as closed (_close); the model itself is not changed
 
     @property
     def shape(self):
@@ -313,8 +351,12 @@ def _around(c, X):
     return idx, w
 
 
-def _weights(c, solid, X, at, n, y0, half, own=None):
+def _weights(c, solid, X, at, n, y0, half, own=None, part=50_000):
     """The same, using only cells in the air on the point's side of the surface. The third result marks points without any."""
+    if len(X) > part:                                            # spread over the cores
+        cut = [slice(i, i + part) for i in range(0, len(X), part)]
+        got = _spread(lambda k: _weights(c, solid, X[k], at[k], n[k], y0, half, None if own is None else own[k], part), cut)
+        return tuple(np.concatenate(x) for x in zip(*got))
     if half:
         X = np.c_[X[:, 0], y0 + np.abs(X[:, 1] - y0), X[:, 2]]
     idx, w = _around(c, X)
@@ -330,7 +372,148 @@ def _weights(c, solid, X, at, n, y0, half, own=None):
     return idx, (w / np.maximum(t, 1e-9)[:, None]).astype(np.float32), poor
 
 
-def make_box(body, cells, mach, half=False, slab=None):
+_WALLS = np.array([bin(k).count("1") for k in range(64)], np.uint8)                       # how many of the six sides have a wall
+_PAIRS = np.array([sum((k >> 2 * a) & 3 == 3 for a in range(3)) for k in range(64)], np.uint8)   # along how many axes both sides have
+
+
+def _sides(solid, found, dims, stride):
+    """Bits for the sides of each cell that have a wall: 1 and 2 for x-, x+, 4 and 8 for y, 16 and 32 for z."""
+    wall = np.zeros(len(solid), np.uint8)
+    for axis, left, _, m, _ in found:
+        right, way = left + stride[axis], m[:, axis]
+        real = np.abs(way) > np.where(solid[left] | solid[right], 1e-6, .1)                     # as in make_box
+        np.bitwise_or.at(wall, left[real & (way < 0)], np.uint8(2 << 2 * axis))
+        np.bitwise_or.at(wall, right[real & (way >= 0)], np.uint8(1 << 2 * axis))
+    s3, w3 = solid.reshape(dims[::-1]), wall.reshape(dims[::-1])
+    for axis in range(3):
+        a, w = np.moveaxis(s3, 2 - axis, 0), np.moveaxis(w3, 2 - axis, 0)
+        w[:-1][a[1:]] |= np.uint8(2 << 2 * axis)
+        w[1:][a[:-1]] |= np.uint8(1 << 2 * axis)
+    return wall
+
+
+def _rows(x, line, ahead, behind, pillar):
+    """For cells that each have a wall ahead and one behind: the length along the body of the part beside their gap, where that
+    gap is in a row: two or more in line with no more than pillar between them. inf for the others. The cells are in order
+    along x within each line."""
+    if not len(x):
+        return np.zeros(0, np.float32)
+    new = np.r_[True, (np.diff(line) != 0) | (np.diff(x) != 1) | (np.diff(behind) != 0)]
+    run, at = np.cumsum(new) - 1, np.flatnonzero(new)
+    part = behind[at][1:] - ahead[at][:-1]
+    part = np.where((np.diff(line[at]) == 0) & (part <= pillar), part, np.inf)
+    return np.minimum(np.r_[part, np.inf], np.r_[np.inf, part])[run].astype(np.float32)
+
+
+def _open_part(shut, wall, edges, ahead, behind, wide, part):
+    """The part of the closed gaps that the wind does dip into, so that they act as a flat wall or a row of undulations.
+    Compared are a gap's width along the body and its depth from the mouth, sideways and in height. Up to FLAT times as
+    wide as deep it is level with its mouth. Wider gaps get a smooth dip that reaches the floor at BRIDGED, and beyond that the
+    gap is open air. A gap open on both sides, as between pillars joining two hulls, is as deep as half its thickness.
+    Such a gap is never closed between a wing and a tail, or other parts longer along the body than they are thick (part: from
+    _rows), nor as a single hole that is wider than it is thick (user, 2026-12-15).
+    Behind a lone step the air slopes down to the floor in the same way. A hole that opens only fore or aft stays closed."""
+    at = np.stack(np.nonzero(shut))                                # z, y, x of each cell
+    front, back = ahead[shut], behind[shut]
+    mid = ((edges[0][1:] + edges[0][:-1]) / 2 - edges[0][0])[at[2]]
+    both = front - back <= wide
+    gap = np.where(both, front - back, 2 * np.minimum(front - mid, mid - back))
+    dip = np.where(both, np.sin(np.pi * np.clip((mid - back) / np.where(both, gap, 1), 0, 1)) ** 2, 1)
+    opened, dims, part = np.zeros(len(gap), bool), shut.shape, part[shut]
+    for axis in (1, 2):
+        k, e = 2 - axis, edges[axis]
+        order = np.lexsort((at[k], at[2], at[1 - k]))
+        z, y, x = at[:, order]
+        i, bits = at[k][order], wall[z, y, x]
+        low, high = (bits & (1 << 2 * axis)) > 0, (bits & (2 << 2 * axis)) > 0
+        new = np.r_[True, (np.diff(x) != 0) | (np.diff(at[1 - k][order]) != 0) | (np.diff(i) != 1) | high[:-1] | low[1:]]
+        run, first = np.cumsum(new) - 1, np.flatnonzero(new)
+        last = np.r_[first[1:], len(i)] - 1
+        bottom, top = e[i[first]], e[i[last] + 1]
+        mouth_low, mouth_high = ~low[first] & (i[first] > 0), ~high[last] & (i[last] < dims[k] - 1)      # the box's side is a mirror
+        through = mouth_low & mouth_high
+        deep = (top - bottom) / np.where(through, 2, 1)
+        long = np.zeros(len(first))                               # the part beside the gap, or for a lone gap the gap itself
+        np.maximum.at(long, run, np.where(np.isfinite(part[order]), part[order], gap[order]))
+        plates = through & (long > top - bottom)
+        m = (e[i] + e[i + 1]) / 2
+        below = np.minimum(np.where(mouth_low[run], m - bottom[run], np.inf), np.where(mouth_high[run], top[run] - m, np.inf))
+        g, deep = gap[order], deep[run]
+        sunk = (g - FLAT * deep) / (BRIDGED - FLAT) * dip[order]
+        opened[order] |= np.isfinite(below) & ((g > BRIDGED * deep) | (below < sunk) | plates[run])
+    out = np.zeros(dims, bool)
+    out[shut] = opened
+    return out
+
+
+def _pockets(solid, wall, edges, dims, size, blown):
+    """Air in gaps treated as closed, whatever the size of the cells, for a body of this size (length):
+    - walls within GAP / 2 (or facing each other across at most GAP) on four sides or more, one of them fore or aft;
+    - rows of gaps along the body, as between closely spaced pillars on its side or between two hulls (_rows);
+    - air sealed inside the body at any size.
+    Wide, shallow gaps are closed only in part (_open_part). Air between tail fins, under a wing, between a wing and the
+    tail or in a tube open at both ends has too few such walls and stays.
+    blown: cells beside a wall that air is blown or drawn through; their pocket is a nozzle and stays too."""
+    from scipy.ndimage import label
+    reach = GAP / 2 * size
+    w3, near = wall.reshape(dims[::-1]), np.zeros(dims[::-1], np.uint8)
+    for axis in (2, 1, 0):                                         # x last: its distances are used below
+        w, out, e = np.moveaxis(w3, 2 - axis, 0), np.moveaxis(near, 2 - axis, 0), edges[axis] - edges[axis][0]
+        e = e.reshape(-1, 1, 1).astype(np.float32)
+        mid = (e[1:] + e[:-1]) / 2
+        ahead = np.minimum.accumulate(np.where(w & (2 << 2 * axis), e[1:], np.float32(np.inf))[::-1], 0)[::-1]
+        behind = np.maximum.accumulate(np.where(w & (1 << 2 * axis), e[:-1], np.float32(-np.inf)), 0)
+        narrow = ahead - behind <= 2 * reach                      # both walls count, also for a cell near one of them
+        out[narrow | (ahead - mid <= reach)] |= np.uint8(2 << 2 * axis)
+        out[narrow | (mid - behind <= reach)] |= np.uint8(1 << 2 * axis)
+    s3 = solid.reshape(dims[::-1])
+    shut = ~s3 & (_WALLS[near] >= 4) & ((near & 3) > 0)
+    ahead, behind, narrow = (np.moveaxis(a, 0, 2) for a in (ahead, behind, narrow))
+    z, y, x = np.nonzero(narrow & ~s3)
+    part = np.full(s3.shape, np.inf, np.float32)
+    part[z, y, x] = _rows(x, z * dims[1] + y, ahead[z, y, x], behind[z, y, x], PILLAR * size)
+    shut |= np.isfinite(part)
+    if shut.any():
+        shut &= ~_open_part(shut, w3, edges, ahead, behind, 2 * reach, part)
+    if len(blown):
+        name, count = label(shut)
+        keep = np.zeros(count + 1, bool)
+        keep[name.reshape(-1)[blown]] = True
+        keep[0] = False
+        shut &= ~keep[name]
+    name, count = label(~(s3 | shut))
+    outer = np.zeros(count + 1, bool)
+    for side in (name[0], name[-1], name[:, :, 0], name[:, :, -1]):                             # the tunnel's air reaches these
+        outer[side.ravel()] = True
+    sealed = ~outer
+    sealed[0] = False
+    if len(blown):
+        sealed[name.reshape(-1)[blown]] = False
+    return (shut | sealed[name]).reshape(-1)
+
+
+def _close(solid, found, dims, stride, edges, size, blow):
+    """The cells the wind cannot enter: those inside the body, and closed gaps. The model itself is not changed. Closed gaps are those
+    small for the body and rows of them (_pockets), and those too small for these cells, which are shut in on four sides or more, or between two walls, as in a gap one cell wide. Real air in
+    them turns in small eddies, and the stream passes over their mouths (user, 2026-12-15). Solved as cells, that air has no
+    neighbours to move with, and their walls mirror each other's images, so density and pressure there grew until the whole
+    run blew up. The Reclaimer, whose hull is full of gaps, failed so at every count from 2.5 to 32 million cells
+    (2026-12-15). With the cells' size alone as the limit, finer cells only found more such gaps.
+    Filling one can shut in the next, so the second rule is repeated until none is left."""
+    wall = _sides(solid, found, dims, stride)
+    blown = np.unique(np.concatenate([np.r_[left[b], left[b] + stride[axis]] for axis, left, _, _, f in found for b in [blow[f] != 0]]))
+    solid = solid | _pockets(solid, wall, edges, dims, size, blown[~solid[blown]])
+    while True:
+        wall = _sides(solid, found, dims, stride)
+        shut = ~solid & ((_WALLS[wall] >= 4) | (_PAIRS[wall] >= 1))
+        if not shut.any():
+            return solid
+        solid |= shut
+
+
+def make_box(body, cells, mach, half=False, slab=None, leave=None, firm=None):
+    """The cells round a body. leave: cells to leave out, as if they were closed gaps; firm: cells
+    whose walls are to stand square, so that nothing passes through them (both from _rescue)."""
     edges = lines(body, cells, mach, half, slab)
     c = tuple((e[1:] + e[:-1]) / 2 for e in edges)
     nx, ny, nz = dims = [len(a) for a in c]
@@ -339,9 +522,10 @@ def make_box(body, cells, mach, half=False, slab=None):
     N, stride = nx * ny * nz, (1, nx, nx * ny)
     box = Box(edges, c, None, None, None, None, None, half, slab is not None)
     vote, found = np.zeros(N, np.int8), []
+    walls = _spread(lambda axis: _walls(V, F, n, c, axis), range(3))
     for axis in range(3):
         u, v = [k for k in range(3) if k != axis]
-        i, j, at, m, f = _walls(V, F, n, c, axis)
+        i, j, at, m, f = walls[axis]
         k = np.searchsorted(c[axis], at)                          # first middle beyond the crossing
         turn = np.zeros((dims[axis] + 1, dims[u] * dims[v]), np.int16)
         np.add.at(turn, (k, i + j * dims[u]), np.where(m[:, axis] < 0, 1, -1).astype(np.int16))
@@ -349,7 +533,12 @@ def make_box(body, cells, mach, half=False, slab=None):
         vote += np.moveaxis(inside, (0, 1, 2), (2 - axis, 2 - v, 2 - u)).reshape(-1).astype(np.int8)
         ok = (k > 0) & (k < dims[axis])
         found.append((axis, (i * stride[u] + j * stride[v])[ok] + (k[ok] - 1) * stride[axis], at[ok], m[ok], f[ok]))
-    solid = vote >= 2
+    inner = vote >= 2
+    blow = np.zeros(len(F)) if getattr(body, "blow", None) is None else np.asarray(body.blow, float)
+    solid = _close(inner, found, dims, stride, edges, np.ptp(V, axis=0).max(), blow)
+    if leave is not None:
+        solid[leave] = True
+    box.closed = solid & ~inner
     rows = []
     for axis, left, at, m, f in found:
         # a line that only skims a surface, with air on both sides, is not blocked by it
@@ -388,9 +577,8 @@ def make_box(body, cells, mach, half=False, slab=None):
         beyond[on, a] = np.where(k < 0, 2 * e[0] - e[min(1, dims[a] - 1)], np.where(k >= dims[a], 2 * e[-1] - e[max(dims[a] - 2, 0)], e[np.clip(k, 0, dims[a] - 1)]))
     h = ((beyond - p) * m).sum(1)
     image = beyond - 2 * np.minimum(h, 0)[:, None] * m
-    box.idx, box.w, _ = _weights(c, solid, image, p, m, body.centre[1], half, g.astype(np.int32))
+    box.idx, box.w, own = _weights(c, solid, image, p, m, body.centre[1], half, g.astype(np.int32))
     box.n = m.astype(np.float32)
-    blow = np.zeros(len(F)) if getattr(body, "blow", None) is None else np.asarray(body.blow, float)
     box.vn = np.where(fc >= 0, blow[np.maximum(fc, 0)] * mach, 0).astype(np.float32)
     jet = np.zeros((len(F), 3)) if getattr(body, "jet", None) is None else np.asarray(body.jet, float)
     box.vt = (np.where((fc >= 0)[:, None], jet[np.maximum(fc, 0)], 0) * mach).astype(np.float32)
@@ -400,6 +588,29 @@ def make_box(body, cells, mach, half=False, slab=None):
     box.link[u] = np.arange(len(u))
     box.six = np.full((len(u), 6), -1, np.int32)
     box.six[inv, d] = np.arange(len(g))
+    # In a crevice, where a cell has walls leaning toward each other, a slanted wall's image lets a little air through the side
+    # of the cell, and with no way out it piles up until the run fails. Walls there stand square to the link, with the cell's own
+    # air as their image, which lets exactly nothing through. Beside a closed gap the same goes for every wall whose image is
+    # the cell's own air already. Nowhere else: smooth wings have such walls and cells with three walls too, and squaring
+    # those took the ONERA M6 wing's lift from .26 to .07. Air blown out of a passage keeps its wall.
+    has = box.six >= 0
+    tight = np.zeros(len(u), bool)
+    lean = np.where(has[..., None], box.n[np.maximum(box.six, 0)], 0)
+    for a in range(5):
+        for b in range(a + 1, 6):
+            tight |= has[:, a] & has[:, b] & ((lean[:, a] * lean[:, b]).sum(1) < np.where(has.sum(1) >= 3, CORNER, CREVICE))
+    beside = np.zeros(N, bool)
+    if box.closed.any():
+        from scipy.ndimage import binary_dilation
+        beside = binary_dilation(box.closed.reshape(nz, ny, nx), np.ones((3, 3, 3), bool), iterations=2).reshape(-1)
+    if firm is not None:
+        tight |= np.isin(u, firm)
+    k = np.flatnonzero((tight[inv] | (own & beside[g])) & (box.vn <= 0))
+    square = np.zeros((len(k), 3), np.float32)
+    square[np.arange(len(k)), d[k] // 2] = np.where(d[k] % 2, -1, 1)
+    box.n[k] = square
+    box.idx[k], box.w[k] = g[k, None], 0
+    box.w[k, 0] = 1
     return box
 
 
@@ -435,7 +646,8 @@ class Card:
         inv = np.concatenate([1 / np.diff(e) for e in box.edges]).astype(np.float32)
         self.args = [ro(box.link), ro(box.six), ro(gh), ro(inv), ro(head)]
         self.kernel = cl.Kernel(prog, "stage")
-        self.gather = cl.Kernel(prog, "gather")
+        self._surface, self._check = cl.Kernel(prog, "surface"), cl.Kernel(prog, "check")
+        self.bad = cl.Buffer(ctx, mf.READ_WRITE | mf.COPY_HOST_PTR, hostbuf=np.zeros(1, np.int32))
 
     def run(self, steps):
         a, b, c = self.U
@@ -454,42 +666,93 @@ class Card:
         self.cl.enqueue_copy(self.queue, out, self.U[0])
         return out
 
-    def read_at(self, indices):
-        indices = np.ascontiguousarray(indices, dtype=np.int32)
-        count = len(indices)
-        if not count:
-            return np.empty((5, 0), np.float32)
-        if getattr(self, "_sample_indices", None) is not indices:
-            mf = self.cl.mem_flags
-            self._sample_indices = indices
-            self._sample_index_buffer = self.cl.Buffer(self.ctx, mf.READ_ONLY | mf.COPY_HOST_PTR, hostbuf=indices)
-            self._sample_output_buffer = self.cl.Buffer(self.ctx, mf.WRITE_ONLY, 5 * count * np.dtype(np.float32).itemsize)
-            self._sample_values = np.empty((5, count), np.float32)
-        self.gather(self.queue, (count, 5), None, self.U[0], self._sample_index_buffer,
-                    self._sample_output_buffer, np.int32(self.N), np.int32(count))
-        self.cl.enqueue_copy(self.queue, self._sample_values, self._sample_output_buffer)
-        return self._sample_values
+    def sane(self, mach):
+        """As sane(), on the card, over every cell."""
+        none, got = np.zeros(1, np.int32), np.empty(1, np.int32)
+        self.cl.enqueue_copy(self.queue, self.bad, none)
+        self._check(self.queue, (self.N,), None, self.U[0], np.int32(self.N), np.float32(max(10 * mach, 5.0)), np.array(ends(mach), np.float32), self.bad)
+        self.cl.enqueue_copy(self.queue, got, self.bad)
+        return not got[0]
+
+    def watch(self, probe):
+        """Send the points above the faces to the card once; surface() then reads them after each burst of steps."""
+        mf = self.cl.mem_flags
+        self.faces = len(probe[0][0])
+        s = np.zeros(self.faces, np.dtype([("i", "16i4"), ("w", "16f4")]))
+        s["i"], s["w"] = np.concatenate([x[0] for x in probe], 1), np.concatenate([x[1] for x in probe], 1)
+        poor = (probe[0][2] * 1 + probe[1][2] * 2).astype(np.uint8)
+        self.probe = [self.cl.Buffer(self.ctx, mf.READ_ONLY | mf.COPY_HOST_PTR, hostbuf=x) for x in (s, poor)]
+        self.out = [self.cl.Buffer(self.ctx, mf.READ_WRITE, 4 * k * self.faces) for k in (1, 3)]
+
+    def surface(self, mach, speeds=True):
+        """(pressure coefficient, velocity) at the watched faces, the velocity None unless asked for."""
+        self._surface(self.queue, (self.faces,), None, self.U[0], np.int32(self.N), *self.probe, np.float32(mach), *self.out)
+        cp, v = np.empty(self.faces, np.float32), np.empty((self.faces, 3), np.float32) if speeds else None
+        self.cl.enqueue_copy(self.queue, cp, self.out[0])
+        if speeds:
+            self.cl.enqueue_copy(self.queue, v, self.out[1])
+        return cp, v
 
 
 UNSETTLED = "The airflow did not settle. Try more cells, or a smaller angle"
 MOST_FORCE = 100.0                        # no body reaches a lift or drag coefficient near this; past it the run has blown up
 
 
-def sane(U, mach):
-    """Whether the air in the cells is still physical: finite, density and pressure positive and within a thousand times
-    the free stream's, and no speed beyond ten times the free stream's or five times the speed of sound (units: free-stream
-    density and speed of sound). A run can blow up to huge but finite numbers (the user's Reclaimer, 2026-12-14: a lift
-    coefficient near 1e21 was shown as a result), which the finite test alone lets through."""
+def ends(mach):
+    """(least and most density, least and most pressure) over the free stream's that air in a working run stays within. Below the
+    speed of sound, air brought to rest has at most 1.6 times the density and 1.9 times the pressure, so a cell past these
+    is spiralling; caught so early, it is one or a few cells (_rescue). Faster air meets shocks and near-empty wakes."""
+    return (.05, 3.0, .02, 5.0) if mach < 1 else (1e-3, 1e3, 1e-3, 1e3)
+
+
+def wrong(U, mach):
+    """Per cell: whether its air is no longer physical: not finite, density or pressure outside ends(), or faster than ten
+    times the free stream and five times the speed of sound (units: free-stream density and speed of sound). A run can blow
+    up to huge but finite numbers (the user's Reclaimer, 2026-12-14: a lift coefficient near 1e21 was shown as a result),
+    which a finite test alone lets through."""
     U = np.asarray(U, np.float64).reshape(5, -1)
-    if not np.isfinite(U).all():
-        return False
-    rho = U[0]
-    if (rho <= 1e-3).any() or (rho >= 1e3).any():
-        return False
-    v = U[1:4] / rho
-    s2 = (v ** 2).sum(0)
-    p = (G - 1) * (U[4] - .5 * rho * s2)
-    return bool((p > 1e-3 / G).all() and (p < 1e3 / G).all() and (s2 < max(10 * mach, 5.0) ** 2).all())
+    low, high, thin, thick = ends(mach)
+    with np.errstate(all="ignore"):
+        v = U[1:4] / U[0]
+        s2 = (v ** 2).sum(0)
+        p = (G - 1) * (U[4] - .5 * U[0] * s2) * G
+        return ~(np.isfinite(U).all(0) & (U[0] > low) & (U[0] < high) & (p > thin) & (p < thick) & (s2 < max(10 * mach, 5.0) ** 2))
+
+
+def sane(U, mach):
+    """Whether the air in every cell is still physical."""
+    return not wrong(U, mach).any()
+
+
+MOST_LEFT_OUT = .002                      # share of the cells beside the body that may be left out before the run is given up
+RESCUES = 12                              # ... and times it is tried on one grid
+HEAL = 3                                  # cells round a spiralling one whose air is taken from healthy air as well
+
+
+def _rescue(box, U, mach, gone, firm):
+    """Save a run in which the air of a few cells beside the body spirals (user, 2026-12-15). The cells round them get the air
+    of the nearest healthy ones. The first time, a cell's walls are made square, so that nothing passes through them: that
+    changes nothing on a ball (34 cells across: drag the same within .001). Only a cell that spirals again is left out, and the
+    wind passes over it: on the side of that ball one such cell is a bump that takes the drag from 0 to .16.
+    gone, firm: the cells left out and squared before. Returns (gone, firm, air), or None where this cannot help: too many."""
+    from scipy.ndimage import binary_dilation, distance_transform_edt
+    dims = box.shape[::-1]
+    air, wall = box.link != -2, box.link >= 0
+    bad = wrong(U, mach) & air
+    ill = np.flatnonzero(bad & wall)
+    if not len(ill):                                             # they all lie off the wall: the wall cells beside them feed them
+        ill = np.flatnonzero(binary_dilation(bad.reshape(dims), np.ones((3, 3, 3), bool)).reshape(-1) & wall)
+    again = np.isin(ill, firm)
+    gone, firm = np.union1d(gone, ill[again]).astype(np.int64), np.union1d(firm, ill[~again]).astype(np.int64)
+    if not len(ill) or len(gone) > max(8, MOST_LEFT_OUT * wall.sum()) or len(firm) > max(40, 10 * MOST_LEFT_OUT * wall.sum()):
+        return None
+    ill = binary_dilation(bad.reshape(dims), np.ones((3, 3, 3), bool), iterations=HEAL)
+    near = distance_transform_edt(ill | ~air.reshape(dims), return_distances=False, return_indices=True)
+    source = np.ravel_multi_index(tuple(near), dims).reshape(-1)
+    ill = ill.reshape(-1)
+    U = np.array(U, np.float32)
+    U[:, ill] = U[:, source[ill]]
+    return gone, firm, U
 
 
 def primitive(U):
@@ -614,6 +877,15 @@ class Processor:
     def read(self):
         return self.U
 
+    def sane(self, mach):
+        return sane(self.U, mach)
+
+    def watch(self, probe):
+        self.probe = probe
+
+    def surface(self, mach, speeds=True):
+        return _surface(self.U, self.probe, mach)
+
 
 # ---------------------------------------------------------------- a whole run
 
@@ -640,15 +912,76 @@ class Field:
         vel[:, 1] = np.where(flip, -vel[:, 1], vel[:, 1])
         return vel, (v[4] * G - 1) / (G / 2 * self.mach ** 2), v[0], ok
 
+    def _beside(self, X):
+        """(share of air around each point, way out of the body there, size of the cell)."""
+        X = np.array(X, float).reshape(-1, 3)
+        flip = self.half & (X[:, 1] < self.y0)
+        X[:, 1] = np.where(flip, 2 * self.y0 - X[:, 1], X[:, 1])
+        idx, w = _around(self.box.c, X)
+        air = self.box.link[idx] != -2
+        at = self.box.middle(idx.ravel()).reshape(*idx.shape, 3)
+        n = (np.where(air, 1.0, -1.0)[..., None] * (at - at.mean(1, keepdims=True))).sum(1)
+        n /= np.maximum(np.linalg.norm(n, axis=1), 1e-12)[:, None]
+        n[:, 1] = np.where(flip, -n[:, 1], n[:, 1])
+        return (w * air).sum(1), n, np.ptp(at, axis=1).min(1)
+
+    def slide(self, P, h, parts=4):
+        """Carry points a step of length h along the skin, for air whose straight step would end inside the body or a closed
+        gap: in short parts, without the share of its motion into the wall, and lifted back into the air where the wall
+        curves toward it. Returns (points, whether each got on)."""
+        P, live = np.array(P, float).reshape(-1, 3), np.ones(len(P), bool)
+        begin = P.copy()
+        _, n, _ = self._beside(P)
+        for _ in range(parts):
+            v = self.at(P)[0]
+            v = v - np.minimum((v * n).sum(1), 0)[:, None] * n
+            s = np.linalg.norm(v, axis=1)
+            live &= s > .01
+            Q = P + h / parts * v / np.maximum(s, 1e-9)[:, None]
+            for _ in range(6):
+                share, out, cell = self._beside(Q)
+                low = share < .5
+                if not low.any():
+                    break
+                n = np.where((low & (np.linalg.norm(out, axis=1) > .5))[:, None], out, n)      # deep inside: the last way out known
+                Q = np.where(low[:, None], Q + .5 * cell[:, None] * n, Q)
+            live &= self._beside(Q)[0] >= .5
+            P = np.where(live[:, None], Q, P)
+        return P, live & (np.linalg.norm(P - begin, axis=1) > .1 * h)             # not back and forth on one spot
+
 
 def symmetric(body):
     """Whether left and right are the same, judged by distances between the surface and its mirror image."""
     from scipy.spatial import cKDTree
     c, n, a = W.geometry(body.V, body.F)
     m = c * [1, -1, 1] + [0, 2 * body.centre[1], 0]
-    d = cKDTree(c).query(m, k=min(8, len(c)))[1]
+    d = cKDTree(c).query(m, k=min(8, len(c)), workers=limits.max_workers())[1]
     off = np.abs(((m[:, None] - c[d]) * n[d]).sum(-1)).min(1)
     return bool((off * a).sum() / a.sum() < 1e-3 * np.ptp(body.V, axis=0).max())
+
+
+def front_area(body, n=600):
+    """Area the body covers seen from straight ahead, m2, counted on n x n lines along x."""
+    lo, hi = body.V.min(0), body.V.max(0)
+    c = [None] + [lo[k] + (np.arange(n) + .5) * (hi[k] - lo[k]) / n for k in (1, 2)]
+    i, j, _, _ = _hits(body.V, body.F, c, 0)
+    return len(np.unique(i * n + j)) / n ** 2 * float((hi - lo)[1] * (hi - lo)[2])
+
+
+def cells_for(body, detail, card=True, memory=None):
+    """Number of cells for a body (user, 2026-12-15): more for one with a large front-facing area. The grid scales with the
+    body, so a ship and its scale model are the same problem, and the area counts as a share of the length squared. At most
+    MOST_MORE times as many and what fits on the card; on the processor, which is far slower, never more than usual.
+    memory: bytes on the card, None to ask it."""
+    if not card:
+        return CELLS[detail] / SLOW
+    more = float(np.clip(front_area(body) / np.ptp(body.V, axis=0).max() ** 2 / SLIM, 1, MOST_MORE))
+    if memory is None:
+        from . import gpu
+        d = gpu.device()
+        memory = d.global_mem_size if d is not None else 0
+    fits = .8 * limits.VRAM_MAX_SHARE * memory / BYTES if memory else np.inf       # .8: the grid comes out a little over the number asked for
+    return max(CELLS[detail], min(CELLS[detail] * more, fits))
 
 
 _speed = [3e9, 2.8e7]                      # cell stages a second on the card and the processor, corrected after each run
@@ -669,6 +1002,20 @@ def cost(body, mach, detail="Normal", beta=0.0, cells=None, card=None):
     card = gpu.device() is not None if card is None else card
     return dict(cells=int(n), memory=int(n * BYTES), seconds=n * sum(a * b for a, b in zip(_most(detail, mach), (1 / 64, 1 / 8, 1))) * 3 / _speed[0 if card else 1],
                 device=gpu.name() if card else None, half=half)
+
+
+_boxes = []                                # (body, what it was made with, box) of the last run: other angles use the same cells
+
+
+def _box_of(body, *made):
+    """make_box, or the same box again for another angle of the same body."""
+    for b, was, box in list(_boxes):
+        if b is body and was == made:
+            return box
+    _boxes[:] = [x for x in _boxes if x[0] is body and x[1][1:] == made[1:]][-2:]      # three grids of one body at most
+    box = make_box(body, *made)
+    _boxes.append((body, made, box))
+    return box
 
 
 def solve(body, alpha, mach, beta=0.0, detail="Normal", re=1e7, progress=None, stop=None, cells=None, steps=None, slab=None, card=None,
@@ -713,7 +1060,7 @@ def solve(body, alpha, mach, beta=0.0, detail="Normal", re=1e7, progress=None, s
     counted = np.where(shut, 0, a)                               # the force on a lid comes from the duct
     for k, want in enumerate(levels):
         try:
-            box = make_box(body, want, mach, half, slab)
+            box = _box_of(body, want, mach, half, slab)
         except ValueError:                                       # only a starting guess is lost
             if k < len(levels) - 1:
                 continue
@@ -723,58 +1070,75 @@ def solve(body, alpha, mach, beta=0.0, detail="Normal", re=1e7, progress=None, s
             U = np.asarray(old[1], np.float32).copy()             # the same cells: start from that air as it is
         else:
             U = np.repeat(start[:, None], N, 1) if old is None else _carry(*old, box)
-        tool = (Card if card else Processor)(box, free, U)
-        size = np.stack([np.interp(c[on, i], box.c[i], np.diff(box.edges[i])) for i in range(3)], 1)
-        reach = (np.abs(n[on]) * size).sum(1)
-        probe = [_weights(box.c, box.link == -2, c[on] + s * reach[:, None] * n[on], c[on], n[on], y0, half) for s in (.6, 1.6)]
-        if card and N > 1e6:
-            indices = np.concatenate([idx.ravel() for idx, _, _ in probe]).astype(np.int32, copy=False)
-            sample_probe, start = [], 0
-            for idx, w, valid in probe:
-                count = idx.size
-                sample_probe.append((np.arange(start, start + count).reshape(idx.shape), w, valid))
-                start += count
-        else:
-            indices, sample_probe = None, probe
+
+        def ready(box, U):
+            """(solver, faces in gaps and where their pressure comes from, force of a pressure on each face) for these cells."""
+            tool = (Card if card else Processor)(box, free, U)
+            size = np.stack([np.interp(c[on, i], box.c[i], np.diff(box.edges[i])) for i in range(3)], 1)
+            reach = (np.abs(n[on]) * size).sum(1)
+            mouth = _mouths(box, c, n, on, reach, y0, half)
+            tool.watch([_weights(box.c, box.link == -2, c[on] + s * reach[:, None] * n[on], c[on], n[on], y0, half) for s in (.6, 1.6)])
+            into, near = (np.searchsorted(on, x) for x in mouth)
+            pull = -(counted[on] / body.area)[:, None] * n[on] @ ax.T     # drag, side force and lift of a pressure coefficient of 1 on each face
+            np.add.at(pull, near, pull[into])                            # a pocket has the pressure at its mouth
+            pull[into] = 0
+            return tool, mouth, pull
+        tool, mouth, pull = ready(box, U)
+        gone = firm = np.zeros(0, np.int64)                      # cells left out or made firm because their air spiralled
+        rescues = 0
+        final = k == len(levels) - 1
         each, history = 50, []
         recent = []                                              # the surface at the last checks, for the mean of unsteady air
-        for i in range(0, most[k], each):
+        i, upto = -each, most[k]
+        while i + each < upto:
+            i += each
             if stop and stop():
                 raise W.Stopped
             limits.breathe(stop)                       # slower while the computer is past 85% busy
             t = time.perf_counter()
             tool.run(each)
             t = time.perf_counter() - t
-            full = not card or N <= 1e6 or i == 0 or (i // each) % 20 == 0 or i + each >= most[k]
-            if full:
-                U = tool.read()
-                state, sample = U, probe
-            else:
-                state, sample = tool.read_at(indices), sample_probe
             if not card or N > 1e6:
                 _speed[0 if card else 1] = .7 * _speed[0 if card else 1] + .3 * N * each * 3 / t
-            if not sane(state, mach):
-                raise ValueError(UNSETTLED)
-            cp, flow = _surface(state, sample, on, len(c), mach)
-            if k == len(levels) - 1:
-                recent = (recent + [(cp, flow)])[-KEEP:]
-            P = -(cp * counted / body.area) @ n
-            history.append(ax @ P)
+            if not tool.sane(mach):
+                got = _rescue(box, tool.read(), mach, gone, firm) if rescues < RESCUES else None
+                if got is None:
+                    raise ValueError(UNSETTLED)
+                gone, firm, U = got
+                rescues += 1
+                tool = None                                      # its card memory goes before the new one is made
+                box = make_box(body, want, mach, half, slab, gone, firm)
+                tool, mouth, pull = ready(box, U)
+                history, recent = [], []
+                upto = max(upto, i + each + most[k] // 2)        # time to settle again
+                continue
+            skin = tool.surface(mach, final)
+            if final:
+                recent = (recent + [skin])[-KEEP:]
+            history.append(skin[0].astype(float) @ pull)
             if not np.isfinite(history[-1]).all() or np.abs(history[-1]).max() > MOST_FORCE:
                 raise ValueError(UNSETTLED)
             checks += 1
             if progress:
-                progress(min((work[:k].sum() + want * (i + each)) / work.sum(), 1),
+                progress(min((work[:k].sum() + want * min(i + each, most[k])) / work.sum(), 1),
                          dict(level=k + 1, levels=len(levels), lift=float(history[-1][2]), drag=float(history[-1][0]), cells=N))
             last = np.array(history[-8:])[:, [0, 2]]
             if len(history) > (20 if k == len(levels) - 1 else 10) and np.ptp(last, axis=0).max() < (4e-4 if k == len(levels) - 1 else 1e-3) * max(1, abs(history[-1][2])):
                 break
-        if card and N > 1e6 and not full:
-            U = tool.read()
-            if not sane(U, mach):
-                raise ValueError(UNSETTLED)
+        U = tool.read()
         old = (box, U)
+
+    def whole(cp_on, flow_on):
+        """The same at every face, the pockets with the pressure at their mouths and still air."""
+        cp, flow = np.zeros(len(c)), np.zeros((len(c), 3))
+        cp[on], flow[on] = cp_on, flow_on
+        cp[mouth[0]], flow[mouth[0]] = cp[mouth[1]], 0
+        return cp, flow
+    cp, flow = whole(*skin)
     note = list(x for x in body.note if "trailing" not in x)
+    if len(gone):
+        note.append(f"{len(gone)} of the cells beside the model were left out, because their air spiralled instead of settling. "
+                    "The air passes over them, which can change the forces a little")
     if np.ptp(last, axis=0).max() > .01 * max(abs(history[-1][2]), .1):
         # unsteady air, such as the wake shed by a blunt body or a jet across the stream: report the mean over the last checks
         # only the later half of the last level counts, and only if it swings about a level rather than still drifting there
@@ -783,13 +1147,16 @@ def solve(body, alpha, mach, beta=0.0, detail="Normal", re=1e7, progress=None, s
         m = len(h) // 2
         drift = np.abs(h[m:].mean(0) - h[:m].mean(0)) if m else np.full(2, np.inf)
         if (drift <= .5 * np.ptp(h, axis=0) + 1e-12).all():
-            cp, flow = (np.mean([r[i] for r in recent], axis=0) for i in (0, 1))
+            cp, flow = whole(*(np.mean([r[i] for r in recent], axis=0, dtype=float) for i in (0, 1)))
             swing = np.ptp(h, axis=0) / 2
             note.append(f"The air never settled: it keeps moving, as in the wake shed by a blunt body or a jet across the stream. The forces are "
                         f"the mean over the last {len(recent) * each} steps; over them lift swung by ±{swing[1]:.3f} and drag by ±{swing[0]:.3f}")
         else:
             note.append("The air was still changing when the steps ran out: the forces are from the last step. Try Fine, or fewer cells")
+    if len(mouth[0]) and a[mouth[0]].sum() > .001 * a.sum():
+        note.append(f"Narrow gaps and rows of closely spaced parts hold still air, and the wind passes over them ({a[mouth[0]].sum() / a.sum():.0%} of the surface)")
     fr, _, _ = W.extra_drag(body, alpha, beta, mach, re, cp)
+    fr[mouth[0]] = 0                                             # still air
     fr *= (a / np.maximum(W.geometry(body.V, body.F)[2], 1e-300))[:, None]
     f = fr - (cp * counted / body.area)[:, None] * n             # the force on a lid comes from the duct
     F, M = f.sum(0), np.cross(c - body.centre, f).sum(0) / body.chord
@@ -821,16 +1188,28 @@ def _carry(box, U, new):
     return A.reshape(5, -1).astype(np.float32)
 
 
-def _surface(U, probe, on, m, mach):
-    """Pressure coefficient and velocity at each face, carried to the surface from two points above it."""
+def _mouths(box, c, n, on, reach, y0, half):
+    """(faces inside closed gaps, the nearest face outside them for each): the still air in a pocket has the pressure of the
+    stream passing its mouth."""
+    from scipy.spatial import cKDTree
+    X = c[on] + .6 * reach[:, None] * n[on]
+    if half:
+        X[:, 1] = y0 + np.abs(X[:, 1] - y0)
+    i, j, k = (np.clip(np.searchsorted(box.edges[a], X[:, a]) - 1, 0, len(box.c[a]) - 1) for a in range(3))
+    nx, ny, _ = box.shape
+    into = box.closed[(k * ny + j) * nx + i]
+    if not into.any() or into.all():
+        return np.zeros(0, int), np.zeros(0, int)
+    return on[into], on[~into][cKDTree(c[on[~into]]).query(c[on[into]], workers=limits.max_workers())[1]]
+
+
+def _surface(U, probe, mach):
+    """Pressure coefficient and velocity at each watched face, carried to the surface from two points above it."""
     got = [np.einsum("cik,ik->ci", primitive(U[:, idx.ravel()]).reshape(5, *idx.shape), w) for idx, w, _ in probe]
     (a, b), (pa, pb) = got, [x[2] for x in probe]
     p = np.where(pb, a[4], a[4] + np.clip(.6 * (a[4] - b[4]), -.15 * a[4], .15 * a[4]))
     p = np.where(pa, np.where(pb, 1 / G, b[4]), p)
-    cp, flow = np.zeros(m), np.zeros((m, 3))
-    cp[on] = (p * G - 1) / (G / 2 * mach ** 2)
-    flow[on] = a[1:4].T / mach
-    return cp, flow
+    return (p * G - 1) / (G / 2 * mach ** 2), a[1:4].T / mach
 
 
 def _both_sides(c, n, a, y0, cp, flow):
@@ -841,7 +1220,7 @@ def _both_sides(c, n, a, y0, cp, flow):
     if not len(k):
         return cp, flow
     s = 2 * np.sqrt(a[right].mean())
-    near = j[cKDTree(np.c_[c[j], n[j] * s]).query(np.c_[c[k] * flip + [0, 2 * y0, 0], n[k] * flip * s])[1]]
+    near = j[cKDTree(np.c_[c[j], n[j] * s]).query(np.c_[c[k] * flip + [0, 2 * y0, 0], n[k] * flip * s], workers=limits.max_workers())[1]]
     cp, flow = cp.copy(), flow.copy()
     cp[k], flow[k] = cp[near], flow[near] * flip
     return cp, flow

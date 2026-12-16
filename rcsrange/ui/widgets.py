@@ -456,15 +456,19 @@ def mark_shape(p, kind, c, r=6):
 class Timeline(QWidget):
     """Time of flight: a ruler with a handle to drag, the markers of what happened, and one strip per emitter, receiver and
     object with its state. Behind the last calculated step the strips show the kept results; ahead they are hatched,
-    "not calculated yet". Clicking a marker jumps to it."""
+    "not calculated yet". Clicking a marker jumps to it. The wheel zooms round the pointer, and with Shift, or sideways,
+    moves along. Dragging with Shift held marks a section to play over and over, from A to B."""
     picked = Signal(int)
     scrubbed = Signal(float)
+    zoomed = Signal()                            # the part of the mission shown has changed
+    looped = Signal()                            # a section was marked, or the mark removed, with the mouse
     H, NAME, RULER, MARKS = 24, 210, 18, 24
 
     def __init__(self):
         super().__init__()
         self.rows, self.t, self.now, self.sel, self.stale = [], np.array([0, 1.]), 0.0, 0, False
-        self.done, self.events, self.span = None, [], 1.0
+        self.done, self.events, self.span, self.view = None, [], 1.0, (0.0, 1.0)     # view: first and last second shown
+        self.loop, self.looping, self.slow, self._from = None, False, [], None     # loop: (A, B) s; slow: the parts played slowly
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setMouseTracking(True)
         self.set([], np.array([0, 1.]))
@@ -476,16 +480,82 @@ class Timeline(QWidget):
     def set(self, rows, t, done=None, events=(), span=None):
         """rows: [(name, states)]; done: samples calculated (all when None); events: from simulate.events; span: the length of the run, s."""
         self.rows, self.t, self.done, self.events = rows, np.asarray(t), done, list(events)
-        self.span = float(span if span is not None else (self.t[-1] if len(self.t) else 1.0)) or 1.0
+        old, self.span = self.span, float(span if span is not None else (self.t[-1] if len(self.t) else 1.0)) or 1.0
+        if self.span != old:                         # another mission length: all of it
+            self.show_part(0, self.span)
+            if self.loop:
+                self.mark(*self.loop)
         self.sel = min(self.sel, max(0, len(rows) - 1))
         self.setFixedHeight(self.top + max(1, len(rows)) * self.H + 4)
         self.update()
 
     def x_of(self, t):
-        return self.NAME + (self.width() - self.NAME - 8) * min(max(t / max(self.span, 1e-9), 0), 1)
+        """Where a time is drawn; outside the strips when the part shown leaves it out."""
+        a, b = self.view
+        return self.NAME + (self.width() - self.NAME - 8) * (t - a) / (b - a)
 
     def t_of(self, x):
-        return float(np.clip((x - self.NAME) / max(self.width() - self.NAME - 8, 1), 0, 1) * self.span)
+        a, b = self.view
+        return float(a + np.clip((x - self.NAME) / max(self.width() - self.NAME - 8, 1), 0, 1) * (b - a))
+
+    @property
+    def whole(self):
+        return self.view == (0.0, self.span)
+
+    def least(self):
+        """The shortest part that can be shown: three steps of the calculation."""
+        return min(self.span, 3 * self.span / (len(self.t) - 1 if self.rows and len(self.t) > 1 else 200))
+
+    def show_part(self, a, b):
+        """Show the mission from a to b, kept within it."""
+        long = float(np.clip(b - a, self.least(), self.span))
+        a = float(np.clip(a, 0, self.span - long))
+        view = (0.0, self.span) if long >= self.span * (1 - 1e-9) else (a, a + long)
+        if view != self.view:
+            self.view = view
+            self.zoomed.emit()
+            self.update()
+
+    def zoom(self, factor, t):
+        """Show `factor` times less of the mission, with time t staying where it is on the screen."""
+        a, b = self.view
+        long = float(np.clip((b - a) / factor, self.least(), self.span))
+        a = t - (t - a) / (b - a) * long
+        self.show_part(a, a + long)
+
+    def mark(self, a, b):
+        """Mark the section from a to b for the loop, or none when too little of it is within the mission."""
+        a, b = (float(np.clip(x, 0, self.span)) for x in sorted((a, b)))
+        self.loop = (a, b) if b - a >= self.span * 1e-5 else None
+        self.looping = self.looping and self.loop is not None
+        self.update()
+
+    def go(self, t, playing=False):
+        """Move the handle, and the part shown with it: ahead of the handle while playing, else only to keep it in sight."""
+        self.now = t
+        a, b = self.view
+        if self.looping and a <= self.loop[0] and self.loop[1] <= b:
+            playing = False                          # the whole loop is in sight: it stays still
+        if t < a or t > b or (playing and t > a + .8 * (b - a)):
+            start = t - (.8 if playing and a <= t <= b else .2) * (b - a)
+            self.show_part(start, start + b - a)
+        self.update()
+
+    def wheelEvent(self, e):
+        from .keys import mouse
+        d, (a, b) = e.angleDelta(), self.view
+        if d.x() or e.modifiers() & Qt.KeyboardModifier.ShiftModifier:      # Windows turns Alt+wheel into a sideways wheel
+            by = -(d.x() or d.y()) / 120 * .1 * (b - a)
+            self.show_part(a + by, b + by)
+        elif d.y():
+            self.zoom(1.25 ** (d.y() / 120 * (-1 if mouse["flip_wheel"] else 1)), self.t_of(e.position().x()))
+        e.accept()
+
+    def edge(self, k, n):
+        """Where step k of n begins on the strips: halfway from the step before."""
+        if k <= 0 or k >= n or len(self.t) != n:
+            return self.x_of(self.span * min(max(k / max(n, 1), 0), 1))
+        return self.x_of((self.t[k - 1] + self.t[k]) / 2)
 
     def paintEvent(self, _):
         p = QPainter(self)
@@ -494,15 +564,32 @@ class Timeline(QWidget):
         # ruler
         p.setPen(theme.q("muted"))
         p.drawText(QRectF(6, 0, self.NAME - 10, self.RULER), Qt.AlignmentFlag.AlignVCenter, "Time of flight")
-        step = next((s for s in (1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600) if self.span / s <= max(w / 70, 1)), 7200)
-        for k in range(int(self.span // step) + 1):
-            x = self.x_of(k * step)
+        first, last = self.view
+        step = next((s for s in (.01, .02, .05, .1, .2, .5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600) if (last - first) / s <= max(w / 70, 1)), 7200)
+        strips = QRectF(self.NAME, 0, self.width() - self.NAME, self.height())
+        p.setClipRect(strips)
+        for k in range(int(np.ceil(first / step - 1e-9)), int(last / step + 1e-9) + 1):
+            x, s = self.x_of(k * step), round(k * step, 2)
             p.drawLine(QPointF(x, self.RULER - 4), QPointF(x, self.RULER))
-            p.drawText(QRectF(x + 2, 0, 60, self.RULER - 2), Qt.AlignmentFlag.AlignVCenter, f"{int(k * step) // 60:d}:{int(k * step) % 60:02d}")
+            p.drawText(QRectF(x + 2, 0, 66, self.RULER - 2), Qt.AlignmentFlag.AlignVCenter,
+                       f"{int(s) // 60:d}:{int(s) % 60:02d}" + (f"{s % 1:.2f}"[1:] if step < 1 else ""))
+        for a, b in self.slow:                       # where the playback slows down for the action
+            p.fillRect(QRectF(self.x_of(a), self.RULER - 1, self.x_of(b) - self.x_of(a), 3), theme.q("error"))
+        if self.loop:
+            x0, x1 = map(self.x_of, self.loop)
+            p.fillRect(QRectF(x0, 0, x1 - x0, self.height()), theme.q("accent", 50 if self.looping else 20))
+            p.setPen(QPen(theme.q("accent"), 1, Qt.PenStyle.SolidLine if self.looping else Qt.PenStyle.DashLine))
+            for x, n, side in ((x0, "A", 3), (x1, "B", -13)):
+                p.drawLine(QPointF(x, 0), QPointF(x, self.height()))
+                p.drawText(QRectF(x + side, self.RULER, 12, self.MARKS), Qt.AlignmentFlag.AlignCenter, n)
+            p.setPen(theme.q("muted"))
+        p.setClipping(False)
         # markers
         y = self.RULER + self.MARKS / 2
         p.drawText(QRectF(6, self.RULER, self.NAME - 10, self.MARKS), Qt.AlignmentFlag.AlignVCenter, "Events" if self.events else "")
         for ev in self.events:
+            if not first <= ev["t"] <= last:
+                continue
             col = theme.q(MARKS[ev["kind"]][1])
             p.setPen(QPen(col, 2))
             p.setBrush(col if ev["kind"] != "lost" else Qt.BrushStyle.NoBrush)
@@ -523,15 +610,20 @@ class Timeline(QWidget):
             m = len(s) if self.done is None else min(self.done, len(s))
             cut = np.r_[0, np.nonzero(np.diff(s[:m]))[0] + 1, m] if m else np.array([0])
             for a, b in zip(cut[:-1], cut[1:]):
-                state_rect(p, QRectF(self.NAME + w * a / len(s), y0 + 4, w * (b - a) / len(s), self.H - 8), int(s[a]))
+                x0, x1 = max(self.edge(a, len(s)), self.NAME), min(self.edge(b, len(s)), self.NAME + w)
+                if x1 > x0:
+                    state_rect(p, QRectF(x0, y0 + 4, x1 - x0, self.H - 8), int(s[a]))
         p.setOpacity(1)
         if self.rows and self.done is not None and self.done < len(self.t):
-            x0 = self.NAME + w * self.done / len(self.t)
-            r = QRectF(x0, top, self.NAME + w - x0, len(self.rows) * self.H + 4)
-            p.fillRect(r, QBrush(theme.q("muted", 90), Qt.BrushStyle.BDiagPattern))
-            p.setPen(theme.q("muted"))
-            p.drawText(r, Qt.AlignmentFlag.AlignCenter, "not calculated yet")
+            x0 = max(self.edge(self.done, len(self.t)), self.NAME)
+            if x0 < self.NAME + w:
+                r = QRectF(x0, top, self.NAME + w - x0, len(self.rows) * self.H + 4)
+                p.fillRect(r, QBrush(theme.q("muted", 90), Qt.BrushStyle.BDiagPattern))
+                p.setPen(theme.q("muted"))
+                p.drawText(r, Qt.AlignmentFlag.AlignCenter, "not calculated yet")
         # handle
+        if not first <= self.now <= last:
+            return
         x = self.x_of(self.now)
         p.setPen(QPen(theme.q("accent"), 2))
         p.drawLine(QPointF(x, self.RULER), QPointF(x, self.height()))
@@ -542,11 +634,23 @@ class Timeline(QWidget):
         """The marker under a point, if any."""
         if not (self.RULER <= pos.y() < self.top) or not self.events:
             return None
-        d = [abs(self.x_of(ev["t"]) - pos.x()) for ev in self.events]
+        a, b = self.view
+        d = [abs(self.x_of(ev["t"]) - pos.x()) if a <= ev["t"] <= b else np.inf for ev in self.events]
         k = int(np.argmin(d))
         return self.events[k] if d[k] <= 7 else None
 
+    def mouseReleaseEvent(self, e):
+        if self._from is not None:
+            if abs(e.position().x() - self.x_of(self._from)) < 4:             # a click takes the mark away
+                self.loop, self.looping = None, False
+            self._from = None
+            self.update()
+            self.looped.emit()
+
     def mousePressEvent(self, e):
+        if e.modifiers() & Qt.KeyboardModifier.ShiftModifier and e.position().x() >= self.NAME:
+            self._from = self.t_of(e.position().x())
+            return
         ev = self.event_at(e.position())
         if ev is not None:
             self.scrubbed.emit(float(ev["t"]))
@@ -559,6 +663,9 @@ class Timeline(QWidget):
         self._scrub(e)
 
     def mouseMoveEvent(self, e):
+        if self._from is not None:
+            self.mark(self._from, self.t_of(e.position().x()))
+            return
         if e.buttons():
             self._scrub(e)
             return
@@ -570,10 +677,10 @@ class Timeline(QWidget):
         i = int((e.position().y() - self.top - 2) // self.H)
         if 0 <= i < len(self.rows) and e.position().x() > self.NAME and e.position().y() >= self.top:
             s = self.rows[i][1]
-            k = int(np.clip((e.position().x() - self.NAME) / max(self.width() - self.NAME - 8, 1) * len(s), 0, len(s) - 1))
+            k = int(np.argmin(np.abs(self.t - self.t_of(e.position().x())))) if len(self.t) == len(s) else 0
             self.setToolTip("Not calculated yet" if self.done is not None and k >= self.done else STATES[int(s[k])])
         else:
-            self.setToolTip("Drag to move through time" if e.position().y() < self.RULER else "")
+            self.setToolTip("Drag to move through time. Wheel: zoom. Shift+wheel: move along. Shift+drag: mark a section to loop" if e.position().y() < self.RULER else "")
 
     def _scrub(self, e):
         if e.position().x() >= self.NAME:

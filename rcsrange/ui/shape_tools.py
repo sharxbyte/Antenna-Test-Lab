@@ -53,6 +53,7 @@ class Simplify:
         def ready(r):
             job, result = r
             if tab.m is not m:
+                self.leave(job)
                 return
             self.job, self.result, self.of, self.faces, self.old = job, result, m, faces, False
             tab.win.message("This is a preview. Nothing changes until you press Use this")
@@ -66,6 +67,9 @@ class Simplify:
 
         def go(progress, stop):
             try:
+                if len(b.F) >= S.LARGE:
+                    j = S.Far(b, faces, close, auto, progress, stop)
+                    return j, j.best
                 if auto:
                     inner = len(b.stacks) > 1 and len(np.unique(b.face_stack)) > 1
                     j = S.Job(b, None, True, not inner, lambda x: progress(.5 * x), stop)
@@ -80,7 +84,14 @@ class Simplify:
         self.timer.stop()
         if self.work is not None:
             self.work.stopped = True
+        self.leave(self.job)
         self.job = self.result = self.of = self.faces = None
+
+    @staticmethod
+    def leave(job):
+        """End the helper process of a large model's job."""
+        if isinstance(job, S.Far):
+            job.close()
 
     def apply(self):
         r, m = self.result, self.of

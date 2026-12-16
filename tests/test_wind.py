@@ -105,6 +105,28 @@ def test_controls_sideslip_and_mirror():
     assert a.side == pytest.approx(-c.side, abs=2e-3) and a.lift == pytest.approx(c.lift, rel=.01) and a.roll == pytest.approx(-c.roll, abs=2e-3)
 
 
+def test_a_fin_gives_side_force_when_its_rear_edge_is_broken():
+    """A wing and, behind and above it, a fin: solved on their own faces. The pieces of the fin's trailing edge are joined
+    into one; sideslip gives a side force near a lone fin's, and flying straight gives none (ROADMAP step 10)."""
+    V, F = wing(section.naca("0012"), 3, 1)
+    v, f = wing(section.naca("0012"), .6, .8, ny=16)
+    fin = np.c_[v[:, 0] - 3, v[:, 2], v[:, 1] + 1.0]
+    b = W.prepare(np.vstack([V, fin]), np.vstack([F, f[:, ::-1] + len(V)]), 1500)
+    t = b.tails
+    up = np.flatnonzero(np.abs(b.V[t[:, 1], 2] - b.V[t[:, 0], 2]) > 2 * np.abs(b.V[t[:, 1], 1] - b.V[t[:, 0], 1]))
+    q = W.Quick(b, .2)
+    assert q.own and len(up) > 3
+    tall = lambda t: np.ptp(b.V[t[:, :2].ravel(), 2])
+    flat = np.delete(t, up, 0)
+    joined = W.fin_tails(b.V, b.F, np.delete(t, up[1::3], 0), flat, b.span)        # every third edge is missing
+    assert tall(joined) > .95 * tall(t[up]) and np.isin(flat, joined).all()
+    straight, a, c = q.run(0, 0), q.run(0, 5), q.run(0, -5)
+    assert abs(straight.force[1]) < 1e-3 and abs(straight.moment[2]) < 1e-3
+    lone = 2 * np.pi * np.radians(5) * .8 * 1.2 / b.area / (1 + 2 / 1.5 * 1.15)     # a fin of aspect ratio 1.5, lifting line
+    assert a.force[1] == pytest.approx(lone, rel=.3) and a.force[1] == pytest.approx(-c.force[1], rel=.1)
+    assert a.moment[2] * b.chord / a.force[1] == pytest.approx(-3.2 - b.centre[0], abs=.4)           # it acts at the fin
+
+
 # ---------------------------------------------------------------- detailed method
 
 def wedge_exact(mach, half):
@@ -140,17 +162,25 @@ def test_detailed_is_symmetric_and_agrees_with_quick():
     assert fine.lift == pytest.approx(quick.lift, rel=.1)
 
 
-def test_gpu_sampled_state_matches_full_state():
-    body = W.prepare(*delta(), 400)
-    mach = .6
-    direction = W.wind_axes(0, 0)[0] * mach
-    free = (1.0, *direction, 1 / flow.G)
-    start = np.array([1.0, *direction, 1 / flow.G / (flow.G - 1) + .5 * mach ** 2], np.float32)
+def test_surface_read_on_the_card_matches_the_processor():
+    """Pressure and velocity at every face and the check for unphysical air, on the card and in numpy."""
+    body, mach = W.prepare(*delta(), 400), .6
+    d = W.wind_axes(4, 0)[0] * mach
+    start = np.array([1.0, *d, 1 / flow.G / (flow.G - 1) + .5 * mach ** 2], np.float32)
     box = flow.make_box(body, 4e5, mach)
-    state = np.repeat(start[:, None], int(np.prod(box.shape)), axis=1)
-    solver = flow.Card(box, free, state)
-    indices = np.array([0, solver.N // 2, solver.N - 1], np.int32)
-    assert solver.read_at(indices) == pytest.approx(solver.read()[:, indices])
+    card = flow.Card(box, (1.0, *d, 1 / flow.G), np.repeat(start[:, None], int(np.prod(box.shape)), 1))
+    card.run(200)
+    c, n, _ = W.geometry(body.V, body.F)
+    h = min(np.diff(e).min() for e in box.edges)
+    probe = [flow._weights(box.c, box.link == -2, c + s * h * n, c, n, 0.0, False) for s in (.6, 1.6)]
+    card.watch(probe)
+    for got, want in zip(card.surface(mach), flow._surface(card.read(), probe, mach)):
+        assert got == pytest.approx(want, abs=2e-4)
+    assert np.ptp(card.surface(mach)[0]) > .1 and card.sane(mach)
+    for row, value in ((0, np.nan), (4, -1.0), (1, 9.0)):
+        U = card.read()
+        U[row, 1234] = value
+        assert not flow.sane(U, mach) and not flow.Card(box, (1.0, *d, 1 / flow.G), U).sane(mach)
 
 
 def test_onera_m6():
@@ -504,3 +534,177 @@ def test_trailing_edges_marked_by_hand_shed_the_wake():
     assert not len(off.tails) and abs(lift(off)) < .05 * base
     back = W.prepare(V, F, 2400, marks=dict(tail=te.tolist()))
     assert len(back.tails) == len(found.tails) and lift(back) == pytest.approx(base, rel=.05)
+
+
+def test_gaps_between_hull_parts_do_not_blow_up():
+    """Blocks a fraction of a cell to two cells apart, some leaning together, as between the Reclaimer's hull parts."""
+    box = new_shape(1, "Box", length=1.0, width=1.0, height=1.0)
+    V, F, n = [], [], 0
+    for i, (gap, lean) in enumerate([(0, 0), (.01, 0), (.03, 0), (.05, .12), (.02, -.2), (.06, .3)]):
+        v = np.asarray(box.V, float)
+        v = (v - v.min(0)) / np.ptp(v, axis=0) * [2.0, .8, .25]
+        v = v + [0, -.4, i * .25 + gap]
+        v[:, 2] += lean * v[:, 0] * .3
+        V.append(v)
+        F.append(np.asarray(box.F) + n)
+        n += len(v)
+    b = tunnel.whole(np.concatenate(V), np.concatenate(F))
+    grid = flow.make_box(b, 3e5, .3, True)
+    has = grid.six >= 0
+    assert has.sum(1).max() < 4 and not (has[:, ::2] & has[:, 1::2]).any()         # no cell of air is shut in
+    r, f = flow.solve(b, 4, .3, cells=3e5)
+    assert abs(r.lift) < 2 and 0 < r.drag < 2
+
+
+def _block(lo, hi):
+    b = new_shape(1, "Box", length=1.0, width=1.0, height=1.0)
+    v = np.asarray(b.V, float)
+    return np.array(lo) + (v - v.min(0)) / np.ptp(v, axis=0) * (np.array(hi) - lo), np.asarray(b.F)
+
+
+def _closed(*blocks):
+    """(body, its grid, air between lo and hi treated as closed) for overlapping blocks."""
+    V, F, n = [], [], 0
+    for lo, hi in blocks:
+        v, f = _block(lo, hi)
+        V.append(v)
+        F.append(f + n)
+        n += len(v)
+    b = tunnel.whole(np.concatenate(V), np.concatenate(F))
+    was = b.V.copy()
+    grid = flow.make_box(b, 4e6, .3)
+    assert np.array_equal(b.V, was)                                   # the model keeps its shape
+
+    def share(lo, hi):
+        X = np.stack(np.meshgrid(*grid.c, indexing="ij"), -1).transpose(2, 1, 0, 3).reshape(-1, 3)
+        on = ((X > lo) & (X < hi)).all(1)
+        assert on.sum() > 3
+        return grid.closed[on].mean()
+    return share
+
+
+def test_small_closed_gaps_are_passed_over_and_open_ones_are_kept():
+    """Holes in a 4 m hull's deck, deep, shallow and too long, and two fins as close together as a closed gap is wide."""
+    def deck(x0, x1, w, floor=.1):                                     # a deck up to .3 with a hole down to the floor
+        return [((0, -.8, -.6), (4, .8, floor)), ((0, -.8, floor - .05), (x0, .8, .3)), ((x1, -.8, floor - .05), (4, .8, .3)),
+                ((x0 - .05, -.8, floor - .05), (x1 + .05, -w, .3)), ((x0 - .05, w, floor - .05), (x1 + .05, .8, .3))]
+    wide = .9 * flow.GAP * 4
+    deep = _closed(*deck(2, 2 + wide, .3, -.4))
+    assert deep((2, -.3, -.4), (2 + wide, .3, .3)) > .9
+    shallow = _closed(*deck(2, 2 + wide, .3, .15))                     # nearly 5 times as long as deep: a dip
+    assert 0 < shallow((2, -.3, .15), (2 + wide, .3, .3)) < .97
+    assert shallow((2 + .4 * wide, -.1, .25), (2 + .6 * wide, .1, .3)) == 0
+    long = _closed(*deck(1, 3, .6))
+    assert long((1.6, -.1, .1), (2.4, .1, .3)) == 0
+    half = .4 * flow.GAP * 4
+    fins = _closed(((0, -.5, 0), (4, .5, .3)), ((3, -half - .05, .25), (3.8, -half, .8)), ((3, half, .25), (3.8, half + .05, .8)))
+    assert fins((3, -half, .3), (3.8, half, .8)) == 0
+
+
+def test_a_row_of_pillars_is_a_flat_wall_or_undulations():
+    """Pillars along the side of a 4 m hull and between two hulls: the air between them is not solved on its own."""
+    hull = ((0, -.5, 0), (4, 0, .5))
+
+    def side(gap, n, *more):                                           # pillars .1 long, .4 out from the hull's side and .4 high
+        return _closed(hull, *more, *[((1 + i * (.1 + gap), -.05, .05), (1.1 + i * (.1 + gap), .4, .45)) for i in range(n)])
+    between = (1.1, .0, .05), (1.4, .4, .45)
+    assert side(.3, 5)(*between) > .9                                  # close together: flat
+    apart = side(.7, 4)
+    assert .1 < apart((1.1, 0, .05), (1.8, .4, .45)) < .95             # wider: undulations
+    assert apart((1.4, .1, .4), (1.5, .3, .45)) == 0 and apart((1.11, .1, .2), (1.15, .2, .3)) == 1
+    assert side(1.0, 3)((1.1, 0, .05), (2.1, .4, .45)) == 0            # over 20% of the length: each on its own
+    assert side(.3, 2)(*between) == 0                                  # one gap is not a row, as between a wing and the tail
+    assert side(.3, 5, ((0, .35, 0), (4, .8, .5)))((1.1, .02, .06), (1.4, .33, .44)) > .9        # between two hulls
+
+
+def test_a_wing_is_never_joined_to_the_tail():
+    """Flat surfaces in line along a 4 m fuselage with gaps well under 20% of its length, also with booms beside them."""
+    body = ((0, -.2, -.2), (4, .2, .2))
+    def plate(x0, x1):
+        return ((x0, -1, -.06), (x1, 1, .06))
+    two = plate(1.5, 2.2), plate(2.5, 2.8)
+    three = plate(.9, 1.2), plate(1.5, 1.8), plate(2.1, 2.4)           # canard, short wing and tail: a row but for their shape
+    booms = ((1.4, .9, -.06), (2.9, 1.1, .06)), ((1.4, -1.1, -.06), (2.9, -.9, .06))
+    for parts, (a, b) in ((two, (2.2, 2.5)), (three, (1.2, 1.5)), (three, (1.8, 2.1)), ((*two, *booms), (2.2, 2.5))):
+        assert _closed(body, *parts)((a, .25, -.06), (b, .85, .06)) == 0
+
+
+def test_air_beside_a_wing_strut_stays_open():
+    """A high wing on struts, as on the Cessna 172: one strut and two in line on each side."""
+    body, wing = ((0, -.3, 0), (4, .3, .8)), ((1.4, -2, .75), (2.2, 2, .85))
+    struts = [((x, y, .1), (x + .08, y + .05, .8)) for x in (1.6, 1.9) for y in (-.9, .85)]
+    foot = [((x, -.9, .1), (x + .08, .9, .15)) for x in (1.6, 1.9)]
+    for k in (1, 2):
+        share = _closed(body, wing, *struts[:2 * k], *foot[:k])
+        assert share((1.4, .35, .2), (2.2, .8, .7)) == 0 and share((1.4, .95, .2), (2.2, 1.5, .7)) == 0
+
+
+def test_cells_grow_with_the_front_facing_area():
+    slim, blunt = (tunnel.whole(m.V, m.F) for m in (new_shape(1, "Box", length=10.0, width=1.0, height=1.0), new_shape(1, "Box", length=1.0, width=1.0, height=1.0)))
+    assert flow.front_area(slim) == pytest.approx(1, rel=.01)
+    assert flow.cells_for(slim, "Normal", memory=24e9) == flow.CELLS["Normal"]
+    assert flow.cells_for(blunt, "Normal", memory=24e9) == flow.MOST_MORE * flow.CELLS["Normal"]
+    assert flow.cells_for(blunt, "Fine", memory=2e9) * flow.BYTES < 2e9             # no more than the card holds
+    assert flow.cells_for(blunt, "Normal", card=False) == flow.CELLS["Normal"] / flow.SLOW
+
+
+def test_streams_slide_along_the_skin_instead_of_sticking_to_it(monkeypatch):
+    """The exact air around a ball (potential flow): a stream used to end where its drawing step landed inside the ball. It must
+    go round and on, never through."""
+    import trimesh
+    ball = trimesh.creation.icosphere(3, 1.0)
+    b = tunnel.whole(np.array(ball.vertices), np.array(ball.faces))
+    box = flow.make_box(b, 1e6, .3)
+    cell = max(np.diff(e)[np.abs(c) < 1].max() for e, c in zip(box.edges, box.c))
+    assert cell < .15
+    q = np.zeros((5, int(np.prod(box.shape))))
+    X = box.middle(np.arange(q.shape[1]))
+    r, U = np.maximum(np.linalg.norm(X, axis=1), 1)[:, None], np.array([-.3, 0, 0])
+    q[0], q[1:4], q[4] = 1, (U * (1 + .5 / r ** 3) - 1.5 * (X @ U)[:, None] * X / r ** 5).T, 1 / flow.G
+    f = flow.Field(box, q, .3, False, 0.0)
+    got = tunnel.field_lines(b, f, 0.0, 0.0)
+    ends = got["points"][np.cumsum(got["count"]) - 1]
+    assert len(ends) > 60 and (ends[:, 0] < -2).all()
+    assert (np.linalg.norm(got["points"], axis=1) > 1 - cell).all()
+    monkeypatch.delattr(flow.Field, "slide")                                         # the rule is what does it
+    got = tunnel.field_lines(b, f, 0.0, 0.0)
+    assert (got["points"][np.cumsum(got["count"]) - 1][:, 0] > 0).any()
+
+
+def test_a_cell_whose_air_spirals_is_mended_then_left_out(monkeypatch):
+    """One cell beside a ball is made to spiral. Once: its walls are squared and the drag is that of a run without the trouble.
+    For as long as it holds air: it is left out, with a note, and the run still ends. A whole patch of such cells gives up."""
+    import trimesh
+    ball = trimesh.creation.icosphere(3, 1.0)
+    b = tunnel.whole(np.array(ball.vertices), np.array(ball.faces))
+    go = lambda: flow.solve(b, 0.0, .3, beta=1.0, cells=3e5, steps=1500)[0]         # sideslip: the whole body, not half
+    well = go()
+    init, run, many, times, place = flow.Card.__init__, flow.Card.run, [1], [1], []
+
+    def begin(self, box, free, U):
+        init(self, box, free, U)
+        self.grid = box
+
+    def trouble(self, steps):
+        run(self, steps)
+        if not place:
+            wall = np.flatnonzero(self.grid.link >= 0)
+            place.append(wall[np.argsort(np.linalg.norm(self.grid.middle(wall) - [-1, 0, 0], axis=1))])
+        ill = place[0][:many[0]]
+        if not times[0] or (self.grid.link[ill] == -2).all():
+            return                                               # mended, or gone: no more trouble
+        times[0] -= 1
+        U = self.read()
+        U[0, ill] *= 50
+        self.cl.enqueue_copy(self.queue, self.U[0], np.ascontiguousarray(U))
+    monkeypatch.setattr(flow.Card, "__init__", begin)
+    monkeypatch.setattr(flow.Card, "run", trouble)
+    once = go()
+    assert not times[0] and not any("left out" in x for x in once.note) and once.drag == pytest.approx(well.drag, abs=.02)
+    times[0] = 99
+    r = go()
+    assert any("1 of the cells" in x and "left out" in x for x in r.note) and 90 < times[0] < 99
+    assert r.drag == pytest.approx(well.drag, abs=.02)           # at the rear, where a bump does not trip the air
+    many[0], times[0] = 500, 99
+    with pytest.raises(ValueError, match="did not settle"):
+        go()

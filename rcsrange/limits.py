@@ -237,6 +237,94 @@ def busiest(card_memory=None):
     return name, loads[name]
 
 
+ROOM = .75                            # share_out() adds another worker only while everything is under this share
+GAIN = 1.05                           # ... and only while the last one added made the work at least this much faster
+
+
+def share_out(work, count, start=lambda: None, most=None, stop=None, progress=None, every=.4, load=None):
+    """[work(state, i) for i in range(count)], as many at once as the computer has room for (user, 2026-12-15).
+
+    It begins with one thread and watches processor, memory and card memory (busiest). While all are under ROOM it adds
+    another, as long as the last one still made the work faster: a card that is kept full already gains nothing from more.
+    Past BUSY it takes one away. start() makes what a thread needs for itself, such as a queue on the card. The work must
+    spend its time outside Python (numpy, the card, compiled code), or the threads only wait for each other.
+    stop() ends it with Cancelled; an error in one part ends all and is raised here."""
+    import threading
+    from .const import Cancelled
+    load = load or (lambda: busiest()[1])
+    most = min(most or max_workers(), count)
+    out, lock, wake = [None] * count, threading.Lock(), threading.Event()
+    at = dict(next=0, done=0, want=1, live=0)
+    error = []
+
+    def worker():
+        try:
+            state = start()
+            while True:
+                with lock:
+                    if error or at["next"] >= count or at["live"] > at["want"]:
+                        return
+                    i = at["next"]
+                    at["next"] += 1
+                out[i] = work(state, i)
+                with lock:
+                    at["done"] += 1
+        except BaseException as e:                               # raised again by the caller below
+            error.append(e)
+        finally:
+            with lock:
+                at["live"] -= 1
+            wake.set()
+
+    threads = []
+
+    def add():
+        with lock:
+            at["live"] += 1
+        threads.append(threading.Thread(target=worker, daemon=True))
+        threads[-1].start()
+    if count:
+        add()
+    done, since, best, settled = 0, time.monotonic(), 0.0, False
+    while True:
+        wake.wait(.05)
+        wake.clear()
+        with lock:
+            now, live, left = at["done"], at["live"], at["next"] < count
+        if not error:
+            try:
+                if progress and count:
+                    progress(now / count)                        # it may raise, which is how the window cancels
+                if stop and stop():
+                    raise Cancelled
+            except BaseException as e:                           # the threads end first; raised again below
+                error.append(e)
+        if not live:
+            if error or not left:
+                break
+            add()                                                # the last one was taken away: one always goes on
+            continue
+        took = time.monotonic() - since
+        if error or not left or took < every or now - done < 2 * live:
+            continue
+        rate, share = (now - done) / took, load()
+        if share is not None and share > BUSY:
+            at["want"], settled = max(1, live - 1), True
+        elif not settled and live < most and (share is None or share < ROOM):
+            if rate > GAIN * best:
+                best = rate
+                at["want"] = live + 1
+                add()
+            else:
+                at["want"], settled = max(1, live - 1), True     # the last one did not help
+        done, since = now, time.monotonic()
+    for t in threads:
+        t.join()
+    if error:
+        raise error[0]
+    return out
+
+
 _last_breath = [0.0]
 
 

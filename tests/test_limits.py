@@ -2,6 +2,8 @@
 down while processor, memory or card memory is past 85% in use."""
 import os
 
+import pytest
+
 from rcsrange import gpu, limits
 
 
@@ -46,3 +48,35 @@ def test_a_long_job_waits_while_the_computer_is_too_busy(monkeypatch):
     limits._last_breath[0] = -1e9
     monkeypatch.setattr(limits, "busiest", lambda card_memory=None: ("memory", .99))
     assert limits.breathe(stop=lambda: True) == 0                       # a stopped job does not wait
+
+
+def test_work_is_shared_out_while_there_is_room():
+    import threading
+    import time
+    from rcsrange.const import Cancelled
+    made, most, live, lock = [], [0], [0], threading.Lock()
+
+    def work(state, i):
+        with lock:
+            live[0] += 1
+            most[0] = max(most[0], live[0])
+        time.sleep(.01)
+        with lock:
+            live[0] -= 1
+        return i * i
+    go = lambda **k: limits.share_out(work, 200, lambda: made.append(1), every=.05, **k)
+    assert go(most=6, load=lambda: .1) == [i * i for i in range(200)]
+    assert 2 <= most[0] <= 6 and len(made) >= most[0]            # more at once while the computer has room, each with its own state
+    most[0] = 0
+    go(most=6, load=lambda: .95)
+    assert most[0] == 1                                          # none added to a busy computer
+
+    def cancel(x):
+        if x > .1:
+            raise Cancelled
+    with pytest.raises(Cancelled):
+        go(most=6, load=lambda: .1, progress=cancel)
+    assert live[0] == 0                                          # nothing left running
+    with pytest.raises(ZeroDivisionError):
+        limits.share_out(lambda s, i: 1 / (i - 5), 20)
+    assert limits.share_out(work, 0) == []

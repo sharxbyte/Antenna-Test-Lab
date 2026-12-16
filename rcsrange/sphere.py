@@ -5,7 +5,7 @@ from functools import lru_cache
 
 import numpy as np
 
-from . import rcs
+from . import limits, rcs
 from .const import C0
 from .materials import _rows
 from .model import areas
@@ -90,16 +90,21 @@ class Echo:
             self.notes |= set(r.warnings)
             return r.sigma
         k, w, out = 2 * np.pi * self.f / (self.water[1] if self.water else C0), [], np.zeros(len(d), complex)
-        for j, u in enumerate(d):
-            if tick and j % 16 == 0:
-                tick(j / len(d))
-            out[j] = self.card.faces(k, u, u, np.inf, np.inf, self.pol, self.pol, self.water)
-            if self.kw["edges"] and len(b.edges["a"]):
-                out[j] += rcs._edge_field(b, m.stacks, self.f, k, u, u, np.inf, np.inf, 1.0, self.pol, self.pol, self.water, self.kw["mats"], w).sum()
+        do_edges = self.kw["edges"] and len(b.edges["a"]) > 0
+        if do_edges and not b.convex:
+            b.scene()                                            # made once, before several threads ask for it
+
+        def look(card, j):
+            u = d[j]
+            x = card.faces(k, u, u, np.inf, np.inf, self.pol, self.pol, self.water)
+            if do_edges:
+                x += rcs._edge_field(b, m.stacks, self.f, k, u, u, np.inf, np.inf, 1.0, self.pol, self.pol, self.water, self.kw["mats"], w).sum()
             if self.kw["bounces"] and not b.convex:
-                x, more = self.card.bounces(k, u, u, np.inf, np.inf, self.pol, self.pol, self.water, 240_000)
-                out[j] += x
-                w += more
+                y, more = card.bounces(k, u, u, np.inf, np.inf, self.pol, self.pol, self.water, 240_000)
+                w.extend(more)
+                x += y
+            return x
+        out[:] = limits.share_out(look, len(d), self.card.twin, most=rcs.MOST_LOOKS, progress=tick)
         more = 0.0
         if not self.water:
             r = np.full(len(d), np.inf)

@@ -130,7 +130,8 @@ def test_view_menu_plays_translucent_cached_airflow(wind, win, monkeypatch):  # 
     wind.prepare_animation(dict(points=np.array([[0, 0, 0], [1, 0, 0], [2, 0, 0]]), count=np.array([3])))
     wind._lift_path = np.array([0, 0, 0]), np.array([0, 0, 1])
     monkeypatch.setattr(wind, "build", lambda: pytest.fail("animation reran the simulation"))
-    drawn = {}
+    drawn, puffs = {}, {}
+    monkeypatch.setattr(wind.view, "cloud", lambda name, V, size, opacity: puffs.update(name=name, V=V, size=size, opacity=opacity))
     monkeypatch.setattr(wind.view, "lines", lambda name, points, segs, color, width, opacity, front=False:
                         drawn.update(name=name, points=points, segs=segs, opacity=opacity))
     monkeypatch.setattr(wind.view, "redraw", lambda: None)
@@ -140,7 +141,10 @@ def test_view_menu_plays_translucent_cached_airflow(wind, win, monkeypatch):  # 
     assert wind.opt["animate"] and wind.animation_timer.isActive()
     wind.animation_frame()
     assert drawn["name"] == "w_air_pulses" and drawn["opacity"] == .55
-    assert drawn["points"].shape == (6, 3) and drawn["segs"].shape == (3, 2)
+    assert drawn["points"].shape == (2, 3) and drawn["segs"].shape == (1, 2)                      # the lift arrow's
+    V = puffs["V"]                                               # soft wisps, on the path itself
+    assert puffs["name"] == "w_air_wisps" and len(V) == len(puffs["size"]) == 14 and np.ptp(puffs["opacity"]) > .1
+    assert (V[:, 1:] == 0).all() and V[:, 0].min() >= 0 and V[:, 0].max() <= 2
     wind.set_animation(False)
 
 

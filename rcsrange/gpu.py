@@ -469,6 +469,15 @@ class Tracer:
         corners[::3, 3] = body.area
         self.corners = put(corners)
 
+    def twin(self):
+        """The same body on the card with a queue, kernels and output of its own, for another thread. What it reads is shared."""
+        import copy
+        x = copy.copy(self)
+        x.queue, x.outs = self.cl.CommandQueue(self.ctx), {}
+        x.kernel, x.shower, x.direct, x.shower_many, x.direct_many = (
+            self.cl.Kernel(self.prog, k) for k in ("bounce", "shower", "direct", "shower_many", "direct_many"))
+        return x
+
     def _out(self, n):
         if n not in self.outs:
             if len(self.outs) > 8:

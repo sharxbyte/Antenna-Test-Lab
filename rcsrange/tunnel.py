@@ -14,7 +14,7 @@ import re
 
 import numpy as np
 
-from . import limits
+from . import limits, procs
 from . import ducts, flight, flow, hot, openings, section, thrust
 from . import wind as W
 from .const import C0
@@ -298,8 +298,8 @@ def run(m, o, progress=None, stop=None, gpu=True, mats=None):
         if o["curve"]:                                           # one angle at a time, each from the air of the nearest one done
             angles = curve_angles(o["alpha"])
         done, extra_notes = [], []
+        cells = flow.cells_for(b, o["detail"], gpu)
         for i, a in enumerate(angles):
-            cells = flow.CELLS[o["detail"]] / (1 if gpu else flow.SLOW)
             warm = min(done, key=lambda d: abs(d[0] - a))[1] if done else o.get("warm")      # another speed's air, at first
             r, f = flow.solve(b, a, solve_at, o["beta"], o["detail"], re, lambda x, _: tick((i + x) / len(angles) * .97), stop, cells=cells, card=gpu,
                               warm=warm)
@@ -413,10 +413,19 @@ def field_lines(b, f, alpha, beta, n=9, steps=420):
         s = np.linalg.norm(v, axis=1)
         half, _, _, ok2 = f.at(P + h / 2 * v / np.maximum(s, 1e-6)[:, None])
         s2 = np.linalg.norm(half, axis=1)
-        live &= ok & ok2 & (s2 > .03) & (P[:, 0] > lo[0] - .8 * size)
+        live &= P[:, 0] > lo[0] - .8 * size
+        Q = P + h * half / np.maximum(s2, 1e-6)[:, None]
+        free = ok & ok2 & (s2 > .03)
+        if hasattr(f, "slide"):                                  # a step into the body goes along its skin instead of ending there
+            free &= f.at(Q)[3]
+            k = np.flatnonzero(live & ~free)
+            if len(k):
+                Q[k], free[k] = f.slide(P[k], h)
+                s2[k] = np.linalg.norm(f.at(Q[k])[0], axis=1)
+        live &= free
         if not live.any():
             break
-        P = np.where(live[:, None], P + h * half / np.maximum(s2, 1e-6)[:, None], P)
+        P = np.where(live[:, None], Q, P)
         for i in np.flatnonzero(live):
             rows[i].append(P[i].copy())
             fast[i].append(float(s2[i]))
@@ -617,27 +626,10 @@ def measure_apart(m, o, stop=lambda: False):
     """measure(m, o), in a helper process for a large model so the window is never held up; stop() ends it early."""
     if len(m.F) < IN_PROCESS:
         return measure(m, o)
-    import multiprocessing as mp
-    import queue
-    from .simulate import Cancelled
-    ctx = mp.get_context("spawn")
-    q = ctx.Queue()
-    p = ctx.Process(target=_measure_child, args=(q, m, o), daemon=True)
-    p.start()
     try:
-        while True:
-            try:
-                kind, got = q.get(timeout=.2)
-                break
-            except queue.Empty:
-                if stop():
-                    raise Cancelled from None
-                if not p.is_alive():
-                    raise RuntimeError(f"Measuring the model stopped (exit code {p.exitcode})") from None
-    finally:
-        if p.is_alive() and stop():
-            p.terminate()
-        p.join(10)
+        kind, got = procs.apart(_measure_child, (m, o), stop=stop)
+    except procs.Died as e:
+        raise RuntimeError(f"Measuring the model stopped ({e})") from None
     if kind == "error":
         raise RuntimeError("Measuring the model failed:\n" + got)
     return got

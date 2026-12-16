@@ -15,6 +15,8 @@ from dataclasses import asdict, dataclass, field
 from enum import Enum
 from pathlib import Path
 
+from . import procs
+
 TIMEOUT = 10.0                         # seconds for each tool the probe runs
 
 
@@ -87,7 +89,7 @@ def _run(path, args, errors, run):
     return r.stdout
 
 
-def probe(run=subprocess.run):
+def probe(run=procs.run):
     """Ask the system. Nothing here decides; see detect()."""
     p = Probe(system=sys.platform)
     try:

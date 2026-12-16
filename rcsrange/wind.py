@@ -521,6 +521,78 @@ def tail_runs(tails):
     return connected_components(link, directed=False)[1][:k]
 
 
+FIN_GAP = .05                         # pieces of a fin's trailing edge closer than this share of the span belong to one fin
+
+
+def fin_tails(P, T, found, kept, span):
+    """One whole trailing edge for each upright fin whose rear edge is broken into pieces too short to shed a wake, on a
+    model's own faces (ROADMAP 0a). The pieces are the upright runs in `found` and the rims of upright blunt strips. From
+    the lowest to the highest node of a fin's pieces, the shortest way along panel edges is taken, where an edge that is no
+    piece counts three times: one line, since a wake from each rim of a blunt edge cancels the other at huge strengths.
+    Fins that `kept` already has are left alone."""
+    import scipy.sparse as sp
+    from scipy.sparse.csgraph import connected_components, dijkstra
+    from scipy.spatial import cKDTree
+    from .model import blunt_edges
+    _, n, _ = geometry(P, T)
+    E = edges_of(P, T)
+    d = np.abs(P[E[:, 1]] - P[E[:, 0]])
+    upright = d[:, 2] > 2 * d[:, 1]
+    key = lambda e: np.minimum(e[:, 0], e[:, 1]) * len(P) + np.maximum(e[:, 0], e[:, 1])
+    strip = np.zeros(len(T), bool)
+    for s in blunt_edges(P, T):
+        if abs(s["a"][2]) > .7:
+            strip[s["faces"]] = True
+    piece = np.isin(key(E), key(found)) if len(found) else np.zeros(len(E), bool)
+    piece |= strip[E[:, 2]] != strip[E[:, 3]]                     # the rims of a blunt strip
+    at = np.flatnonzero(piece & upright)
+    if not len(at):
+        return kept
+    mid = (P[E[at, 0]] + P[E[at, 1]]) / 2
+    reach = FIN_GAP * span + d[at].max(1) / 2
+    pairs = cKDTree(mid).query_pairs(2 * reach.max(), output_type="ndarray").reshape(-1, 2)
+    pairs = pairs[np.linalg.norm(mid[pairs[:, 0]] - mid[pairs[:, 1]], axis=1) < reach[pairs[:, 0]] + reach[pairs[:, 1]] - FIN_GAP * span]
+    lab = connected_components(sp.coo_matrix((np.ones(len(pairs)), pairs.T), (len(at), len(at))), directed=False)[1]
+    long = np.linalg.norm(P[E[:, 1]] - P[E[:, 0]], axis=1) * np.where(piece, 1.0, 3.0) + 1e-12 * span
+    back, add = np.array([-1.0, 0, 0]), []
+    done = P[kept[:, :2]].mean(1) if len(kept) else np.zeros((0, 3))
+    where = {int(k): i for i, k in enumerate(key(E))}
+    for j in np.unique(lab):
+        nodes = np.unique(E[at[lab == j], :2])
+        X = P[nodes]
+        lo, hi = nodes[np.argmin(X[:, 2])], nodes[np.argmax(X[:, 2])]
+        tall = P[hi, 2] - P[lo, 2]
+        if tall < OWN_TAIL * span or np.ptp(X[:, 1]) > .5 * tall:
+            continue
+        a, b = X.min(0) - FIN_GAP * span, X.max(0) + FIN_GAP * span
+        if ((done > a) & (done < b)).all(1).any() and _upright_length(P, kept, a, b) > .5 * tall:
+            continue
+        near = ((P > a) & (P < b)).all(1)
+        e = np.flatnonzero(near[E[:, 0]] & near[E[:, 1]])
+        g = sp.csr_matrix((long[e], (E[e, 0], E[e, 1])), (len(P), len(P)))
+        far, before = dijkstra(g, False, lo, return_predecessors=True)
+        if not np.isfinite(far[hi]):
+            continue
+        v = hi
+        while v != lo:
+            u = before[v]
+            a_, b_, f, h = E[where[int(min(u, v)) * len(P) + int(max(u, v))]]
+            w = np.cross(P[b_] - P[a_], back)
+            add.append((a_, b_, f, h) if n[f] @ w >= n[h] @ w else (a_, b_, h, f))
+            v = u
+    if not add:
+        return kept
+    add = np.array(add, np.int64)
+    return np.r_[kept, add[~np.isin(key(add), key(kept))]] if len(kept) else add
+
+
+def _upright_length(P, tails, a, b):
+    """How much height the trailing edges inside a box cover."""
+    p, q = P[tails[:, 0]], P[tails[:, 1]]
+    on = (((p + q) / 2 > a) & ((p + q) / 2 < b)).all(1) & (np.abs(q - p)[:, 2] > 2 * np.abs(q - p)[:, 1])
+    return float(np.abs(q - p)[on, 2].sum())
+
+
 MARK_NEAR = .02                       # a panel edge within this share of the chord of a marked edge takes its mark
 
 
@@ -589,7 +661,9 @@ def prepare(V, F, want=2400, centre=None, marks=None):
         # the model's own faces line up less well than the grid's strips, so twice the panels for the same accuracy
         # (two wings 0.6 chord apart: 1,700 panels gave 0.27, 3,500 gave 0.42, 7,100 gave 0.44); capped for memory
         Q, T, group, tails, front, base, note = own_surface(V, F, min(2 * want, OWN_MOST))
-    tails = real_tails(Q, tails, b, OWN_TAIL if own else SHORTEST_TAIL)
+    found, tails = tails, real_tails(Q, tails, b, OWN_TAIL if own else SHORTEST_TAIL)
+    if own:
+        tails = fin_tails(Q, T, np.asarray(found, np.int64).reshape(-1, 4), tails, b)
     tails = marked_tails(Q, T, tails, marks, mac)
     c, n, a = geometry(Q, T)
     # leading edges: sharp where the faces of the model itself meet at less than 60 degrees there
@@ -1064,10 +1138,12 @@ class Quick:
                          "models made for printing, is not yet followed). The drag due to lift is estimated from the lift, the "
                          f"aspect ratio ({long:.2g}) and Oswald's efficiency (Raymer's estimate) instead"))
         note.append(why)
+        dside, dturn = self._sideways(alpha, beta, controls, pressure, g, keep) if self.own and self._even() else (np.zeros(3), np.zeros(3))
         tail = -BASE * b.base / b.area * ax[0]                    # the flat end of a blunt tail, closed over by the grid
         F = P + (induced - P @ ax[0]) * ax[0] + f.sum(0) + blunt.sum(0) + tail          # drag from the wake is steadier than from pressure
         r = self.fc - b.centre
-        M = np.cross(r, pressure + f + blunt).sum(0) / b.chord
+        M = np.cross(r, pressure + f + blunt).sum(0) / b.chord + dturn
+        F = F + dside
         parts = dict(lift=float(induced), friction=float(f.sum(0) @ ax[0]), blunt=float((blunt.sum(0) + tail) @ ax[0]), shock=0.0)
         if b.duct:
             F, M = F + b.duct[0], M + b.duct[1]
@@ -1081,6 +1157,69 @@ class Quick:
         out = finish(b, alpha, beta, self.mach, cp2, v, F, M, parts, extra, "Quick", note)
         out.hinge = {k.name: self._hinge(k, pressure) for k in controls if k.pieces}
         return out
+
+    def _even(self):
+        """Whether the model's left and right are mirror images: its nodes, mirrored, all but a few lie on its skin's nodes."""
+        if not hasattr(self, "_same"):
+            from scipy.spatial import cKDTree
+            V, F = self.body.skin
+            c, _, a = geometry(V, F)
+            some = np.searchsorted(np.cumsum(a) / a.sum(), (np.arange(4000) + .5) / 4000).clip(0, len(c) - 1)     # even over the skin
+            P = c[some]
+            Q = P * [1, -1, 1] + [0, V[:, 1].min() + V[:, 1].max(), 0]
+            near = np.sqrt(a.sum() / len(P))                        # the spacing of those points
+            self._same = float(np.mean(cKDTree(P).query(Q)[0] < 1.5 * near)) > .98
+        return self._same
+
+    def _sideways(self, alpha, beta, controls, pressure, g, keep):
+        """What to add to the force and moment of a model solved on its own faces, left and right alike, so that sideslip comes
+        out right. Flying straight, such a model has no side force, roll or yaw, so what the uneven faces give then is
+        taken off. The skin shows next to none of a fin's side force (Cessna 172 at 5 degrees: -.002 of .024), while the wake
+        its trailing edge sheds carries it, hardly changing with the panels: so that force is the wake's, at the fin."""
+        b = self.body
+        U = wind_vector(alpha)
+        key = round(float(alpha), 6), round(float(keep), 6)
+        if not hasattr(self, "_straight"):
+            self._straight = {}
+        if key not in self._straight:
+            phi, gam = self.potential(U)
+            cp = isentropic((self.along(U, phi) ** 2).sum(1) + self.blow ** 2, self.mach)[self.group]
+            cp = cp if b.lid is None else np.where(b.lid, 0, cp)
+            p = -(cp * self.fa / b.area)[:, None] * self.fn
+            self._straight[key] = p.sum(0)[1], np.cross(self.fc - b.centre, p).sum(0) / b.chord, self.mix @ gam
+        y0, m0, g0 = self._straight[key]
+        force, turn = np.array([0, -y0, 0.0]), -m0 * [1, 0, 1]
+        if not len(g):
+            return force, turn
+        d = self.far[:, 1] - self.far[:, 0]
+        up = np.abs(d[:, 2]) > 2 * np.abs(d[:, 1])
+        fin = -2 * keep * (g - g0) * d[:, 2] / b.area * up
+        if not up.any() or not np.abs(fin).sum():
+            return force, turn
+        at = self._fin_quarters(up)
+        missing = fin.sum() - (pressure.sum(0)[1] - y0)          # the skin already has the rest
+        where = (np.abs(fin)[:, None] * at).sum(0) / np.abs(fin).sum()
+        add = np.array([0, missing, 0.0])
+        return force + add, turn + np.cross(where - b.centre, add) / b.chord
+
+    def _fin_quarters(self, up):
+        """The quarter-chord point of a fin ahead of each upright strip of wake, where its side force acts."""
+        if not hasattr(self, "_quarters"):
+            at = self.strips.mean(1)
+            on = np.abs(self.fn[:, 1]) > .7
+            c = self.fc[on]
+            for i in np.flatnonzero(up):
+                tall = max(abs(self.strips[i, 1, 2] - self.strips[i, 0, 2]), np.sqrt(np.median(self.fa)))
+                x = np.sort(c[(np.abs(c[:, 2] - at[i, 2]) < tall) & (np.abs(c[:, 1] - at[i, 1]) < FIN_GAP * self.body.span) & (c[:, 0] > at[i, 0]), 0])
+                if len(x):                                       # forward from the edge until the fin's sides stop
+                    gap = np.flatnonzero(np.diff(np.r_[at[i, 0], x]) > 4 * tall)
+                    front = x[gap[0] - 1] if len(gap) and gap[0] else at[i, 0] if len(gap) else x[-1]
+                    # low on a fin the fuselage's sides go on forward: no chord is taken longer than the fin is high
+                    same = up & (np.abs(self.strips.mean(1)[:, 1] - at[i, 1]) < FIN_GAP * self.body.span)
+                    front = min(front, at[i, 0] + np.ptp(self.strips[same][..., 2]))
+                    at[i, 0] += .75 * (front - at[i, 0])
+            self._quarters = at
+        return self._quarters
 
     def _hinge(self, k, pressure):
         """Turning force of the air about the hinges of a marked surface, over dynamic pressure, in m3. Positive lowers the trailing edge."""

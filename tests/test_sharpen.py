@@ -31,6 +31,17 @@ def test_a_blunt_trailing_edge_is_found_and_tapered_closed():
     assert np.allclose(np.sort(V2[keep], axis=0), np.sort(V[V[:, 0] > -.6], axis=0))
 
 
+def test_only_edges_with_a_wing_ahead_are_offered():
+    V, F = _blunt_wing()
+    assert len(M.wing_edges(V, F)) == 1
+    strut = trimesh.creation.box((.1, 3, .03))                        # blunt at the back, but a strut
+    body = trimesh.creation.box((2, 3, 1))
+    flat = trimesh.creation.box((1, 3, .03), trimesh.transformations.translation_matrix((-1.3, 0, 0)))
+    for x, n in ((strut, 0), (body, 0), (flat, 1)):
+        assert len(M.wing_edges(x.vertices, x.faces)) == n
+    assert len(M.blunt_edges(strut.vertices, strut.faces)) == 1
+
+
 def test_sharp_wings_are_left_alone():
     V, F = wing(section.naca("0012"), 3, 1)
     assert not M.blunt_edges(V, F)

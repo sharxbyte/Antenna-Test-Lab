@@ -331,6 +331,22 @@ def test_preview_can_be_left(win, ball):                                   # noq
         assert not ball.tools.active() and ball.m is m and ball.view.actors["m_body"].GetMapper().GetInput().GetNumberOfCells() == len(m.F)
 
 
+def test_a_large_model_is_simplified_in_a_helper_process(win, ball, monkeypatch):                # noqa: F811
+    from rcsrange import procs, simplify
+    monkeypatch.setattr(simplify, "LARGE", 0)
+    n = len(procs.running())
+    test_live_preview_and_apply(win, ball)
+    test_auto_shows_a_closed_mesh_first(win, ball)
+    press(ball, "Simplify by threshold…")
+    settle(win, ball)
+    assert isinstance(ball.tools.job, simplify.Far) and len(procs.running()) == n + 1
+    ball.tools.change(distance=.01)
+    spin(.2)
+    press(ball, "Cancel")                                                  # while the helper is at work
+    settle(win, ball)
+    assert len(procs.running()) == n
+
+
 def test_auto_shows_a_closed_mesh_first(win, ball):                        # noqa: F811
     ball.do("Cut", lambda x: x.edited(F=x.F[12:], face_stack=None, face_dir=None))
     press(ball, "Auto")

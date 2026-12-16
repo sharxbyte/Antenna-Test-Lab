@@ -7,10 +7,10 @@ import time
 import numpy as np
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem,
-                               QMenu, QMessageBox, QProgressBar, QPushButton, QSplitter, QToolTip, QStackedWidget, QVBoxLayout, QWidget)
+                               QMenu, QMessageBox, QProgressBar, QPushButton, QScrollBar, QSplitter, QToolTip, QStackedWidget, QVBoxLayout, QWidget)
 
 from .. import air, defence, pattern, route, simulate, sky
-from . import effects, markers
+from . import director, effects, markers
 from ..const import C0
 from ..model import face_geometry
 from ..materials import library
@@ -101,7 +101,7 @@ class RangeTab(QWidget):
         self.clock = label("", wrap=False)
         self.rate, self.ticked = 5.0, None             # mission seconds for each second of playback; when the last frame was
         self.run_w = Number(24.0, "s", 1, .5, 360_000, 1, fn=lambda v: self.set_rate(self.p.sim["duration"] / max(v, 1e-3)))
-        self.run_w.setToolTip("Run time: how long the whole mission takes to play. It only changes the playback: nothing is calculated again")
+        self.run_w.setToolTip("Run time: how long the whole mission takes to play, without slowing down for the action. It only changes the playback: nothing is calculated again")
         self.rate_l = label("", "muted", wrap=False)
         self.stepper = None                            # a step-by-step run, calculated as the aircraft flies
         self.strips = Timeline()
@@ -115,15 +115,39 @@ class RangeTab(QWidget):
                   label("Run time", wrap=False), self.run_w, button("− Slower", lambda: self.set_rate(self.rate / 2), "Play at half the speed"),
                   button("+ Faster", lambda: self.set_rate(self.rate * 2), "Play at twice the speed"), self.rate_l, self.step_note)
         bar.layout().addStretch(1)
+        self.whole_b = button("Whole mission", lambda: self.strips.show_part(0, self.strips.span),
+                              "Show the whole mission on the timeline again. Wheel over the timeline: zoom. Shift+wheel: move along")
+        bar.layout().addWidget(self.whole_b)
+        self.along = QScrollBar(Qt.Orientation.Horizontal)         # moves along the mission while zoomed in
+        self.along.valueChanged.connect(lambda v: self.strips.show_part(v / 1000, v / 1000 + self.strips.view[1] - self.strips.view[0]))
+        self.strips.zoomed.connect(self.timeline_zoomed)
+        self.loop_b = button("⟲ Loop", lambda: self.set_loop(self.loop_b.isChecked()),
+                             "Play the marked section over and over. Shift+drag on the timeline marks one; with none marked, the part shown is taken", checkable=True)
+        self.slow_b = check("Slow down for the action", True, lambda on: self.show_slow(),
+                            "Around every shot, hit, interception and escape the playback drops to the speed beside this, and then speeds up again. "
+                            "A red line under the ruler shows where. A playback that is already slower stays as it is")
+        self.slow_w = Number(1.0, "×", 1, .05, 100, 2, .25, fn=lambda v: self.show_slow())
+        self.slow_w.setToolTip("Playback speed for the action. 1 is real time, 0.25 a quarter of it")
+        self.action_l = label("", "muted", wrap=False)
+        self.zoom_b = check("Zoom to it", True, lambda on: self.show_slow(),
+                            "The camera flies to each action and back, with an isometric view across the line of approach. Actions at the same time are shown "
+                            "one after another: time goes back for the next one. Move the view yourself to take over until the next action")
+        self.queue, self.flying = director.Queue(), director.Camera(self.view)
+        more = row(self.loop_b, button("A", lambda: self.mark_end(0), "The loop starts at the handle"), button("B", lambda: self.mark_end(1), "The loop ends at the handle"),
+                   self.slow_b, self.slow_w, self.zoom_b, self.action_l, stretch=True)
+        self.strips.looped.connect(lambda: self.set_loop(self.strips.loop is not None))
         tv.addWidget(bar)
+        tv.addWidget(more)
         tv.addWidget(self.strips)
+        tv.addWidget(self.along)
         self.signal = XYPlot(150)
-        self.signal.left = Timeline.NAME
+        self.signal.left, self.signal.right, self.signal.wheel = Timeline.NAME, 8, self.strips.wheelEvent     # one time scale for both
         self.signal.scrubs = True
         self.signal.setFixedHeight(170)
         self.signal.scrubbed.connect(self.set_time)
         self.signal_b = check("Show the signal against time", False, lambda on: (self.signal.setVisible(on), self.update_signal()))
         self.signal.hide()
+        self.timeline_zoomed()
         tv.addWidget(self.signal_b)
         tv.addWidget(self.signal)
         self.timeline.hide()
@@ -173,7 +197,8 @@ class RangeTab(QWidget):
     # ------------------------------------------------------------ state
     def get_state(self):
         return dict(side=self.tabs.index(), sel=self.sel, t=self.t, camera=self.view.camera_state(), speed=self.rate,
-                    row=self.strips.sel, signal=self.signal_b.isChecked(), glow=dict(self.glow.o), anim=self.anim)
+                    row=self.strips.sel, signal=self.signal_b.isChecked(), glow=dict(self.glow.o), anim=self.anim,
+                    loop=self.strips.loop, looping=self.strips.looping, slow=self.slow_b.isChecked(), slow_speed=self.slow_w.value(), zoom=self.zoom_b.isChecked())
 
     def set_state(self, s):
         self.playing = False
@@ -186,6 +211,13 @@ class RangeTab(QWidget):
         self.glow.o = {**Glow.OPT, **s.get("glow", {})}
         self.anim = s.get("anim", True)
         self.rate = float(s.get("speed") or 5.0)
+        self.strips.loop = tuple(s["loop"]) if s.get("loop") else None
+        self.strips.looping = bool(s.get("looping")) and self.strips.loop is not None
+        self.loop_b.setChecked(self.strips.looping)
+        self.slow_b.setChecked(s.get("slow", True))
+        self.slow_w.set(s.get("slow_speed", 1.0))
+        self.flying.home = None
+        self.zoom_b.setChecked(s.get("zoom", True))
         self.tabs.set(s.get("side", 1))
 
     def refresh(self):
@@ -1462,6 +1494,42 @@ class RangeTab(QWidget):
         if self.stepper is None:
             self.p.fit_time()
 
+    def set_loop(self, on):
+        """Play only the marked section, over and over; with none marked, the part of the mission shown."""
+        s = self.strips
+        if on and s.loop is None:
+            s.mark(*s.view)
+        s.looping = on and s.loop is not None
+        self.loop_b.setChecked(s.looping)
+        s.update()
+
+    def mark_end(self, k):
+        """Put A (0) or B (1) at the handle; the other end stays, or is the mission's own when it lies on the wrong side."""
+        s, d = self.strips, self.p.sim["duration"]
+        a, b = s.loop or (0.0, d)
+        a, b = (self.t, b if b > self.t else d) if k == 0 else (a if a < self.t else 0.0, self.t)
+        s.mark(a, b)
+        self.set_loop(s.loop is not None)
+
+    def show_slow(self):
+        """The parts of the mission round its actions, which play slowly and with the camera on them."""
+        r, on, zoom = self.result(), self.slow_b.isChecked(), self.zoom_b.isChecked()
+        self.zoom_b.setEnabled(on)
+        some = simulate.actions(self.p, r, r.get("done")) if r and on and not self.stale() else []
+        self.queue.set(director.parts(some, self.p.sim["duration"], zoom))
+        self.strips.slow = [(x.a, x.b) for x in self.queue.parts]
+        self.strips.update()
+        if not (on and zoom):
+            self.flying.back()
+        self.show_rate()
+
+    def advance(self, dt):
+        """The mission time dt seconds of playback from now."""
+        a, b = self.strips.loop if self.strips.looping else (0.0, self.p.sim["duration"])
+        if self.queue.t != self.t:
+            self.queue.seek(self.t)
+        return self.queue.advance(dt, self.rate, min(self.slow_w.value(), self.rate), a, b)
+
     def set_rate(self, x):
         """Playback speed only: the results do not depend on it."""
         self.rate = float(np.clip(x, .05, 3600))
@@ -1470,6 +1538,9 @@ class RangeTab(QWidget):
     def show_rate(self):
         self.run_w.set(self.p.sim["duration"] / self.rate)
         self.rate_l.setText(f"× {self.rate:.3g}" + (" (real time)" if abs(self.rate - 1) < .005 else ""))
+        q = self.queue
+        part = q.now if q.t == self.t and q.now else next((x for x in q.parts if x.a <= self.t < x.b), None)
+        self.action_l.setText(f"× {min(self.slow_w.value(), self.rate):.3g}: {part.nearest(self.t)['text']}" if part else "")
 
     def result(self):
         r = self.p.results.get("sim")
@@ -1566,6 +1637,7 @@ class RangeTab(QWidget):
                 w.insert(0, "Out of date: the scene has changed. Press Run again.")
             self.notes.setText("\n\n".join(w) or "None")
         self.update_signal()
+        self.show_slow()
         self.set_time(min(self.t, self.p.sim["duration"]))
 
     def update_signal(self):
@@ -1626,7 +1698,11 @@ class RangeTab(QWidget):
         if self.tabs.index() != 2:
             return
         self.playing = not self.playing
-        if self.playing and self.t >= self.p.sim["duration"]:
+        if self.playing and self.strips.looping:
+            a, b = self.strips.loop
+            if not a <= self.t < b:
+                self.t = a
+        elif self.playing and self.t >= self.p.sim["duration"]:
             self.t = 0
         self.play_b.setText("⏸ Pause" if self.playing else "▶ Play")
         self.ticked = time.perf_counter()
@@ -1634,14 +1710,38 @@ class RangeTab(QWidget):
 
     def tick(self):
         now = time.perf_counter()
-        t = self.t + min(now - (self.ticked or now), .25) * self.rate          # by the clock, so the run time holds even when drawing is slow
+        dt = min(now - (self.ticked or now), .25)                  # by the clock, so the run time holds even when drawing is slow
+        before, t = self.t, self.advance(dt)
         self.ticked = now
         if self.stepper is not None and self.result() is not None and self.result().get("done", 0) < len(self.stepper.t):
-            t = min(t, max(self.step_to(t), self.t))           # the clock waits for the calculation
-        if t >= self.p.sim["duration"]:
+            got = min(t, max(self.step_to(t), before))         # the clock waits for the calculation
+            if got < t:
+                self.queue.hold(got)
+                t = got
+        if self.strips.looping and t >= self.strips.loop[1]:
+            t = self.strips.loop[0]
+        elif t >= self.p.sim["duration"]:
             t = self.p.sim["duration"]
             self.toggle_play()
+            self.flying.back()
+        elif self.zoom_b.isChecked() and self.flying.follow(self.p, self.queue.now, t, dt) and not self.ground_timer.isActive():
+            self.ground_timer.start()                              # finer ground where the camera now is
         self.set_time(t)
+
+    def timeline_zoomed(self):
+        """The signal plot and the bar under the strips follow the part of the mission shown."""
+        s = self.strips
+        (a, b), whole = s.view, s.whole
+        self.whole_b.setVisible(not whole)
+        self.along.setVisible(not whole)
+        self.along.blockSignals(True)                              # thousandths of a second
+        self.along.setRange(0, round(1000 * (s.span - (b - a))))
+        self.along.setPageStep(max(1, round(1000 * (b - a))))
+        self.along.setSingleStep(max(1, round(100 * (b - a))))
+        self.along.setValue(round(1000 * a))
+        self.along.blockSignals(False)
+        self.signal.view = s.view
+        self.signal.update()
 
     def set_time(self, t):
         d = self.p.sim["duration"]
@@ -1649,8 +1749,7 @@ class RangeTab(QWidget):
         f = lambda s: f"{int(s) // 60:02d}:{int(s) % 60:02d}"
         self.clock.setText(f"Mission {f(self.t)} / {f(d)}")
         self.show_rate()
-        self.strips.now = self.t
-        self.strips.update()
+        self.strips.go(self.t, self.timer.isActive())
         self.signal.mark = self.t
         self.signal.update()
         self.update_readout()
@@ -2006,6 +2105,7 @@ class RangeTab(QWidget):
         return self.t if self.tabs.index() == 2 else 0.0
 
     def on_camera(self):
+        self.flying.taken()
         self.glow.place()
         self.place_items()
         self.ground_timer.start()

@@ -9,7 +9,7 @@ from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence, QShort
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QComboBox, QFileDialog, QHBoxLayout, QLineEdit, QMainWindow, QMenu,
                                QMessageBox, QProgressBar, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
-from .. import gpu, native, pattern
+from .. import gpu, native, pattern, procs
 from ..const import data_dir, user_dir
 from ..model import save_solid
 from ..project import Project, demo, water_problems
@@ -584,6 +584,7 @@ class Window(QMainWindow):
     def closeEvent(self, e):
         if self.may_leave():
             self.drop_copy()
+            procs.end_all()                  # helpers and solvers still running, before anything waits for them
             self.model_tab.tools.wait()
             for w in (self.range_tab.view, self.model_tab.view, self.model_tab.sandwich, self.wind_tab.view, self.report_tab.view, self.radar_tab.view):
                 w.Finalize()
@@ -602,4 +603,7 @@ def run(path=None):
         w.open(path)
     else:
         w.offer_copy()
-    return app.exec()
+    try:
+        return app.exec()
+    finally:
+        procs.end_all(final=True)        # also what a calculation started after the window had closed

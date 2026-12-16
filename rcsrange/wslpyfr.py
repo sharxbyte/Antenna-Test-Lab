@@ -15,7 +15,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import solvers
+from . import procs, solvers
 
 VENV = ".local/share/rcsrange/pyfr-venv"                # under the WSL user's home
 PYTHON = "3.12"                                          # the shipped wheels are for this Python (Ubuntu 24.04)
@@ -46,7 +46,7 @@ def pinned():
     return out
 
 
-def _wsl(args, distro=None, timeout=60, run=subprocess.run, script=None):
+def _wsl(args, distro=None, timeout=60, run=procs.run, script=None):
     """Run in a distribution. A script goes to `bash -s` on stdin: Windows quoting would mangle it as an argument."""
     cmd = ["wsl.exe"] + (["-d", distro] if distro else []) + ["--", *args]
     data = script.replace("\r\n", "\n").encode("utf-8") if script is not None else None
@@ -55,7 +55,7 @@ def _wsl(args, distro=None, timeout=60, run=subprocess.run, script=None):
     return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
 
 
-def distros(run=subprocess.run):
+def distros(run=procs.run):
     """Installed WSL distributions, the default first."""
     try:
         r = run(["wsl.exe", "--list", "--quiet"], stdin=subprocess.DEVNULL, capture_output=True, timeout=30, creationflags=FLAGS)
@@ -116,7 +116,7 @@ def parse(text, distro):
     return s
 
 
-def status(distro=None, run=subprocess.run):
+def status(distro=None, run=procs.run):
     """Where the fine solver stands on this computer."""
     if sys.platform != "win32":
         return Status(problems=["WSL exists only on Windows"])

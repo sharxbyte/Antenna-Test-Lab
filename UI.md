@@ -19,6 +19,12 @@ Only controls and views that do not exist yet. Each belongs to an unfinished fea
 | Site | Type of seabed and ground, for their echoes |
 | Objects, object | Spinning parts, such as rotor blades |
 | Objects, object | Default heading, altitude and velocity when no path is drawn |
+| Objects, aircraft | Targets to strike, in order: pick on the map or from a list, reorder, remove; numbered on the map |
+| Objects, aircraft | Side (the user's or the defenders'), air-to-air missile and number carried |
+| Objects, aircraft | Legs changed or added to reach the targets, shown apart from the drawn route |
+| Simulate, map | Falling aircraft and a named marker at each crash site |
+| Simulate | Mission result for each aircraft and for the group: success, draw or not a success; outcome of each aircraft and each target; a separate colour, symbol and wording for every state |
+| Simulate, timeline | Markers for shot fired, hit, crashed, escaped and target struck |
 
 ## Model tab
 

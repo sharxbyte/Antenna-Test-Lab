@@ -1140,6 +1140,46 @@ def blunt_edges(V, F):
     return out
 
 
+AHEAD, SLIM = 10.0, 5.0      # a wing: so many thicknesses of its edge ahead of it, the solid is at most this many thick
+WING_LONG = .02              # ... and the edge is at least this share of the model's largest side long
+
+
+def wing_edges(V, F, edges=None):
+    """Those of `blunt_edges` with a wing or fin ahead of them. Looked through across the edge at five places along it, AHEAD
+    thicknesses forward, a wing is thin there; a strut or a fairing has ended already, and a step in a fuselage is thick."""
+    V, F = np.asarray(V, float), np.asarray(F, np.int64)
+    edges = blunt_edges(V, F) if edges is None else edges
+    size = float(np.ptp(V, axis=0).max())
+    edges = [e for e in edges if e["length"] >= WING_LONG * size]
+    if not edges:
+        return []
+    low, high, out = V[F].min(1), V[F].max(1), []
+    for e in edges:
+        P, t = V[np.unique(F[e["faces"]])], e["thickness"]
+        a, b = P.min(0) - SLIM * t, P.max(0) + [(AHEAD + SLIM) * t, SLIM * t, SLIM * t]
+        G = F[((low <= b) & (high >= a)).all(1)]                  # the faces that can matter
+        u, h = (P - e["c"]) @ e["a"], (P - e["c"]) @ e["s"]
+        o = np.argsort(u)
+        near = V[G] - e["c"]
+        Gu, Gh = near @ e["a"], near @ e["s"]
+        thin = 0
+        for q in u.min() + np.ptp(u) * np.array([.1, .3, .5, .7, .9]):
+            x, mid = np.interp(q, u[o], P[o, 0]) + AHEAD * t, np.interp(q, u[o], h[o])
+            du, dx = Gu - q, V[G, 0] - x
+            f = np.flatnonzero((du.min(1) <= 0) & (du.max(1) >= 0) & (dx.min(1) <= 0) & (dx.max(1) >= 0))
+            du, dx = du[f], dx[f]
+            w = np.stack([du[:, 1] * dx[:, 2] - du[:, 2] * dx[:, 1], du[:, 2] * dx[:, 0] - du[:, 0] * dx[:, 2],
+                          du[:, 0] * dx[:, 1] - du[:, 1] * dx[:, 0]], 1)
+            s = w.sum(1)
+            on = (s != 0) & ((w * np.sign(s)[:, None]) >= 0).all(1)
+            z = (w[on] * Gh[f[on]]).sum(1) / s[on] - mid       # where the line passes through the surface
+            over, under = z[z >= 0], z[z < 0]
+            thin += len(over) > 0 and len(under) > 0 and over.min() - under.max() <= SLIM * t
+        if thin >= 3:
+            out.append(e)
+    return out
+
+
 def sharpen_edges(V, F, edges=None, taper=TAPER):
     """Blunt trailing edges made sharp, as on the real wing: over `taper` base thicknesses ahead of each edge the wing thins
     towards its middle line, down to nothing at the edge, and the base's upper and lower lips are joined. The rest of the
@@ -1147,7 +1187,7 @@ def sharpen_edges(V, F, edges=None, taper=TAPER):
     pair up across the base, as in models exported from CAD; nodes that do not are merged where they can be."""
     from scipy.spatial import cKDTree
     V, F = np.asarray(V, float).copy(), np.asarray(F, np.int64)
-    edges = blunt_edges(V, F) if edges is None else edges
+    edges = wing_edges(V, F) if edges is None else edges
     notes, done = [], 0
     size = float(np.ptp(V, axis=0).max())
     for e in edges:
@@ -1260,6 +1300,28 @@ def import_model(mid, path, unit="m", progress=lambda x, stage=None: None):
         else:
             warn.append(FrontUnsure(f"Front not certain: guessed as {said[h.kind]}. The arrow shows it; keep it or choose another"))
     return out, warn
+
+
+def _import_child(q, mid, path, unit):
+    from .procs import SAYS
+    try:
+        m, warn = import_model(mid, path, unit, lambda x, stage=None: q.put((SAYS, x, stage)))
+        q.put((SAYS, .8, "Looking for symmetry"))
+        q.put(("ok", m, warn, find_symmetry(m)))
+    except MemoryError:
+        q.put(("error", "it needs more memory than this computer has"))
+    except Exception as e:                                        # damaged files fail in many ways: the window says how
+        q.put(("error", str(e)))
+
+
+def import_apart(mid, path, unit="m", progress=lambda x, stage=None: None, stop=lambda: False):
+    """(model, warnings, find_symmetry) from a helper process. The library that thins a mesh lets no other thread of its
+    process run meanwhile (measured 2026-12-15: 5 ticks of 900), so in the program itself it froze the window."""
+    from . import procs
+    got = procs.apart(_import_child, (mid, str(path), unit), stop=stop, progress=progress)
+    if got[0] == "error":
+        raise ValueError(got[1])
+    return got[1:]
 
 
 def _import_cad(mid, path, scale):

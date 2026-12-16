@@ -267,6 +267,35 @@ def spikes(margin, aspect, window=SPIKE_WINDOW):
     return (m >= 0) & (med < 0)
 
 
+def actions(p: Project, result, upto=None):
+    """The moments worth watching slowly, in time order: every shot, every hit (an interceptor's too) and every escape from
+    a weapon that had detected the aircraft. Each is dict(t, kind, item, object, text, shot: the answer's shot, or None); upto as in events."""
+    t = np.asarray(result["t"], float)
+    t = t[:len(t) if upto is None else int(upto)]
+    out = []
+    if not len(t):
+        return out
+    for a in result.get("answers", []):
+        it, o = p.item(a["item"]), p.item(a["object"])
+        if it is None or o is None:
+            continue
+        add = lambda at, kind, text, it=it, o=o, shot=None: out.append(dict(t=float(at), kind=kind, item=it.id, object=o.id, text=text, shot=shot))
+        for x in a.get("shots", []):
+            if a.get("plane"):
+                add(x["launch"], "shot", f"{it.name}: a {a['plane']} takes off toward {o.name}", shot=x)
+                add(x["hit"], "hit", f"{o.name} intercepted by a {a['plane']} from {it.name}", shot=x)
+            else:
+                add(x["launch"], "shot", f"{it.name} fires at {o.name}", shot=x)
+                add(x["hit"], "hit", f"{it.name} hits {o.name}", shot=x)
+        if a.get("reached") is not None and (a.get("why") or "").startswith("it left"):      # not one already destroyed
+            reach = defence.reach_of(it)[0]
+            d = np.hypot(*(o.position(t) - it.position(t))[:, :2].T)
+            gone = np.flatnonzero((t >= a["reached"]) & (d > reach)) if reach is not None else []
+            if len(gone):
+                add(t[gone[0]], "escape", f"{o.name} escapes {it.name}")
+    return sorted((x for x in out if x["t"] <= t[-1] + 1e-9), key=lambda v: v["t"])
+
+
 def events(p: Project, result, upto=None):
     """Moments to mark on the timeline, in time order: entering and leaving each ring, detected and lost, and spikes.
     Each is dict(t, kind, item, object, text). upto: the samples calculated so far (all when None)."""

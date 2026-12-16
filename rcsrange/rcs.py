@@ -10,7 +10,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from . import openings, presets
+from . import limits, openings, presets
 from .const import C0
 from .materials import AIR, PEC
 from .model import CREASE, Model, _adjacency, areas, face_geometry, pieces, tile_map
@@ -18,6 +18,7 @@ from .stack import Stack, flat_response, sound_response
 from .tile import tile_table
 
 MAX_RAYS = 160_000
+MOST_LOOKS = 8                        # looks on the card at once; each holds arrays the size of the model
 BOUNCES, DUCT_BOUNCES = 5, 40         # most hits followed, in general and where there are ducts
 WIDEST = 150.0                        # degrees between emitter and receiver up to which edge waves are used
 
@@ -334,19 +335,33 @@ def scatter(body: Body, f: float, to_tx, to_rx=None, r_tx=np.inf, r_rx=np.inf, p
             card = tracer(body, stacks, tables, use, f, water, mats)
             max_rays *= 12
             methods.append("Multiple bounces calculated on " + device().name)
-    for j in range(nl):
-        if progress and j % 4 == 0:
-            progress(j / nl)
-        part, loose[j] = _look(body, stacks, tables, use, f, k, to_tx[j], to_rx[j], r_tx[j], r_rx[j], far, pol, pol_rx, water, mats, warn)
+    do_edges = edges and len(body.edges["a"]) > 0
+    reach = lambda x: x if x <= 4 * far else np.inf
+    if card and not body.convex:
+        body.scene()                                             # made once, before several threads ask for it
+
+    def look(card, j):
+        if card and not tables and j < nl - 1:                   # the last look needs the share of every face, patterns their side lobes
+            part = np.array([card.faces(k, to_tx[j], to_rx[j], reach(r_tx[j]), reach(r_rx[j]), pol, pol_rx, water)])
+        else:
+            part, loose[j] = _look(body, stacks, tables, use, f, k, to_tx[j], to_rx[j], r_tx[j], r_rx[j], far, pol, pol_rx, water, mats, warn)
         e = np.zeros(0, complex)
-        if edges and len(body.edges["a"]):
+        if do_edges:
             e = _edge_field(body, stacks, f, k, to_tx[j], to_rx[j], r_tx[j], r_rx[j], far, pol, pol_rx, water, mats, warn)
         b = 0j
         if do_sbr:
             b, w = (card.field if card else _bounce_field)(body, stacks, tables, f, k, to_tx[j], to_rx[j], r_tx[j], r_rx[j], far,
                                                                pol, pol_rx, water, mats, max_rays)
-            warn += w
+            warn.extend(w)
         field_[j], edge_f[j] = part.sum() + e.sum() + b, e.sum()
+        return part, e
+    if card and nl > 3:                                          # several looks at once, as many as the computer has room for
+        part, e = limits.share_out(look, nl, card.twin, most=MOST_LOOKS, progress=progress)[-1]
+    else:
+        for j in range(nl):
+            if progress and j % 4 == 0:
+                progress(j / nl)
+            part, e = look(card, j)
     tot = field_[-1] if nl else 0
     if abs(tot) > 0:                                  # shares of the last look, which add up to 1 with the bounces
         share, e_share = [(x * np.conj(tot)).real / abs(tot) ** 2 for x in (part, e)]

@@ -15,7 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import limits, simplify, solvers, wslpyfr
+from . import limits, procs, simplify, solvers, wslpyfr
 from . import wind as W
 
 G = 1.4
@@ -132,19 +132,12 @@ def _tets_child(q, *args):
 
 def _tets_in_time(V, F, folder, lo, hi, size, gap, near, far, seconds):
     """_tets in a child process, stopped after `seconds`: gmsh can loop for ever on some skins."""
-    import multiprocessing as mp
-    import queue
-    ctx = mp.get_context("spawn")
-    q = ctx.Queue()
-    p = ctx.Process(target=_tets_child, args=(q, V, F, folder, lo, hi, size, gap, near, far), daemon=True)
-    p.start()
     try:
-        kind, got = q.get(timeout=seconds)
-    except queue.Empty:
-        p.terminate()
-        p.join(10)
+        kind, got = procs.apart(_tets_child, (V, F, folder, lo, hi, size, gap, near, far), seconds)
+    except TimeoutError:
         raise MeshFailed(f"gmsh took longer than {seconds:.0f} s") from None
-    p.join(10)
+    except procs.Died as e:
+        raise MeshFailed(f"gmsh stopped ({e})") from None
     if kind == "failed":
         raise MeshFailed(got)
     if kind == "error":

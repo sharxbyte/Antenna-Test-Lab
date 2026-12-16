@@ -13,7 +13,7 @@ from vtkmodules.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray 
 from vtkmodules.vtkCommonCore import vtkPoints  # noqa: E402
 from vtkmodules.vtkCommonDataModel import vtkCellArray, vtkImageData, vtkPolyData  # noqa: E402
 from vtkmodules.vtkCommonMath import vtkMatrix4x4  # noqa: E402
-from vtkmodules.vtkRenderingCore import (vtkActor, vtkActor2D, vtkBillboardTextActor3D, vtkCoordinate, vtkPolyDataMapper,  # noqa: E402
+from vtkmodules.vtkRenderingCore import (vtkActor, vtkActor2D, vtkBillboardTextActor3D, vtkCoordinate, vtkPointGaussianMapper, vtkPolyDataMapper,  # noqa: E402
                                          vtkPolyDataMapper2D, vtkRenderer, vtkTextActor, vtkTexture)
 
 from . import keys, theme  # noqa: E402
@@ -149,6 +149,30 @@ class View3D(QVTKRenderWindowInteractor):
         p.LightingOff()
         return self._put(name, a)
 
+    def cloud(self, name, V, size, opacity, color="text"):
+        """Soft round puffs at points, which run together into mist where they lie close. size: from the middle of a puff to
+        where it has faded to 60%, in metres, one for all or one each; opacity at the middle (0 to 1), likewise."""
+        V = np.asarray(V, float).reshape(-1, 3)
+        d = _poly(V)
+        d.SetVerts(_cells(np.arange(len(V))[:, None]))
+        c = np.empty((len(V), 4), np.uint8)
+        c[:, :3] = np.round(255 * np.asarray(theme.rgb(color)))
+        c[:, 3] = np.round(255 * np.clip(np.broadcast_to(opacity, len(V)), 0, 1))
+        d.GetPointData().SetScalars(numpy_to_vtk(c, deep=True))
+        s = numpy_to_vtk(np.ascontiguousarray(np.broadcast_to(size, len(V)), np.float32), deep=True)
+        s.SetName("size")
+        d.GetPointData().AddArray(s)
+        m = vtkPointGaussianMapper()
+        m.SetInputData(d)
+        m.SetScaleArray("size")
+        m.SetScaleFactor(1.0)
+        m.EmissiveOff()                                          # mist, not light: emissive puffs vanish on a pale sky
+        a = vtkActor()
+        a.SetMapper(m)
+        a.ForceTranslucentOn()
+        a.GetProperty().LightingOff()
+        return self._put(name, a)
+
     def points(self, name, V, color="accent", size=8.0, round_=False):
         """Points drawn as squares of `size` pixels. round_ asks VTK to shade them as spheres; on some drivers (the RX 7900 XTX
         here, 2026-12-14) that draws nothing at all, which hid the chamber map and the scan ring, so it is off unless asked."""
@@ -248,7 +272,8 @@ class View3D(QVTKRenderWindowInteractor):
     def distance(self):
         return float(np.linalg.norm(np.array(self.camera.GetPosition()) - self.camera.GetFocalPoint()))
 
-    def look(self, focus, dist, az=-50.0, el=30.0):
+    def look(self, focus, dist, az=-50.0, el=30.0, draw=True):
+        """draw=False: the caller draws the frame, and no one is told that the view moved."""
         a, e = np.radians([az, el])
         d = np.array([np.cos(e) * np.cos(a), np.cos(e) * np.sin(a), np.sin(e)])
         focus = self._s(focus)
@@ -257,6 +282,8 @@ class View3D(QVTKRenderWindowInteractor):
         self.camera.SetViewUp(0, 0, 1)
         if self.camera.GetParallelProjection():
             self.camera.SetParallelScale(dist * .27)
+        if not draw:
+            return
         self.redraw()
         self.moved.emit()
 

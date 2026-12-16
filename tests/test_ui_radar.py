@@ -196,7 +196,8 @@ def test_every_angle_in_one_call_gives_the_same_echo_as_one_call_each():
     for card in (False, True) if gpu.device() is not None else (False,):
         once = scatter(body, 10e9, direction(az, 0), gpu=card).sigma
         each = np.array([scatter(body, 10e9, direction(a, 0), gpu=card).sigma[0] for a in az])
-        assert np.allclose(once, each, rtol=1e-6, atol=1e-12), (card, once, each)
+        # several looks at once have their lit faces summed on the card, in single precision: within .001 dB of one at a time
+        assert np.allclose(once, each, rtol=2e-4 if card else 1e-6, atol=1e-12), (card, once, each)
 
 
 def test_the_turntable_plays_stored_previews_and_follows_the_angle(win):

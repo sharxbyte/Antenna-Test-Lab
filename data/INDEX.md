@@ -19,6 +19,7 @@ An empty cell means unknown, never zero. Known problems are in [DATA_NOTES.md](.
 | [stealth_use.csv](materials/stealth_use.csv) | Materials known or suspected on stealth aircraft | 16 | material, where, confidence, values_in_tables |
 | [itu_p2040_4_fits.csv](materials/itu_p2040_4_fits.csv) | Permittivity and conductivity as formulas in frequency | 38 | material, a, b, c, d, f_min_ghz, f_max_ghz |
 | [wood_panel_emissivity.csv](materials/wood_panel_emissivity.csv) | Infrared emissivity of wood panels | 11 | material, thickness_mm, emissivity, source |
+| [descriptions.csv](materials/descriptions.csv) | What each material is, how it behaves and its common uses in plain words, and how its picture is drawn. General knowledge, no measured values | 74 | match, picture, colour, second, what, feel, uses |
 | [coverage.csv](materials/coverage.csv) | What is known or missing for each material, and its water rating | 55 | material, radar_data, infrared_data, acoustic_data, water_rating |
 
 ## Defences
