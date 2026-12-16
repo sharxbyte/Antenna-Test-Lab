@@ -27,7 +27,7 @@ ECHO_WORDS = ["40 dB below or less (1/10,000)", "20 dB below (1/100)", "Stronges
 POLS = [("Vertical", "V"), ("Horizontal", "H"), ("Circular, same sense (air traffic)", "CS"), ("Circular, opposite sense", "CO")]
 
 
-BALL_POINTS = 2500                         # directions the 3D RCS pattern is worked out in
+BALL_POINTS = pattern.POINTS                         # directions the 3D RCS pattern is worked out in
 BALL_SPAN = 50.0                           # dB from its surface to its longest spike
 TURN_STEP = 10.0                           # degrees between the turntable animation's stored previews
 

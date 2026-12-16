@@ -112,6 +112,8 @@ class Queue:
 
 def subject(p, x, t):
     """(what comes in, what it comes for, size of the thing the view closes in on) for an action at time t: two places."""
+    if x.get("span"):
+        return _span(x["span"], x["kind"], t)
     it, o = p.item(x["item"]), p.item(x["object"])
     m = p.model(o.model)
     size, plane, weapon = (m.size() if m else 15.0), o.position(t)[0], it.position(t)[0]
@@ -124,6 +126,20 @@ def subject(p, x, t):
     if x["kind"] == "shot":                                       # the weapon, and its shot leaving toward the aircraft
         return weapon, place if np.linalg.norm(place - weapon) > 1 else weapon + 100.0 * _unit(at - weapon), 40.0
     return place, plane if t < shot["hit"] else at, size
+
+
+def _span(s, kind, t):
+    """The subject of an action from the time-ordered pass (simulate._battle_actions): a marker in flight, a take-off or a drop,
+    given as a start, an end and the times between."""
+    a, b = np.asarray(s["a"], float), np.asarray(s["b"], float)
+    here = a + (b - a) * float(np.clip((t - s["t0"]) / max(s["t1"] - s["t0"], 1e-9), 0, 1))
+    if s["kind"] == "flight":
+        if kind == "shot":                                        # leaving: the sender, and the marker on its way
+            return a, here if np.linalg.norm(here - a) > 1 else a + 100.0 * _unit(b - a), 40.0
+        return here, b, 40.0                                      # arriving: the marker, and what it comes for
+    if s["kind"] == "takeoff":
+        return a, here if np.linalg.norm(here - a) > 1 else a + 100.0 * _unit(b - a), 40.0
+    return here, b, 40.0                                          # a drop: the falling aircraft, and where it lands
 
 
 def _unit(v):

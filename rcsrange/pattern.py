@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 
 NAME, OLDER, SUFFIX = "study_all", "patterns", ".rcsecho"
+POINTS = 2500                                  # directions a pattern is worked out in when a tab has to make one itself
 KEPT = 8                                       # patterns kept beside the last one
 FILTER = "3D RCS patterns (*.rcsecho)"
 _shapes = []                                   # (model, hash) of the last few shapes: one of millions of faces takes a while

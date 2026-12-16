@@ -80,6 +80,10 @@ class Item:
     rounds: int | None = None               # its ready shots, when typed
     planes: dict | None = None              # air strip: {plane: how many}. None: a few of its system
     mission: str | None = None              # object: the flight its height and speed were taken from
+    side: str = "player"                    # object: "player" or "defender" (battle.py)
+    objectives: list = field(default_factory=list)      # object: ids of range items to tag, in order (battle.py)
+    markers: int | None = None              # object: markers carried, None: the table's figure for its tagger
+    tagger: str | None = None               # object: the system whose munition it fires (defence.systems), None: none
 
     def emitter(self):
         return self.kind in ("radar", "sonar")

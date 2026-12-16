@@ -256,6 +256,11 @@ class Window(QMainWindow):
             if t is not by:
                 t.follow(e["data"])
 
+    def share_all(self, patterns):
+        """Share every pattern a run made (simulate.take_patterns)."""
+        for e in patterns:
+            self.share(e)
+
     def export_echo(self, p, e):
         m = p.model(e["data"]["model_id"])
         f, _ = QFileDialog.getSaveFileName(self, "Export the 3D RCS pattern", documents(f"{m.name} {e['data']['freq'] / 1e9:.4g} GHz{pattern.SUFFIX}"

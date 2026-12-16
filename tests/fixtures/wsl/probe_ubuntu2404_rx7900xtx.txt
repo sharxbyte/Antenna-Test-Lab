@@ -1,7 +1,0 @@
-home=/home/user
-python=3.12
-pyfr=3.1
-hip=gfx1100
-hipname=AMD Radeon RX 7900 XTX             
-cuda=
-gcc=/usr/bin/gcc

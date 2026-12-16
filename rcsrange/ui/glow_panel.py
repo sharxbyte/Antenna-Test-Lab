@@ -115,6 +115,7 @@ class Glow:
 
         def done(got):
             run, r = got
+            self.win.share_all(simulate.take_patterns(run))
             if have is None and self.tab.stepper is None and self.p.fingerprint() == stamp:
                 self.p.results["sim"] = dict(key=stamp, data=run)       # worked out on the way, so it is not run twice
                 self.tab.update_strips()

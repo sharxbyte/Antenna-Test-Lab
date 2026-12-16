@@ -437,8 +437,10 @@ def state_rect(p, r, s):
     p.fillRect(r, QBrush(c, PATTERN[s]))
 
 
-MARKS = dict(enter=("Enters a ring", "accent"), leave=("Leaves a ring", "accent"), detected=("Detected", "detected"),
-             lost=("Lost", "weak"), spike=("Spike: a glint over the detection level", "error"))
+MARKS = dict(enter=("Enters a ring", "accent"), leave=("Leaves a ring", "accent"), detected=("Detected", "seen"),
+             lost=("Lost", "hidden"), spike=("Spike: a glint over the detection level", "error"),
+             launch=("Marker sent", "launch"), hit=("Aircraft hit", "hit"), shutdown=("Aircraft shut down", "shutdown"),
+             cleared=("Objective cleared", "cleared"), objective=("Objective tagged", "objective"))
 
 
 def mark_shape(p, kind, c, r=6):
@@ -449,6 +451,19 @@ def mark_shape(p, kind, c, r=6):
         p.drawPolygon(QPolygonF([QPointF(x - d * r, y - r), QPointF(x + d * r, y), QPointF(x - d * r, y + r)]))
     elif kind == "spike":                             # a diamond
         p.drawPolygon(QPolygonF([QPointF(x, y - r - 1), QPointF(x + r, y), QPointF(x, y + r + 1), QPointF(x - r, y)]))
+    elif kind == "launch":                            # a triangle pointing up
+        p.drawPolygon(QPolygonF([QPointF(x - r, y + r), QPointF(x + r, y + r), QPointF(x, y - r - 1)]))
+    elif kind == "shutdown":                          # a cross in a square: the aircraft is out
+        p.drawRect(QRectF(x - r, y - r, 2 * r, 2 * r))
+        p.drawLine(QPointF(x - r, y - r), QPointF(x + r, y + r))
+        p.drawLine(QPointF(x - r, y + r), QPointF(x + r, y - r))
+    elif kind == "hit":                               # a triangle pointing down: the marker lands
+        p.drawPolygon(QPolygonF([QPointF(x - r, y - r), QPointF(x + r, y - r), QPointF(x, y + r + 1)]))
+    elif kind == "cleared":                           # a plus: the objective is dealt with
+        p.drawLine(QPointF(x - r, y), QPointF(x + r, y))
+        p.drawLine(QPointF(x, y - r), QPointF(x, y + r))
+    elif kind == "objective":                         # a pentagon: a tag on an objective, never a diamond or a cross
+        p.drawPolygon(QPolygonF([QPointF(x + r * np.sin(a), y - r * np.cos(a)) for a in np.arange(5) * 2 * np.pi / 5]))
     else:                                             # detected: a filled ring; lost: an empty one
         p.drawEllipse(c, r - 1, r - 1)
 
@@ -592,7 +607,7 @@ class Timeline(QWidget):
                 continue
             col = theme.q(MARKS[ev["kind"]][1])
             p.setPen(QPen(col, 2))
-            p.setBrush(col if ev["kind"] != "lost" else Qt.BrushStyle.NoBrush)
+            p.setBrush(col if ev["kind"] not in ("lost", "shutdown", "cleared") else Qt.BrushStyle.NoBrush)
             mark_shape(p, ev["kind"], QPointF(self.x_of(ev["t"]), y))
         p.setBrush(Qt.BrushStyle.NoBrush)
         top = self.top
