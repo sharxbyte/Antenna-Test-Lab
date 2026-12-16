@@ -36,14 +36,14 @@ GUIDES = {"active radar": "The missile finds the aircraft with its own radar", "
           "infrared": "Homes on heat, so fog and cloud shorten its range", "optical": "Aimed by eye or camera, so fog and cloud shorten its range",
           "laser": "A laser beam, so fog and cloud shorten its range"}
 CLEAR_WAY, OPEN, PASSED, TRACKED, HIT, ESCAPED = "Clear", "In range", "Passed", "Detected", "Hit", "Escaped"
-SHUT = "Shut down"
-STATES = [CLEAR_WAY, OPEN, TRACKED, PASSED, HIT, ESCAPED, SHUT]   # blue, grey, yellow (detected), green, orange (hit), green, red (shut down)
+KILLED = "Killed"
+STATES = [CLEAR_WAY, OPEN, TRACKED, PASSED, HIT, ESCAPED, KILLED]   # blue, grey, yellow (detected), green, orange (hit), green, red (killed)
 LIGHT = 299_792_458.0                         # m/s, a laser's "shot"
 SURE = .99                                    # chance of a kill after which no more shots are spent on an aircraft
 SOUND = 295.07                                # m/s at 11 km, where jets fly (standard atmosphere)
 DASH = 241e3                                  # m a jet flies at top speed: the F-35's published dash of 150 miles
 JETS = 3                                      # planes of the first kind on a new air strip
-RADAR_SYSTEM = "ess4Hundred (40N6E missile)"        # what a radar calls on, until another is chosen
+RADAR_SYSTEM = "S-400 (40N6E missile)"        # what a radar calls on, until another is chosen
 
 
 def _rows(name):
@@ -129,7 +129,7 @@ def _jets():
         g = lambda k: float(r[k]) if r.get(k) else GAME_JET[k]
         missing = tuple(w for w, k in (("top speed", "dash_mach"), ("cruise speed", "cruise_mach"), ("missile speed", "missile_mach"),
                                        ("missile count", "missiles")) if not r.get(k))
-        jet = Jet(float(r["radius_m"]), g("dash_mach"), g("cruise_mach"), r.get("missile") or "marker", float(r["missile_range_m"]), g("missile_mach"), int(g("missiles")))
+        jet = Jet(float(r["radius_m"]), g("dash_mach"), g("cruise_mach"), r.get("missile") or "missile", float(r["missile_range_m"]), g("missile_mach"), int(g("missiles")))
         out[r["plane"]] = System(r["plane"], r["country"], "air", jet.radius + jet.missile_range, _num(r, "ceiling_m"), "active radar", False, r.get("source_url", ""),
                                  r.get("note", ""), jet.dash * SOUND, g("scramble_s"), JETS, None, 1.0,
                                  missing + tuple(w for w, k in (("combat radius", "radius"), ("top speed", "dash"), ("cruise speed", "cruise"), ("missile count", "missiles"))
@@ -348,7 +348,7 @@ def states(near, detected, reached, hit=None, t=None, down=None):
 
     hit: None to leave time of flight out (red from the first detection within reach on); otherwise the time the shot
     arrives, or False when none can, which makes it "Escaped" from that detection on. t: the times, needed with hit and down.
-    down: the time the aircraft reached the surface after being hit: "Shut down" from then on.
+    down: the time the aircraft reached the surface after being hit: "Killed" from then on.
     """
     near, red = np.asarray(near, bool), np.maximum.accumulate(np.asarray(detected, bool) & np.asarray(reached, bool))
     been = np.maximum.accumulate(near)

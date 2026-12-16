@@ -1,12 +1,12 @@
-"""The drop of an aircraft that has been tagged out (ROADMAP step 3).
+"""The crash of an aircraft that has been killed (ROADMAP step 3).
 
-From the moment of shutdown the aircraft leaves its route, keeps the velocity it had, and falls under gravity and
-quadratic drag until it meets the surface. Horizontal speed bleeds away through the same drag, so the fall tends to the
+From the moment it is killed the aircraft leaves its route, keeps the velocity it had, and falls under gravity and
+quadratic drag until it hits the surface. Horizontal speed bleeds away through the same drag, so the descent tends to the
 terminal speed sqrt(2 m g / (rho Cd A)).
 
 Estimation rules (the game has no published figure for a model on this range; shown to the user as estimates):
   mass: the model's own structure mass (flight.mass_parts) when it has faces, else FALLBACK_KG.
-  area: the area the airflow meets when the aircraft falls, half of the summed face area projected onto the ground plane.
+  area: the area the airflow meets when the aircraft crashes, half of the summed face area projected onto the ground plane.
   Cd:   TUMBLE_CD = 1.0, a tumbling bluff body (Hoerner, Fluid-Dynamic Drag, ch. 3: 0.8 to 1.2 for irregular bodies).
 Air density is the ISA troposphere (ICAO Doc 7488), exponential above 11 km.
 """
@@ -56,19 +56,19 @@ def estimate(m):
 
 
 @dataclass
-class Fall:
+class Crash:
     t: np.ndarray                  # s, absolute times
     X: np.ndarray                  # (n, 3) positions
     V: np.ndarray                  # (n, 3) velocities
-    impact: float                  # time the aircraft met the surface
+    impact: float                  # time the aircraft hit the surface
     at: np.ndarray                 # where
     terminal: float                # m/s terminal speed at the impact height
 
 
-def fall(t0, x0, v0, mass, area, surface, cd=TUMBLE_CD, dt=0.05, limit=3600.0):
-    """Fall from position x0 (3,) with velocity v0 (3,) at time t0 until z <= surface(x, y). Semi-implicit steps of dt s.
+def crash(t0, x0, v0, mass, area, surface, cd=TUMBLE_CD, dt=0.05, limit=3600.0):
+    """Crash from position x0 (3,) with velocity v0 (3,) at time t0 until z <= surface(x, y). Semi-implicit steps of dt s.
 
-    Returns a Fall. Raises ValueError when the surface is not reached within `limit` s.
+    Returns a Crash. Raises ValueError when the surface is not reached within `limit` s.
     """
     x, v, t = np.array(x0, float), np.array(v0, float), float(t0)
     T, X, V = [t], [x.copy()], [v.copy()]
@@ -88,7 +88,7 @@ def fall(t0, x0, v0, mass, area, surface, cd=TUMBLE_CD, dt=0.05, limit=3600.0):
             T.append(t + f * dt)
             X.append(at)
             V.append(v.copy())
-            return Fall(np.array(T), np.array(X), np.array(V), T[-1], at, terminal_speed(mass, area, cd, g))
+            return Crash(np.array(T), np.array(X), np.array(V), T[-1], at, terminal_speed(mass, area, cd, g))
         x, t = nx, t + dt
         T.append(t)
         X.append(x.copy())

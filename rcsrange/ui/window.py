@@ -359,7 +359,7 @@ class Window(QMainWindow):
     # ------------------------------------------------------------ bars
     def update_title(self):
         n = self.path.stem if self.path else "New project"
-        self.setWindowTitle(f"{n}{' *' if self.dirty else ''} – Radar Cross Section Test Program")
+        self.setWindowTitle(f"{n}{' *' if self.dirty else ''} – Open RCS and Aerodynamics SimLab")
 
     def message(self, text, kind=None):
         self.msg.setText(text)

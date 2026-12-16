@@ -129,17 +129,17 @@ def subject(p, x, t):
 
 
 def _span(s, kind, t):
-    """The subject of an action from the time-ordered pass (simulate._battle_actions): a marker in flight, a take-off or a drop,
+    """The subject of an action from the time-ordered pass (simulate._battle_actions): a missile in flight, a take-off or a crash,
     given as a start, an end and the times between."""
     a, b = np.asarray(s["a"], float), np.asarray(s["b"], float)
     here = a + (b - a) * float(np.clip((t - s["t0"]) / max(s["t1"] - s["t0"], 1e-9), 0, 1))
     if s["kind"] == "flight":
-        if kind == "shot":                                        # leaving: the sender, and the marker on its way
+        if kind == "shot":                                        # leaving: the sender, and the missile on its way
             return a, here if np.linalg.norm(here - a) > 1 else a + 100.0 * _unit(b - a), 40.0
-        return here, b, 40.0                                      # arriving: the marker, and what it comes for
+        return here, b, 40.0                                      # arriving: the missile, and what it comes for
     if s["kind"] == "takeoff":
         return a, here if np.linalg.norm(here - a) > 1 else a + 100.0 * _unit(b - a), 40.0
-    return here, b, 40.0                                          # a drop: the falling aircraft, and where it lands
+    return here, b, 40.0                                          # a crash: the stricken aircraft, and where it lands
 
 
 def _unit(v):

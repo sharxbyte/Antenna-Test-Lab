@@ -26,13 +26,13 @@ from .view3d import View3D
 from .widgets import Choice, Job, Number, Panel, Tabs, Timeline, button, check, documents, label, remember, row
 
 GRID = [1, 10, 100, 1000, 10_000, 100_000]
-RING = ["accent", "hidden", "seen", "detected", "hit", "detected", "shutdown"]        # colours of defence.STATES: blue, grey, yellow, green, orange, green, red
+RING = ["accent", "hidden", "seen", "detected", "hit", "detected", "kill"]        # colours of defence.STATES: blue, grey, yellow, green, orange, green, red
 RING_TEXT = ["the aircraft has not come within detection range", "within detection range, but not detected within reach of a weapon",
              "detected within reach of a weapon, and a shot can meet it", "it has left, and was never detected within reach of a weapon",
              "the shot has met it: orange until it reaches the surface", "detected within reach, but it left before any shot could meet it",
              "it has reached the surface after being hit"]
-KEY_TAG = [("▲", "Marker sent", "launch"), ("▼", "Aircraft hit", "hit"), ("☒", "Aircraft shut down", "shutdown"),
-           ("⬟", "Objective tagged", "objective"), ("+", "Objective cleared", "cleared")]    # same symbols as the timeline markers
+KEY_STRIKE = [("▲", "Missile fired", "launch"), ("▼", "Aircraft hit", "hit"), ("☒", "Aircraft killed", "kill"),
+               ("⬟", "Target struck", "target"), ("+", "Target already destroyed", "destroyed")]    # same symbols as the timeline markers
 RANK = [0, 2, 4, 1, 5, 3, 6]                                                  # how serious each of defence.STATES is
 COVER_RGB = {"grass": (.45, .68, .32), "crops": (.78, .74, .36), "shrub": (.52, .58, .30), "forest": (.16, .40, .20),
              "rock": (.55, .52, .50), "sand": (.86, .78, .55), "snow and ice": (.93, .95, .98), "town": (.62, .55, .55),
@@ -994,7 +994,7 @@ class RangeTab(QWidget):
             P.add(button("Zoom to object", self.frame, "F"))
         if it.kind == "object":
             self.mission_fields(P, it)
-            self.tag_fields(P, it)
+            self.strike_fields(P, it)
         P.head("Position")
         P.field("East", Number(it.pos[0], "m", 1, digits=2, fn=pos(0)))
         P.field("North", Number(it.pos[1], "m", 1, digits=2, fn=pos(1)))
@@ -1072,44 +1072,44 @@ class RangeTab(QWidget):
                         + (f"The {' and '.join(f['guess'])} {'are guesses' if len(f['guess']) > 1 else 'is a guess'}." if f["guess"] else "Both are published.")
                         + " It flies in no-contact mode: it sends nothing, and its bomb bays stay closed.", "muted"))
 
-    def tag_fields(self, P, it):
-        """Side, the marker an aircraft carries, and its objectives in order (battle.py)."""
-        P.head("Tag game")
+    def strike_fields(self, P, it):
+        """Side, the missile an aircraft carries, and its targets in order (battle.py)."""
+        P.head("Strike game")
 
         def edit(fn):
-            self.win.begin("Change tag settings")
+            self.win.begin("Change strike settings")
             fn(self.p.item(it.id))
             self.changed(True)
 
         def move(k, d):
             def f(q):
-                q.objectives[k], q.objectives[k + d] = q.objectives[k + d], q.objectives[k]
+                q.targets[k], q.targets[k + d] = q.targets[k + d], q.targets[k]
             edit(f)
         P.field("Side", Choice([("Player", "player"), ("Defender", "defender")], it.side, lambda v: edit(lambda q: setattr(q, "side", v)))).setToolTip(
-            "Aircraft of different sides send markers at one another when they detect each other inside marker range")
+            "Aircraft of different sides fire missiles at one another when they detect each other inside missile range")
         names = [("None", None)] + [(f"{x.name}, {x.country}", x.name) for x in defence.systems().values()]
-        P.field("Marker", Choice(names, it.tagger, lambda v: edit(lambda q: setattr(q, "tagger", v)))).setToolTip(
-            "The marker this aircraft sends to shut down an aircraft or an objective. Its range, speed and count come from the table; estimates are listed under Assumptions")
-        if it.tagger:
-            m = battle.marker_for(it.tagger)
+        P.field("Weapon", Choice(names, it.weapon, lambda v: edit(lambda q: setattr(q, "weapon", v)))).setToolTip(
+            "The missile this aircraft fires to kill an aircraft or strike a target. Its range, speed and count come from the table; estimates are listed under Assumptions")
+        if it.weapon:
+            m = battle.missile_for(it.weapon)
             P.add(label(f"{m.name}: {m.range / 1000:g} km, {m.speed:.0f} m/s, {m.count} carried" + (f". Estimated: {', '.join(m.estimated)}." if m.estimated else "."), "muted"))
-        if it.tagger:
-            P.field("Markers carried", Number(float(it.markers if it.markers is not None else battle.marker_for(it.tagger).count), "", 1, digits=0,
-                                              fn=lambda v: edit(lambda q: setattr(q, "markers", max(0, int(v)))))).setToolTip(
-                "How many markers this aircraft can send. Each launch uses one. Zero: it only flies")
-        P.add(label("Objectives, in order of operations", "muted"))
-        here = [x for x in (self.p.item(i) for i in it.objectives)]
+        if it.weapon:
+            P.field("Missiles carried", Number(float(it.missiles if it.missiles is not None else battle.missile_for(it.weapon).count), "", 1, digits=0,
+                                              fn=lambda v: edit(lambda q: setattr(q, "missiles", max(0, int(v)))))).setToolTip(
+                "How many missiles this aircraft can fire. Each launch uses one. Zero: it only flies")
+        P.add(label("Targets, in order of operations", "muted"))
+        here = [x for x in (self.p.item(i) for i in it.targets)]
         for k, x in enumerate(here):
             if x is None:
                 continue
             P.add(row(label(f"{k + 1}. {x.name}"),
-                      button("Up", lambda k=k: k and move(k, -1), "Tag this one earlier"),
-                      button("Down", lambda k=k: k < len(here) - 1 and move(k, 1), "Tag this one later"),
-                      button("Remove", lambda k=k: edit(lambda q: q.objectives.pop(k)), "Take it off the list")))
-        other = [x for x in self.p.items if x.id != it.id and x.id not in it.objectives and x.kind != "object"]
+                      button("Up", lambda k=k: k and move(k, -1), "Strike this one earlier"),
+                      button("Down", lambda k=k: k < len(here) - 1 and move(k, 1), "Strike this one later"),
+                      button("Remove", lambda k=k: edit(lambda q: q.targets.pop(k)), "Take it off the list")))
+        other = [x for x in self.p.items if x.id != it.id and x.id not in it.targets and x.kind != "object"]
         if other:
-            P.field("Add objective", Choice([("Choose...", None)] + [(x.name, x.id) for x in other], None,
-                                            lambda v: v is not None and edit(lambda q: q.objectives.append(v))))
+            P.field("Add target", Choice([("Choose...", None)] + [(x.name, x.id) for x in other], None,
+                                            lambda v: v is not None and edit(lambda q: q.targets.append(v))))
 
     def answer_fields(self, P, it, put):
         """The weapon that answers an alert, and how far it reaches."""
@@ -1490,8 +1490,8 @@ class RangeTab(QWidget):
         if any(i.kind in ("radar", "defence") for i in p.items):
             P.add(label("Dashed ring: the furthest a radar can detect. Solid ring: where a weapon can answer.<br>"
                         + "<br>".join(f"<span style='color:{theme.c(RING[k])}'>●</span> <b>{s}</b>: {RING_TEXT[k]}" for k, s in enumerate(defence.STATES))))
-        if any(i.kind == "object" and (i.objectives or i.tagger) for i in p.items):
-            P.add(label("<br>".join(f"<span style='color:{theme.c(c)}'>{g}</span> <b>{n}</b>" for g, n, c in KEY_TAG)))
+        if any(i.kind == "object" and (i.targets or i.weapon) for i in p.items):
+            P.add(label("<br>".join(f"<span style='color:{theme.c(c)}'>{g}</span> <b>{n}</b>" for g, n, c in KEY_STRIKE)))
         self.glow.build(P)
         P.head("Assumptions and warnings")
         self.notes = P.add(label("", "muted"))
@@ -1913,20 +1913,20 @@ class RangeTab(QWidget):
                     v.mesh(f"fxburst{q}", *effects.ball(at, (8 + 30 * f) * self.px_at(at)), "weak" if f < .4 else "error", opacity=1 - .8 * f)
 
     def draw_battle(self, r, now):
-        """Objective numbers (in order of operations), and from the shut-down on: the drop of each aircraft and its marker."""
+        """Target numbers (in order of operations), and from the kill on: the crash of each aircraft and its wreck."""
         v = self.view
         for o in self.p.items:
             if o.kind != "object":
                 continue
-            for k, i in enumerate(o.objectives):
+            for k, i in enumerate(o.targets):
                 x = self.p.item(i)
                 if x is not None:
-                    v.label(f"fxorder{o.id}_{k}", np.asarray(x.position(now)[0], float) + [0, 0, 20], f"{k + 1}  {o.name}", "objective")
-        for k, f in ((r or {}).get("fitted") or {}).items():           # the route as adjusted to reach the objectives, apart from the drawn one
+                    v.label(f"fxorder{o.id}_{k}", np.asarray(x.position(now)[0], float) + [0, 0, 20], f"{k + 1}  {o.name}", "target")
+        for k, f in ((r or {}).get("fitted") or {}).items():           # the route as adjusted to reach the targets, apart from the drawn one
             o = self.p.item(int(k))
             if o is not None and len(f["points"]):
                 P = np.vstack([np.asarray(o.pos, float)] + [np.asarray(q[:3], float) for q in f["points"]])
-                v.lines(f"fxfit{o.id}", P, np.c_[np.arange(len(P) - 1), np.arange(1, len(P))], "objective", 2, .8, front=True)
+                v.lines(f"fxfit{o.id}", P, np.c_[np.arange(len(P) - 1), np.arange(1, len(P))], "target", 2, .8, front=True)
         b = (r or {}).get("battle")
         if not b:
             return
@@ -1935,19 +1935,19 @@ class RangeTab(QWidget):
         names = b.get("names", {})
         nm = lambda k: get(names, k) or "?"
         end = int(np.searchsorted(t, now, "right"))
-        for j in b.get("jets", []):                                   # responding aircraft, from take-off until they are shut down
+        for j in b.get("jets", []):                                   # responding aircraft, from take-off until they are killed
             born, X = get(b.get("born", {}), j["id"]), get(b["tracks"], j["id"])
-            down = get(b["disabled"], j["id"])
+            down = get(b["killed"], j["id"])
             if born is None or X is None or now < born:
                 continue
             P = np.asarray(X, float)
             at = P[max(end - 1, 0)]
-            v.mesh(f"fxjet{j['id']}", *markers.mesh("plane"), "launch" if down is None or now < down[0] else "shutdown")
+            v.mesh(f"fxjet{j['id']}", *markers.mesh("plane"), "launch" if down is None or now < down[0] else "kill")
             v.place(f"fxjet{j['id']}", effects.turn(effects.bearing(P[min(end, len(P) - 1)] - at) if end < len(P) and end > 1 else 0.0), at, 30 * self.px_at(at))
             k0 = int(np.searchsorted(t, born))
             if end - k0 >= 2:
                 v.lines(f"fxjettrail{j['id']}", P[k0:end], np.c_[np.arange(end - k0 - 1), np.arange(1, end - k0)], "launch", 1.5, .6, front=True)
-        for f in b.get("flights", []):                                 # markers in the air
+        for f in b.get("flights", []):                                 # missiles in the air
             if f["launch"] <= now <= f["arrive"] + 1e-9:
                 u = (now - f["launch"]) / max(f["arrive"] - f["launch"], 1e-9)
                 a_, b_ = np.asarray(f["from"], float), np.asarray(f["to"], float)
@@ -1955,18 +1955,18 @@ class RangeTab(QWidget):
                 k = f"{f['shooter']}_{f['target']}_{f['launch']:.1f}"
                 v.lines(f"fxflight{k}", np.array([a_, P]), [[0, 1]], "launch", 2, .6, front=True)
                 v.mesh(f"fxmark{k}", *effects.ball(P, effects.SHOT_DOT * self.px_at(P)), "launch", light=False)
-        for m in b["markers"]:
+        for m in b["crashes"]:
             if now < m["when"]:
                 continue
             X = np.asarray(get(b["tracks"], m["object"]), float)
             n = end
             k0 = int(np.searchsorted(t, m["when"]))
             if n - k0 >= 2:
-                v.lines(f"fxdrop{m['object']}", X[k0:n], np.c_[np.arange(n - k0 - 1), np.arange(1, n - k0)], "shutdown", 3, front=True)
+                v.lines(f"fxcrashpath{m['object']}", X[k0:n], np.c_[np.arange(n - k0 - 1), np.arange(1, n - k0)], "kill", 3, front=True)
             if now >= m["t"]:
                 at = np.asarray(m["at"], float)
-                v.points(f"fxcrash{m['object']}", at[None], "shutdown", 14)
-                v.label(f"fxcrashtext{m['object']}", at + [0, 0, 15], f"{nm(m['object'])}, shut down by {nm(m['by'])} at {battle.clock(m['when'])}", "shutdown")
+                v.points(f"fxcrash{m['object']}", at[None], "kill", 14)
+                v.label(f"fxcrashtext{m['object']}", at + [0, 0, 15], f"{nm(m['object'])}, killed by {nm(m['by'])} at {battle.clock(m['when'])}", "kill")
 
     def px_at(self, P):
         """Metres per screen point at a place."""

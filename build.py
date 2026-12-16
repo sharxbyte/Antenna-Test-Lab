@@ -20,7 +20,7 @@ import quiet
 
 ROOT = Path(__file__).parent
 OUT = ROOT / "dist" / "RCSTestRange"
-VERSION = "0.1.7"
+VERSION = "0.1.7.5"
 # only the parts of imagecodecs that elevation maps use
 CODECS = ["_imcd", "_shared", "_shared_cython", "_zlib", "_deflate", "_lzma", "_zstd", "_lerc", "_jpeg", "_numpy"]
 # Left out of the compile, so a build here carries what the GitHub build does: rtree (requirements-wsl.txt), yaml

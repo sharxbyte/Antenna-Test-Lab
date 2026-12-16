@@ -81,9 +81,9 @@ class Item:
     planes: dict | None = None              # air strip: {plane: how many}. None: a few of its system
     mission: str | None = None              # object: the flight its height and speed were taken from
     side: str = "player"                    # object: "player" or "defender" (battle.py)
-    objectives: list = field(default_factory=list)      # object: ids of range items to tag, in order (battle.py)
-    markers: int | None = None              # object: markers carried, None: the table's figure for its tagger
-    tagger: str | None = None               # object: the system whose munition it fires (defence.systems), None: none
+    targets: list = field(default_factory=list)         # object: ids of range items to strike, in order (battle.py)
+    missiles: int | None = None             # object: missiles carried, None: the table's figure for its weapon
+    weapon: str | None = None               # object: the system whose missile it fires (defence.systems), None: none
 
     def emitter(self):
         return self.kind in ("radar", "sonar")
@@ -415,8 +415,16 @@ class Project:
             models.append(replace(openings.build(body, d.get("features")), air=d.get("air")))
         res = {k: _join(v, A) for k, v in meta.get("results", {}).items()}
         mats = {m["name"]: Material.from_dict(m) for m in meta["materials"]}
-        return Project(site, [Item(**i) for i in meta["items"]], models, mats, meta["calc"], meta["sim"],
+        return Project(site, [Item(**_item_keys(i)) for i in meta["items"]], models, mats, meta["calc"], meta["sim"],
                        meta.get("view", {}), res, meta["next_id"])
+
+
+ITEM_RENAMED = {"objectives": "targets", "markers": "missiles", "tagger": "weapon"}      # saved by the build that used the old words
+
+
+def _item_keys(d):
+    """A saved item with its renamed fields under their current names."""
+    return {ITEM_RENAMED.get(k, k): v for k, v in d.items()}
 
 
 def _pack_stack(s, put, for_hash=False):

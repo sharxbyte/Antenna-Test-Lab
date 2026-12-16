@@ -6,7 +6,7 @@
 
 [Setup]
 AppId={{6F4C2E1A-9B7D-4E3F-8A21-5C0D7B3E9F42}
-AppName=Radar Cross Section Test Program
+AppName=Open RCS and Aerodynamics SimLab
 AppVersion={#AppVersion}
 AppPublisher=sharxbyte
 AppPublisherURL=https://github.com/sharxbyte/Open-RCS-and-Aerodynamics-Simlab

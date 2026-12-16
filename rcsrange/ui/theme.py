@@ -7,12 +7,12 @@ DARK = dict(window="#14181d", panel="#1c2229", text="#e4e9ee", muted="#9aa7b4", 
             detected="#3ecf8e", weak="#f0b429", outside="#7aa2d6", hidden="#77838f", error="#ff6b6b",
             line="#2f3842", field="#12161b", hover="#27303a",
             sky="#10151b", sky_top="#1b2530", land="#3d4a3f", high="#8b8f86", seabed="#23384a", sea="#2a6a94", grid="#55636f",
-            mesh="#8fa1b3", pick="#ff4fa3", edge="#2b343d", seen="#ffe14d", launch="#5b8def", hit="#ff9f43", shutdown="#ff4d4d", grounded="#c8a27a", cleared="#a3e635", objective="#e8e8ff", s1="#338ced", s2="#e76624", s3="#00a888", s4="#a45fd6", s5="#e0b400")
+            mesh="#8fa1b3", pick="#ff4fa3", edge="#2b343d", seen="#ffe14d", launch="#5b8def", hit="#ff9f43", kill="#ff4d4d", crash="#c8a27a", destroyed="#a3e635", target="#e8e8ff", s1="#338ced", s2="#e76624", s3="#00a888", s4="#a45fd6", s5="#e0b400")
 LIGHT = dict(window="#f4f6f8", panel="#ffffff", text="#1b2229", muted="#55616d", accent="#0b66c3", on_accent="#ffffff",
              detected="#13804f", weak="#8f6200", outside="#3f6da3", hidden="#6a7580", error="#c02f2f",
              line="#d3dae0", field="#ffffff", hover="#e6ebf0",
              sky="#e9eef2", sky_top="#cddbe6", land="#a9b89b", high="#d9d5c8", seabed="#8aa5b5", sea="#5aa0c8", grid="#7c8a96",
-             mesh="#a9b7c4", pick="#c8006a", edge="#5d6a76", seen="#b38f00", launch="#2457c5", hit="#c25e00", shutdown="#c42626", grounded="#7a5230", cleared="#4d7c0f", objective="#4b4b8f", s1="#257de0", s2="#f47230", s3="#00b894", s4="#8e3fc7", s5="#d1a500")
+             mesh="#a9b7c4", pick="#c8006a", edge="#5d6a76", seen="#b38f00", launch="#2457c5", hit="#c25e00", kill="#c42626", crash="#7a5230", destroyed="#4d7c0f", target="#4b4b8f", s1="#257de0", s2="#f47230", s3="#00b894", s4="#8e3fc7", s5="#d1a500")
 # one colour per layer stack and per layer, readable on both backgrounds
 SERIES = ["#8fa1b3", "#4a90d9", "#d98a3d", "#4fae7b", "#b56bc0", "#c9a227", "#cf5c5c", "#4fb0b5"]
 STATE_KEYS = ["seen", "weak", "hidden", "outside", "line"]

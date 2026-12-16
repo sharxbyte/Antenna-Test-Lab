@@ -1,4 +1,4 @@
-"""Radar Cross Section Test Program.
+"""Open RCS and Aerodynamics SimLab.
 
 With no arguments this opens the window. From a command line:
 

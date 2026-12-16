@@ -87,17 +87,17 @@ def _prepare(p: Project, t):
 
 
 def fit(p: Project):
-    """A copy of the project in which every aircraft with objectives and a marker flies a route that reaches them, in order
+    """A copy of the project in which every aircraft with targets and a missile flies a route that reaches them, in order
     (battle.fit_route), and {aircraft id: [points]} of the routes changed. The drawn route in p itself is never changed, so
-    clearing the objectives brings it back."""
+    clearing the targets brings it back."""
     q, fitted = p.snapshot(), {}
     for o in q.items:
-        if o.kind != "object" or not o.objectives or not o.tagger:
+        if o.kind != "object" or not o.targets or not o.weapon:
             continue
-        goals = [np.asarray(x.position(np.zeros(1))[0], float) for x in (q.item(i) for i in o.objectives) if x is not None]
+        goals = [np.asarray(x.position(np.zeros(1))[0], float) for x in (q.item(i) for i in o.targets) if x is not None]
         pa = o.path
         have = pa["points"] if pa["kind"] == "waypoints" else []
-        pts, notes = battle.fit_route(o.pos, have, goals, battle.marker_for(o.tagger).range)
+        pts, notes = battle.fit_route(o.pos, have, goals, battle.missile_for(o.weapon).range)
         if notes:
             speed = pa.get("speed") or (pts[-1][3] if pts else 200.0)
             pts = [[*x[:3], x[3] if x[3] else speed] for x in pts]
@@ -175,11 +175,11 @@ def run(p: Project, progress=None, stop=None):
 
 
 def _silence(t, rows, answers, fight):
-    """A sensor shut down in the time-ordered pass detects nothing and reports nothing from then on, and a defence sends no
+    """A sensor killed in the time-ordered pass detects nothing and reports nothing from then on, and a defence sends no
     shot that would leave after it. Sensor returns are not recalculated: only their outcome is masked (ROADMAP step 2)."""
     if not fight:
         return
-    off = {k: v[0] for k, v in fight["disabled"].items()}
+    off = {k: v[0] for k, v in fight["killed"].items()}
     for x in rows:
         for who in {x["emitter"], x["receiver"]} & off.keys():
             gone = t >= off[who] - 1e-9
@@ -198,42 +198,42 @@ def _strip(a):
 
 
 def _finish(p, t, objs, rows, answers, warn):
-    """The time-ordered pass, then what it changes: answers for the air strips, and sensors and defences that were shut down."""
+    """The time-ordered pass, then what it changes: answers for the air strips, and sensors and defences that were killed."""
     fight = _battle(p, t, objs, rows, answers, warn)
     if fight:
         answers += _strip_answers(p, t, objs, rows, fight)
-        ground = {m["object"]: m for m in fight["markers"]}
-        for a in answers:                                       # from the moment the aircraft reaches the surface it is "Shut down"
+        ground = {m["object"]: m for m in fight["crashes"]}
+        for a in answers:                                       # from the moment the aircraft reaches the surface it is "Killed"
             m = ground.get(a["object"])
-            if m is not None and fight["home"].get(fight["disabled"][a["object"]][1], fight["disabled"][a["object"]][1]) == a["item"] and a.get("hit") is not None:
+            if m is not None and fight["home"].get(fight["killed"][a["object"]][1], fight["killed"][a["object"]][1]) == a["item"] and a.get("hit") is not None:
                 a["state"] = np.where(t >= m["t"] - 1e-9, 6, a["state"]).astype(np.int8)
         _silence(t, rows, answers, fight)
     return fight
 
 
 def _battle(p, t, objs, rows, answers, warn):
-    """The time-ordered pass (battle.resolve) over every aircraft: the user's, with their markers and objectives, and the jets
-    of the air strips, which are alerted, take off, fly after the nearest enemy and send markers like any other aircraft.
+    """The time-ordered pass (battle.resolve) over every aircraft: the user's, with their missiles and targets, and the jets
+    of the air strips, which are alerted, take off, fly after the nearest enemy and fire missiles like any other aircraft.
     The shots of ground defences (answers) go in as they were worked out. None when nothing takes part."""
     strips = [a for a in p.items if _strip(a)]
     shots = [(x["launch"], x["hit"], a["item"], a["object"]) for a in answers for x in a.get("shots", [])]
-    if not (any(o.tagger or o.objectives for o in objs) or strips or shots):
+    if not (any(o.weapon or o.targets for o in objs) or strips or shots):
         return None
     air_, jets = [], []
     for o in objs:
         m = p.model(o.model)
         mass, area, notes = crash.estimate(p.flown(o.model)) if m else (crash.FALLBACK_KG, 1.0, [])
-        mark = battle.marker_for(o.tagger) if o.tagger else None
-        if mark and o.markers is not None:
-            mark = replace(mark, count=int(o.markers), estimated=tuple(e for e in mark.estimated if e != "count"))
+        mark = battle.missile_for(o.weapon) if o.weapon else None
+        if mark and o.missiles is not None:
+            mark = replace(mark, count=int(o.missiles), estimated=tuple(e for e in mark.estimated if e != "count"))
         if mark and mark.estimated:
             warn.append(f"{o.name}: the {', '.join(mark.estimated)} of {mark.name} are estimates")
         if mark:
-            warn.append(f"{o.name}: it detects an enemy aircraft by itself out to its marker's range of {mark.range / 1000:g} km (an estimate)")
-        air_.append(battle.Aircraft(o.id, o.name, o.side, o.position(t), mark, [i for i in o.objectives if p.item(i) and p.item(i).kind != "object"], mass, area,
+            warn.append(f"{o.name}: it detects an enemy aircraft by itself out to its missile's range of {mark.range / 1000:g} km (an estimate)")
+        air_.append(battle.Aircraft(o.id, o.name, o.side, o.position(t), mark, [i for i in o.targets if p.item(i) and p.item(i).kind != "object"], mass, area,
                                     mark.range if mark else 0.0))
-        if o.objectives or o.tagger:
-            warn += [f"{o.name} (drop): {n}" for n in notes]
+        if o.targets or o.weapon:
+            warn += [f"{o.name} (crash): {n}" for n in notes]
     radars = [e for e in p.emitters() if e.kind == "radar"]
     for a in strips:
         on = defence.alerted_by(a, radars, t)
@@ -243,10 +243,10 @@ def _battle(p, t, objs, rows, answers, warn):
             if sys_ is None or not sys_.jet:
                 continue
             j = sys_.jet
-            mark = battle.marker_for(plane)
+            mark = battle.missile_for(plane)
             if sys_.estimated:
                 warn.append(f"{a.name}: the {', '.join(sys_.estimated)} of the {plane} {'is an estimate' if len(sys_.estimated) == 1 else 'are estimates'}")
-            warn.append(f"{a.name}: the {plane} detects an enemy aircraft by itself out to its marker's range of {j.missile_range / 1000:g} km (an estimate)")
+            warn.append(f"{a.name}: the {plane} detects an enemy aircraft by itself out to its missile's range of {j.missile_range / 1000:g} km (an estimate)")
             base = np.asarray(a.position(t[:1])[0], float)
             for k in range(1, count + 1):
                 jid = -(a.id * 1000 + len(jets) + 1)
@@ -271,10 +271,10 @@ def _battle(p, t, objs, rows, answers, warn):
             X = out["tracks"][i]
             return [float(np.interp(when, t, X[:, k])) for k in range(3)]
         return np.asarray(where[i]).tolist()
-    return dict(events=out["events"], summary=battle.summary(flown, out["objectives"], out["disabled"], out["outcome"], name), disabled={k: [v[0], v[1]] for k, v in out["disabled"].items()},
-                tracks={k: v.tolist() for k, v in out["tracks"].items()}, objectives=out["objectives"], outcome=out["outcome"], names=name, home=home, jets=jets,
+    return dict(events=out["events"], summary=battle.summary(flown, out["targets"], out["killed"], out["outcome"], name), killed={k: [v[0], v[1]] for k, v in out["killed"].items()},
+                tracks={k: v.tolist() for k, v in out["tracks"].items()}, targets=out["targets"], outcome=out["outcome"], names=name, home=home, jets=jets,
                 born=out["born"], flights=[dict(shooter=a, target=b, launch=la, arrive=ar, **{"from": at(a, la), "to": at(b, ar)}) for a, b, la, ar in out["flights"]],
-                markers=[dict(object=k, at=f.at.tolist(), t=f.impact, by=out["disabled"][k][1], when=out["disabled"][k][0]) for k, f in out["falls"].items()])
+                crashes=[dict(object=k, at=f.at.tolist(), t=f.impact, by=out["killed"][k][1], when=out["killed"][k][0]) for k, f in out["crashes"].items()])
 
 
 def _strip_answers(p, t, objs, rows, fight):
@@ -296,14 +296,14 @@ def _strip_answers(p, t, objs, rows, fight):
             hit = np.zeros(len(t), bool)
             if first is not None:
                 hit[first] = True
-            down = fight["disabled"].get(o.id)
+            down = fight["killed"].get(o.id)
             by = down and down[1] in mine
             when = down[0] if by else None
             plane = next((j["plane"] for j in fight["jets"] if down and j["id"] == down[1]), None) if by else None
             sent = [f for f in fight["flights"] if f["shooter"] in mine and f["target"] == o.id]
             why = None
             if first is not None and not by:
-                why = "it was already shut down" if down else "no jet could get there before the run ended" if not fight["born"] else "it left before a jet could meet it"
+                why = "it was already killed" if down else "no jet could get there before the run ended" if not fight["born"] else "it left before a jet could meet it"
             st = defence.states(near, seen, hit, (when if by else None if down or not fight["born"] else False) if first is not None else None, t)
             out.append(dict(object=o.id, item=a.id, state=st, alert=float(t[np.argmax(seen)]) if seen.any() else None, reached=float(t[first]) if first is not None else None,
                             launch=min((f["launch"] for f in sent), default=None), hit=when, at=at_pos(t, fight, o.id, when) if by else None, shots=[], chance=1.0 if by else 0.0,
@@ -407,7 +407,7 @@ def _answers(p, t, objs, rows, warn):
             warn.append(f"{a.name}: the {', '.join(s.estimated)} of {s.name} " + ("is an educated guess" if len(s.estimated) == 1 else "are educated guesses")
                         + (". It is aimed by hand" if s.manual else ""))
         if a.rounds is None and s.ready is None:
-            warn.append(f"{a.name}: no marker count for {s.name}, so it never runs out")
+            warn.append(f"{a.name}: no missile count for {s.name}, so it never runs out")
         if s.kill is None:
             warn.append(f"{a.name}: no kill figure for {s.name}, so every shot that arrives destroys the aircraft")
     if out:
@@ -499,8 +499,8 @@ def actions(p: Project, result, upto=None):
 
 
 def _battle_actions(p, result, t):
-    """Slow parts from the time-ordered pass: the take-off of each responding jet, every marker an aircraft sends and where it
-    lands, and every aircraft's drop. A ground defence's shots are already in `actions` from its answer. Each has a `span`
+    """Slow parts from the time-ordered pass: the take-off of each responding jet, every missile an aircraft fires and where it
+    lands, and every aircraft's crash. A ground defence's shots are already in `actions` from its answer. Each has a `span`
     that ui/director.subject follows: what the camera looks at, from, to and when."""
     b = result.get("battle")
     if not b:
@@ -516,8 +516,8 @@ def _battle_actions(p, result, t):
         who, to = names.get(f["shooter"], "?"), names.get(f["target"], "?")
         span = dict(kind="flight", a=f["from"], b=f["to"], t0=f["launch"], t1=f["arrive"])
         base = dict(item=mine(f["shooter"]), object=mine(f["target"]), shot=None, span=span)
-        out.append(dict(base, t=f["launch"], kind="shot", text=f"{who} sends a marker at {to}"))
-        out.append(dict(base, t=f["arrive"], kind="hit", text=f"{who}'s marker reaches {to}"))
+        out.append(dict(base, t=f["launch"], kind="shot", text=f"{who} fires a missile at {to}"))
+        out.append(dict(base, t=f["arrive"], kind="hit", text=f"{who}'s missile reaches {to}"))
     for j in b.get("jets", []):
         born = get(b.get("born", {}), j["id"])
         X = get(b["tracks"], j["id"])
@@ -525,12 +525,12 @@ def _battle_actions(p, result, t):
             k = int(np.searchsorted(t, born + 15.0))
             out.append(dict(t=float(born), kind="takeoff", item=j["home"], object=j["home"], shot=None, text=f"{j['name']} takes off",
                             span=dict(kind="takeoff", a=list(X[0]), b=list(X[min(k, len(X) - 1)]), t0=float(born), t1=float(born) + 15.0)))
-    for m in b.get("markers", []):
+    for m in b.get("crashes", []):
         X = np.asarray(get(b["tracks"], m["object"]), float)
         a = [float(np.interp(m["when"], t, X[:, c])) for c in range(3)]
-        out.append(dict(t=float(m["when"]), kind="drop", item=mine(m["object"]), object=mine(m["object"]), shot=None,
-                        text=f"{names.get(int(m['object']), '?')} is shut down by {names.get(int(m['by']), '?')} and drops",
-                        span=dict(kind="drop", a=a, b=list(m["at"]), t0=float(m["when"]), t1=float(m["t"]))))
+        out.append(dict(t=float(m["when"]), kind="crash", item=mine(m["object"]), object=mine(m["object"]), shot=None,
+                        text=f"{names.get(int(m['object']), '?')} is killed by {names.get(int(m['by']), '?')} and crashes",
+                        span=dict(kind="crash", a=a, b=list(m["at"]), t0=float(m["when"]), t1=float(m["t"]))))
     return out
 
 
@@ -562,11 +562,11 @@ def events(p: Project, result, upto=None):
             R = defence.reach_of(a)[0]
             if R is not None:
                 edges(d <= R, "enter", "leave", a, o, "weapon reach")
-    shown = {battle.LAUNCHED: "launch", battle.GROUNDED: "shutdown", battle.SCORED: "objective", battle.CLEARED: "cleared", battle.IMPACTED: "hit"}
+    shown = {battle.LAUNCHED: "launch", battle.CRASHED: "kill", battle.STRUCK: "target", battle.DESTROYED: "destroyed", battle.HIT: "hit"}
     home = (result.get("battle") or {}).get("home", {})
     for b in (result.get("battle") or {}).get("events", []):
-        if b["t"] > (t[-1] if len(t) else -1) + 1e-9 or (b["kind"] == battle.IMPACTED and p.item(b["object"]) and p.item(b["object"]).kind != "object"):
-            continue                                                  # an objective's tag is the "objective" mark, once
+        if b["t"] > (t[-1] if len(t) else -1) + 1e-9 or (b["kind"] == battle.HIT and p.item(b["object"]) and p.item(b["object"]).kind != "object"):
+            continue                                                  # a target's strike is the "target" mark, once
         out.append(dict(t=b["t"], kind=shown[b["kind"]], item=home.get(b["item"], b["item"]), object=home.get(b["object"], b["object"]), text=b["text"]))
     for x in result["rows"]:
         o, e, r = (p.item(x[k]) for k in ("object", "emitter", "receiver"))
