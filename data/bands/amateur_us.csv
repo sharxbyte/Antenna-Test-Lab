@@ -1,0 +1,69 @@
+license_class,band,f_low_hz,f_high_hz,section,sharing_97_303
+Technician and above,6 m,50000000,54000000,97.301(a),(a)
+Technician and above,2 m,144000000,148000000,97.301(a),"(a), (k)"
+Technician and above,1.25 m,219000000,220000000,97.301(a),(l)
+Technician and above,1.25 m,222000000,225000000,97.301(a),(a)
+Technician and above,70 cm,420000000,450000000,97.301(a),"(a), (b), (m)"
+Technician and above,33 cm,902000000,928000000,97.301(a),"(a), (b), (e), (n)"
+Technician and above,23 cm,1240000000,1300000000,97.301(a),"(b), (d), (o)"
+Technician and above,13 cm,2300000000,2310000000,97.301(a),"(d), (p)"
+Technician and above,13 cm,2390000000,2450000000,97.301(a),"(d), (e), (p)"
+Technician and above,5 cm,5650000000,5925000000,97.301(a),"(a), (b), (e), (r)"
+Technician and above,3 cm,10000000000,10500000000,97.301(a),"(a), (b), (k)"
+Technician and above,1.2 cm,24000000000,24250000000,97.301(a),"(b), (d), (e)"
+Technician and above,6 mm,47000000000,47200000000,97.301(a),
+Technician and above,4 mm,76000000000,81000000000,97.301(a),"(c), (f), (s)"
+Technician and above,2.5 mm,122250000000,123000000000,97.301(a),"(e), (t)"
+Technician and above,2 mm,134000000000,141000000000,97.301(a),"(c), (f)"
+Technician and above,1 mm,241000000000,250000000000,97.301(a),"(c), (e), (f)"
+Technician and above,above 275 GHz,275000000000,,97.301(a),97.303(f)
+Amateur Extra,2200 m,135700,137800,97.301(b),"(a), (g)"
+Amateur Extra,160 m,1800000,2000000,97.301(b),(a)
+Amateur Extra,630 m,472000,479000,97.301(b),(g)
+Amateur Extra,80 m,3500000,3600000,97.301(b),(a)
+Amateur Extra,75 m,3600000,4000000,97.301(b),(a)
+Amateur Extra,60 m,5351500,5366500,97.301(b),(h)
+Amateur Extra,40 m,7000000,7300000,97.301(b),(i)
+Amateur Extra,30 m,10100000,10150000,97.301(b),(j)
+Amateur Extra,20 m,14000000,14350000,97.301(b),
+Amateur Extra,17 m,18068000,18168000,97.301(b),
+Amateur Extra,15 m,21000000,21450000,97.301(b),
+Amateur Extra,12 m,24890000,24990000,97.301(b),
+Amateur Extra,10 m,28000000,29700000,97.301(b),
+Advanced,2200 m,135700,137800,97.301(c),"(a), (g)"
+Advanced,160 m,1800000,2000000,97.301(c),(a)
+Advanced,630 m,472000,479000,97.301(c),(g)
+Advanced,80 m,3525000,3600000,97.301(c),(a)
+Advanced,75 m,3700000,4000000,97.301(c),(a)
+Advanced,60 m,5351500,5366500,97.301(c),(h)
+Advanced,40 m,7025000,7300000,97.301(c),(i)
+Advanced,30 m,10100000,10150000,97.301(c),(j)
+Advanced,20 m,14025000,14150000,97.301(c),
+Advanced,20 m,14175000,14350000,97.301(c),
+Advanced,17 m,18068000,18168000,97.301(c),
+Advanced,15 m,21025000,21200000,97.301(c),
+Advanced,15 m,21225000,21450000,97.301(c),
+Advanced,12 m,24890000,24990000,97.301(c),
+Advanced,10 m,28000000,29700000,97.301(c),
+General,2200 m,135700,137800,97.301(d),"(a), (g)"
+General,160 m,1800000,2000000,97.301(d),(a)
+General,630 m,472000,479000,97.301(d),(g)
+General,80 m,3525000,3600000,97.301(d),(a)
+General,75 m,3800000,4000000,97.301(d),(a)
+General,60 m,5351500,5366500,97.301(d),(h)
+General,40 m,7025000,7125000,97.301(d),(i)
+General,40 m,7175000,7300000,97.301(d),(i)
+General,30 m,10100000,10150000,97.301(d),(j)
+General,20 m,14025000,14150000,97.301(d),
+General,20 m,14225000,14350000,97.301(d),
+General,17 m,18068000,18168000,97.301(d),
+General,15 m,21025000,21200000,97.301(d),
+General,15 m,21275000,21450000,97.301(d),
+General,12 m,24890000,24990000,97.301(d),
+General,10 m,28000000,29700000,97.301(d),
+Technician (and Novice),80 m,3525000,3600000,97.301(e),(a)
+Technician (and Novice),40 m,7025000,7125000,97.301(e),(i)
+Technician (and Novice),15 m,21025000,21200000,97.301(e),
+Technician (and Novice),10 m,28000000,28500000,97.301(e),
+Technician (and Novice),1.25 m,222000000,225000000,97.301(e),(a)
+Technician (and Novice),23 cm,1270000000,1295000000,97.301(e),"(d), (o)"

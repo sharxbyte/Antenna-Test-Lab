@@ -4,6 +4,19 @@ Every data table in this project. The program reads them, but does not show them
 
 An empty cell means unknown, never zero. Known problems are in [DATA_NOTES.md](../docs/DATA_NOTES.md).
 
+## Bands and rules (United States)
+
+Made from the text of Title 47; see [RESEARCH.md](../docs/RESEARCH.md).
+
+| Table | What it holds | Rows | Main columns |
+|---|---|---|---|
+| [amateur_us.csv](bands/amateur_us.csv) | Amateur bands by licence class, ITU Region 2 | 68 | license_class, band, f_low_hz, f_high_hz, section |
+| [amateur_us_power.csv](bands/amateur_us_power.csv) | Amateur power limits | 15 | band, limit, unit, measured_at, section |
+| [amateur_us_60m_channels.csv](bands/amateur_us_60m_channels.csv) | The four 60 m channels | 4 | center_hz, max_erp_w, max_bandwidth_hz |
+| [services_us.csv](bands/services_us.csv) | Broadcast, personal, unlicensed and cellular services | 36 | service, part, f_low_hz, f_high_hz, limit_summary, source |
+| [rf_exposure_us.csv](rules/rf_exposure_us.csv) | Exposure limits; value = coefficient x f(MHz) to the given power | 10 | exposure, f_low_mhz, e_v_m_coeff, h_a_m_coeff, s_mw_cm2_coeff |
+| [rf_exemption_us.csv](rules/rf_exemption_us.csv) | Exemption by distance and ERP; ERP = coefficient x R2 x f(MHz) to the given power | 5 | f_low_mhz, erp_w_coeff_times_r2, power_of_f |
+
 ## Materials
 
 | Table | What it holds | Rows | Main columns |

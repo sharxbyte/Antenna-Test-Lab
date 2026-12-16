@@ -1,16 +1,19 @@
 # Handoff State
 
-- **Active Goal:** Finish `ROADMAP.md` section 0 (what is left from the 0.1.7.5 requests).
+- **Active goal:** turn this copy of Open RCS and Aerodynamics SimLab into Antenna Test Lab, following `ROADMAP.md` in section order.
+- **Repository:** `origin` is sharxbyte/Antenna-Test-Lab; `upstream` is the RCS program. Do not push antenna work to `upstream`.
 
-## Done (uncommitted)
-- `rcsrange/crash.py` (crash physics), `rcsrange/battle.py` (time-ordered pass, outcome, summary, route fitting), `simulate.fit/_battle/_silence`.
-- New `Item` fields: side, targets, weapon. Controls: range tab, Objects, "Strike game". Timeline markers, key, readout, map drawing.
-- `defence.py` loaders tolerate the stripped CSV columns (game defaults, marked as estimates).
-- `tests/test_battle.py` (8 pass). `tests/` is otherwise deleted in the working tree on purpose (user): do not restore it.
-- `python quiet.py main.py check` passes.
+## Done
 
-- Jets: `Chase` aircraft in `battle.resolve`, built from air strips in `simulate._battle`; strip answers rebuilt in `_strip_answers`. Ring states: Detected yellow, Hit orange, Killed red (`defence.STATES`, `range_tab.RING`, theme keys seen/hit/shutdown).
-- Missile count control added (Item.missiles). 10 tests pass in tests/test_battle.py.
+- Branched from RCS `main` at cf5b507, without the old version tags (a pushed `v*` tag starts a release build).
+- `ROADMAP.md` and `UI.md` rewritten for the antenna goals. No program code has changed yet.
+- Test suite before any change: 13 passed. The tests in `tests/test_battle.py` go when the strike game goes (section 2).
 
 ## Next
-- Roadmap items listed in ROADMAP.md section 0; then commit, build and release (no full pytest possible while tests/ is deleted: ask).
+
+- `ROADMAP.md` section 1, starting with the new identity. Do not install a build before that: it would replace the installed RCS program.
+
+## Know before starting
+
+- There is no `.venv` in this folder, and drive M: had about 1.5 GB free on 2026-12-16.
+- `docs/` holds only `docs.7z`; the notes `CLAUDE.md` points to are inside it.
