@@ -20,7 +20,7 @@ import quiet
 
 ROOT = Path(__file__).parent
 OUT = ROOT / "dist" / "RCSTestRange"
-VERSION = "0.1.7.9"
+VERSION = "0.1.8"
 # only the parts of imagecodecs that elevation maps use
 CODECS = ["_imcd", "_shared", "_shared_cython", "_zlib", "_deflate", "_lzma", "_zstd", "_lerc", "_jpeg", "_numpy"]
 # Left out of the compile, so a build here carries what the GitHub build does: rtree (requirements-wsl.txt), yaml
@@ -317,7 +317,7 @@ def main():
     collect_licences(ROOT / "build" / "licence-check")    # a missing text stops the build here, not after the compile
     native_module()
     cmd = [sys.executable, "-m", "nuitka", "--standalone", "--assume-yes-for-downloads", "--enable-plugin=pyside6",
-           "--msvc=latest", "--windows-console-mode=attach", "--output-dir=build", "--output-filename=RCSTestRange.exe", "--windows-icon-from-ico=data/icon.ico",
+           "--msvc=latest", f"--jobs={os.cpu_count() or 1}", "--windows-console-mode=attach", "--output-dir=build", "--output-filename=RCSTestRange.exe", "--windows-icon-from-ico=data/icon.ico",
            "--include-data-dir=data=data", "--include-package=rcsrange", "--include-package=embreex",
            "--include-package=OCP", "--include-module=rcsrange_native", "--include-module=gmsh", "--include-package=pyopencl", "--include-package-data=pyopencl",
            "--include-module=vtkmodules.vtkRenderingOpenGL2", "--include-module=vtkmodules.vtkRenderingFreeType",

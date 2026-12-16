@@ -54,6 +54,8 @@ class CoverMap:
     x0: float
     y0: float
     credit: str = ""
+    tiles: tuple = ()          # WorldCover squares already read, including open-sea ones that have no file (names, see landcover)
+    total: int = 0             # squares the grid needs altogether; 0 where it is not known (a grid from an older build)
 
     def sample(self, x, y):
         ny, nx = self.k.shape

@@ -14,6 +14,8 @@ jobs:
   windows:
     runs-on: windows-2022
     timeout-minutes: 180
+    env:
+      NUITKA_CACHE_DIR: ${{ github.workspace }}\nuitka-cache       # Nuitka's compiled-object cache (clcache), kept between runs below
     steps:
       - uses: actions/checkout@v4
 
@@ -30,6 +32,28 @@ jobs:
           v=$(python -c "import ast,sys; t=ast.parse(open('build.py').read()); print(next(n.value.value for n in t.body if isinstance(n, ast.Assign) and n.targets[0].id == 'VERSION'))")
           [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME does not match build.py VERSION $v"; exit 1; }
           echo "VERSION=$v" >> "$GITHUB_ENV"
+
+      # A fresh runner has nothing compiled, so every run compiled all 1,200 C files again. clcache keys each file by its content,
+      # so the cache of the last run serves this one: only the files that changed are compiled. A new key per run saves the
+      # updated cache; restore-keys takes the newest earlier one. (The first run after a change to the requirements is cold.)
+      - name: Restore the compiler cache
+        uses: actions/cache@v4
+        with:
+          path: nuitka-cache
+          key: nuitka-${{ runner.os }}-${{ hashFiles('requirements*.txt') }}-${{ github.run_id }}
+          restore-keys: |
+            nuitka-${{ runner.os }}-${{ hashFiles('requirements*.txt') }}-
+            nuitka-${{ runner.os }}-
+
+      - name: Restore the Rust build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('native/Cargo.lock', 'native/src/**') }}
+          restore-keys: cargo-${{ runner.os }}-
 
       - name: Install requirements
         run: |

@@ -40,17 +40,29 @@ def osm_centres(points, most=OSM_BOXES):
     return [tuple(P[inv.ravel() == k].mean(0)) for k in order]
 
 
-def whole_cover(site, half, points, opener=urllib.request.urlopen, progress=None, stop=None, wait=None):
+def cover_n(half):
+    """Samples along each side of the grid over the whole map."""
+    return int(np.clip(2 * half / COVER_STEP, COVER_LEAST, COVER_MOST))
+
+
+def whole_cover(site, half, points, opener=urllib.request.urlopen, progress=None, stop=None, wait=None, have=None, osm_wanted=True, failed=None):
     """(CoverMap over the whole grid, areas, rivers): WorldCover read from the reduced levels of its files over the square
-    of side 2 half, and OpenStreetMap only in a box round each group of places (`osm_centres`)."""
+    of side 2 half, and OpenStreetMap only in a box round each group of places (`osm_centres`).
+
+    The grid is filled one 3 by 3 degree square at a time, nearest the centre first, and what `have` (an earlier grid of the
+    same size) already holds is kept, so a stopped or failed run is continued by running it again. Stopping hands back
+    what was read. areas and rivers are None when OpenStreetMap was not asked for (osm_wanted False) or was stopped before all
+    its boxes were read, which tells install() to leave the earlier ones alone."""
     import time
-    n = int(np.clip(2 * half / COVER_STEP, COVER_LEAST, COVER_MOST))
-    grid = worldcover(site, half, n, opener, progress=lambda x: progress(.8 * x) if progress else None, stop=stop)
+    share = .8 if osm_wanted else 1.0                    # of the bar: the rest is OpenStreetMap
+    grid = worldcover(site, half, cover_n(half), opener, progress=lambda x: progress(share * x) if progress else None, stop=stop, have=have, failed=failed)
+    if not osm_wanted or (stop and stop()):
+        return grid, None, None
     areas, rivers, seen = [], [], set()
     cs = osm_centres(points)
     for i, c in enumerate(cs):
         if stop and stop():
-            raise Cancelled
+            return grid, None, None
         if i:
             (wait or time.sleep)(OSM_PAUSE)
         a, r = osm(site, OSM_MOST / 2, opener, c)
@@ -174,8 +186,13 @@ def classes():
     return out
 
 
-def worldcover(site, half, n=400, opener=urllib.request.urlopen, progress=None, stop=None):
-    """A ground.CoverMap of WorldCover classes over the square of side 2 half round the range's centre."""
+def worldcover(site, half, n=400, opener=urllib.request.urlopen, progress=None, stop=None, have=None, failed=None):
+    """A ground.CoverMap of WorldCover classes over the square of side 2 half round the range's centre.
+
+    It reads one 3 by 3 degree square at a time, nearest the centre first. have: an earlier map of the same size, whose
+    squares are kept and not read again. A square that cannot be read is left out and put in `failed` ({name: why}); stop()
+    ending the run returns what has been read so far. map.tiles names the squares read, map.total how many are needed."""
+    import tifffile
     if site.where() is None:
         raise ValueError("The range has no position: fetch a map or type its latitude and longitude")
     g = np.linspace(-half, half, n)
@@ -184,22 +201,32 @@ def worldcover(site, half, n=400, opener=urllib.request.urlopen, progress=None, 
     lon = (lon + 180) % 360 - 180
     step = 2 * half / (n - 1) / M_PER_DEG
     names = np.array([tile_name(a, b) for a, b in zip(lat.ravel(), lon.ravel())]).reshape(X.shape)
-    raw = np.zeros(X.shape, np.uint8)
-    tiles = sorted(set(names.ravel()))
-    for j, name in enumerate(tiles):
-        if stop and stop():
-            raise Cancelled
-        if progress:
-            progress(j / len(tiles))
-        f = http_file(WORLDCOVER.format(name), opener)
-        if f is None:
-            continue
-        on = names == name
-        raw[on] = read_window(f, step, lat[on], lon[on])
     lut = np.full(256, ground.UNSET, np.uint8)
     for v, i in classes().items():
         lut[v] = i
-    return ground.CoverMap(lut[raw], g[1] - g[0], g[1] - g[0], -half, -half, WORLDCOVER_CREDIT)
+    same = (have is not None and have.k.shape == X.shape and np.isclose(have.x0, -half) and np.isclose(have.dx, g[1] - g[0]) and have.total > 0)
+    cover = have.k.copy() if same else np.full(X.shape, ground.UNSET, np.uint8)
+    done = set(have.tiles) if same else set()
+    tiles = sorted(set(map(str, names.ravel())), key=lambda t: float(np.hypot(X[names == t], Y[names == t]).mean()))
+    todo = [t for t in tiles if t not in done]
+    for j, name in enumerate(todo):
+        if stop and stop():
+            break
+        if progress:
+            progress(j / len(todo))
+        try:
+            f = http_file(WORLDCOVER.format(name), opener)
+            on = names == name
+            if f is not None:
+                cover[on] = lut[read_window(f, step, lat[on], lon[on])]
+        except (OSError, ValueError, tifffile.TiffFileError) as e:        # the square stays unread; the next run tries it again
+            if failed is not None:
+                failed[str(name)] = f"{type(e).__name__}: {e}"
+            continue
+        done.add(name)
+    if progress:
+        progress(1.0)
+    return ground.CoverMap(cover, g[1] - g[0], g[1] - g[0], -half, -half, WORLDCOVER_CREDIT, tuple(sorted(map(str, done))), len(tiles))
 
 
 def osm_query(s, w, n, e):

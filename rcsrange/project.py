@@ -314,7 +314,7 @@ class Project:
         site = {k: v for k, v in asdict(replace(self.site, map=None, cover_grid=None)).items() if k not in ("map", "cover_grid")}
         g = self.site.cover_grid
         if g is not None:
-            site["cover_grid"] = dict(k=put("cover", g.k), dx=g.dx, dy=g.dy, x0=g.x0, y0=g.y0, credit=g.credit)
+            site["cover_grid"] = dict(k=put("cover", g.k), dx=g.dx, dy=g.dy, x0=g.x0, y0=g.y0, credit=g.credit, tiles=list(g.tiles), total=g.total)
         m = self.site.map
         if m is not None:
             site["map"] = dict(q=put("map", m.q), low=m.low, step=m.step, dx=m.dx, dy=m.dy, x0=m.x0, y0=m.y0,
@@ -395,7 +395,7 @@ class Project:
         site = Site(**s)
         if cg:
             from .ground import CoverMap
-            site.cover_grid = CoverMap(np.asarray(A[cg["k"]]), cg["dx"], cg["dy"], cg["x0"], cg["y0"], cg["credit"])
+            site.cover_grid = CoverMap(np.asarray(A[cg["k"]]), cg["dx"], cg["dy"], cg["x0"], cg["y0"], cg["credit"], tuple(cg.get("tiles", ())), cg.get("total", 0))
         if mp:
             site.map = HeightMap(mp["low"] + A[mp["q"]] * mp["step"], mp["dx"], mp["dy"], mp["x0"], mp["y0"], mp["name"], mp["credit"],
                                  mp.get("lat"), mp.get("lon"))

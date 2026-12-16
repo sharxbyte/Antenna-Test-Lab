@@ -506,13 +506,28 @@ class RangeTab(QWidget):
             bs = ([button("Remove last area", lambda: put("cover_strokes", True)(s.cover_strokes[:-1]))] if areas else []) + (
                 [button("Remove last river", lambda: put("strokes", True)(s.strokes[:last[-1]] + s.strokes[last[-1] + 1:]))] if rivers else [])
             P.add(row(*bs))
-        imp = P.add(button("Fetch ground types and water", self.fetch_cover,
-                           "Land cover from ESA WorldCover, and rivers, lakes, woods and buildings from OpenStreetMap, for the range's position"))
+        g = s.cover_grid
+        rest = g is not None and g.total > len(g.tiles)
+        imp = P.add(button(f"Fetch the rest of the ground types ({len(g.tiles)} of {g.total} squares read)" if rest else "Fetch ground types and water", self.fetch_cover,
+                           "Land cover from ESA WorldCover, and rivers, lakes, woods and buildings from OpenStreetMap, for the range's position. "
+                           "It reads one 3-degree square at a time, nearest the centre first, and keeps what it has read if you press Stop"))
         imp.setEnabled(s.where() is not None)
         P.add(label("Sends the names of 3-degree map squares to ESA's open data store, and a box 25 km across round each group of objects "
                     "to the OpenStreetMap Overpass server, only when you press it. Rivers get the depth above." if s.where() is not None
                     else "Set the position under Where, or fetch a map, to fetch ground types.", "muted"))
-        if s.cover_import or s.cover_grid is not None:
+        osm_rivers = [i for i, k in enumerate(s.strokes) if k[0] == "river" and len(k) > 4 and k[4] == "osm"]
+        if s.cover_import or s.cover_grid is not None or osm_rivers:
+            if s.cover_grid is not None:
+                g = s.cover_grid
+                side = dist_text(g.k.shape[1] * g.dx), dist_text(g.k.shape[0] * g.dy)
+                m = s.map.size() if s.map is not None else None
+                small = m is not None and (g.k.shape[1] * g.dx < .98 * m[0] or g.k.shape[0] * g.dy < .98 * m[1])
+                P.add(label(f"Ground types cover {side[0]} by {side[1]}" + (f" of the {dist_text(m[0])} map. Press Fetch ground types again to cover all of it."
+                                                                            if small and not g.total else "."), "warn" if small and not g.total else "muted"))
+                if g.total > len(g.tiles):
+                    P.add(label(f"{len(g.tiles)} of the {g.total} map squares are read so far. The rest is drawn without ground types until you fetch it.", "warn"))
+            P.add(button("Remove imported ground types", self.remove_cover,
+                         "Takes away the ground types, areas and rivers that were fetched. What you drew stays"))
             P.add(label("Imported ground types lie under the ones you draw, so a new import keeps your edits. "
                         + (s.cover_grid.credit + ". " if s.cover_grid is not None else "") + ("© OpenStreetMap contributors." if s.cover_import else ""), "muted"))
         P.add(label("Forest and town hide what is behind them up to their height (10 m, estimated from their roughness). "
@@ -524,9 +539,11 @@ class RangeTab(QWidget):
         m = self.p.site.map                            # the whole map, or the whole grid of the range without one
         half = max(self.p.extent(), (m.size()[0] / 2 if m is not None else 0.0))
         places = [i.pos[:2] for i in self.p.items]
+        osm_done = bool(q.cover_import) or any(k[0] == "river" and len(k) > 4 and k[4] == "osm" for k in q.strokes)
+        failed = {}
 
         def work(prog, stop):
-            return landcover.whole_cover(q, half, places, progress=prog, stop=stop)
+            return landcover.whole_cover(q, half, places, progress=prog, stop=stop, have=q.cover_grid, osm_wanted=not osm_done, failed=failed)
 
         def done(r):
             if self.win.p is not owner:
@@ -536,9 +553,28 @@ class RangeTab(QWidget):
             self.win.touch()
             self.build_site()
             self.draw()
-            self.win.message(f"Ground types fetched over {dist_text(2 * half)}, with {len(r[1])} areas and {len(r[2])} rivers "
-                             f"from OpenStreetMap round the objects (boxes {dist_text(landcover.OSM_MOST)} across). " + landcover.OSM_CREDIT)
+            g = self.p.site.cover_grid
+            left = g.total - len(g.tiles)
+            words = [f"Ground types: {len(g.tiles)} of {g.total} map squares read over {dist_text(2 * half)}"]
+            if r[1] is not None:
+                words.append(f"{len(r[1])} areas and {len(r[2])} rivers from OpenStreetMap round the objects (boxes {dist_text(landcover.OSM_MOST)} across)")
+            if failed:
+                words.append("not read: " + "; ".join(f"{k} ({v})" for k, v in sorted(failed.items())))
+            if left:
+                words.append("press Fetch again to read the rest, nearest the centre first")
+            self.win.message(". ".join(words) + ". " + landcover.OSM_CREDIT, "warn" if failed else None)
         self.win.start(work, done, "Fetching ground types")
+
+    def remove_cover(self):
+        """Take away what Fetch ground types brought (the WorldCover grid, the OpenStreetMap areas and rivers). Hand-drawn ones stay."""
+        site = self.p.site
+        self.win.begin("Remove imported ground types")
+        site.cover_grid, site.cover_import = None, []
+        site.strokes = [k for k in site.strokes if not (k[0] == "river" and len(k) > 4 and k[4] == "osm")]
+        self.win.touch()
+        self.build_site()
+        self.draw()
+        self.win.message("Imported ground types removed. What you drew was kept")
 
     def finish_river(self):
         pts, self.drawing = [list(map(float, q)) for q in self.drawing], []
