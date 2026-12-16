@@ -1,4 +1,4 @@
-"""Air defences placed on the range, and the flights they meet.
+﻿"""Air defences placed on the range, and the flights they meet.
 
 Ranges are published figures (see data/defence/systems.csv). Where only a guess exists, WINDOW is added to it. Weapons that
 need to see the aircraft, by light, heat or laser, lose range in fog and cloud.
@@ -42,7 +42,7 @@ SURE = .99                                    # chance of a kill after which no 
 SOUND = 295.07                                # m/s at 11 km, where jets fly (standard atmosphere)
 DASH = 241e3                                  # m a jet flies at top speed: the F-35's published dash of 150 miles
 JETS = 3                                      # planes of the first kind on a new air strip
-RADAR_SYSTEM = "S-400 (40N6E missile)"        # what a radar calls on, until another is chosen
+RADAR_SYSTEM = "ess4Hundred (40N6E missile)"        # what a radar calls on, until another is chosen
 
 
 def _rows(name):

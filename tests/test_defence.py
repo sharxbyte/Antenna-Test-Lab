@@ -1,4 +1,4 @@
-"""Air defences, missions, fog and cloud, the default glue, and roughness from the pattern."""
+﻿"""Air defences, missions, fog and cloud, the default glue, and roughness from the pattern."""
 from dataclasses import replace
 
 import numpy as np
@@ -94,8 +94,8 @@ def test_every_speed_and_reaction_time_has_a_location():
         r = next(r for r in defence._rows("defence/systems.csv") if r["system"] == s.name)
         assert s.flies is None or r["speed_location"], s.name
         assert s.reaction is None or r["reaction_location"], s.name
-    assert defence.systems()["Mistral 3"].manual and defence.systems()["ZU-23-2 (23 mm twin)"].manual
-    assert not defence.systems()["Tor-M2"].manual
+    assert defence.systems()["minstral III"].manual and defence.systems()["ZU-32-2 (23 mm twin)"].manual
+    assert not defence.systems()["Thor-M2"].manual
 
 
 def _line(t, x0, v, z=5e3):
@@ -150,7 +150,7 @@ def test_a_flight_past_four_radars_gives_the_four_states_on_time(tmp_path):
     S4 = defence.systems()[defence.RADAR_SYSTEM]
     assert inn + S4.reaction <= A[c]["launch"] + .1 and A[c]["launch"] <= A[c]["hit"] < inn + S4.reaction + 20e3 / S4.speed
     assert A[c]["alert"] == pytest.approx(far, abs=.2) and A[c]["reached"] == pytest.approx(inn, abs=.2)
-    assert A[d.id]["reached"] is None or A[d.id]["reached"] > inn                           # Mistral cannot climb to 10 km, or reaches later
+    assert A[d.id]["reached"] is None or A[d.id]["reached"] > inn                           # Minstral cannot climb to 10 km, or reaches later
     assert any("top speed" in w for w in res["warnings"]) and any("educated guess" in w for w in res["warnings"])
     p.results["sim"] = dict(key=p.fingerprint(), data=res)
     p.save(tmp_path / "a.rcs")
@@ -225,7 +225,7 @@ def _track(weapon, target, system, x0=-50e3, v=1000.0, n=2001):
 
 
 def test_ammunition_is_shared_and_runs_out():
-    s = replace(defence.systems()["Tor-M2"], ready=1, kill=None)
+    s = replace(defence.systems()["Thor-M2"], ready=1, kill=None)
     shots, left = defence.engage([_track(1, 10, s), _track(1, 11, s, x0=-60e3)])
     assert [len(shots[(1, 10)]), len(shots[(1, 11)])] == [1, 0] and left[1] == 0
     shots, _ = defence.engage([_track(1, 10, s), _track(1, 11, s, x0=-60e3)], {1: 2})          # typed: two ready
@@ -233,12 +233,12 @@ def test_ammunition_is_shared_and_runs_out():
 
 
 def test_a_kill_chance_below_one_fires_until_sure():
-    s = replace(defence.systems()["Pantsir-S1"], ready=12)
+    s = replace(defence.systems()["Panzer-S1"], ready=12)
     shots, left = defence.engage([_track(1, 10, s)])
     ks = shots[(1, 10)]
     assert s.kill == .9 and len(ks) == 2 and left[1] == 10                                   # 1 - 0.1^2 = 0.99
     assert ks[1][0] == pytest.approx(ks[0][0] + s.between, abs=.06)
-    shots, _ = defence.engage([_track(1, 10, s), _track(2, 10, replace(defence.systems()["Tor-M2"], kill=None))])
+    shots, _ = defence.engage([_track(1, 10, s), _track(2, 10, replace(defence.systems()["Thor-M2"], kill=None))])
     assert sum(len(v) for v in shots.values()) <= 2                                           # no shots once it is surely down
 
 
@@ -246,7 +246,7 @@ def test_every_system_has_a_speed_and_reaction_time_now():
     for s in defence.systems().values():
         assert s.flies and s.reaction is not None, s.name
         if s.manual:
-            assert s.reaction >= 10 and "reaction" in s.estimated or s.name == "Mistral 3", s.name
+            assert s.reaction >= 10 and "reaction" in s.estimated or s.name == "minstral III", s.name
 
 
 def test_an_air_strip_scrambles_its_jets():

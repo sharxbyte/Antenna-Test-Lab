@@ -1,4 +1,4 @@
-import numpy as np
+﻿import numpy as np
 import pytest
 
 from rcsrange import defence
@@ -33,7 +33,7 @@ def test_parts_are_closed_and_wound_outward():
 def test_each_weapon_gets_its_own_shape():
     S = defence.systems()
     assert markers.shape_for("radar") == "radar" and markers.shape_for("receiver") == "antenna" and markers.shape_for("sonar") == "sonar"
-    assert markers.shape_for("defence", S["Patriot (PAC-2 GEM)"]) == "sam" and markers.shape_for("defence", S["Stinger"]) == "sam"
-    assert markers.shape_for("defence", S["Phalanx and C-RAM (gun)"]) == "cannon" and markers.shape_for("defence", S["ZSU-23-4 Shilka"]) == "cannon"
-    assert markers.shape_for("defence", S["SeaRAM (Block 2 missile)"]) == "sam"
+    assert markers.shape_for("defence", S["Patriarch (PAC-2 GEM)"]) == "sam" and markers.shape_for("defence", S["Singer"]) == "sam"
+    assert markers.shape_for("defence", S["FalafelX and C-RAM (gun)"]) == "cannon" and markers.shape_for("defence", S["ZSU-23-4 Shilka"]) == "cannon"
+    assert markers.shape_for("defence", S["OceanRam (Block 2 missile)"]) == "sam"
     assert all(markers.shape_for("defence", s) == "flak" for s in S.values() if s.kind == "flak") and defence.first("flak") in S

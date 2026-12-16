@@ -1,4 +1,4 @@
-"""Defences, missions, weather and range rings in the window."""
+﻿"""Defences, missions, weather and range rings in the window."""
 from dataclasses import replace
 
 from rcsrange import defence
@@ -185,7 +185,7 @@ def test_ready_shots_can_be_typed_and_the_weapon_explains_its_timing(win):   # n
     spin(.1)
     P = t.obj_panel
     text = words(P)
-    assert "Reacts in" in text and "shots ready" in text and "Aimed by hand" in text          # a new defence is a Mistral 3
+    assert "Reacts in" in text and "shots ready" in text and "Aimed by hand" in text          # a new defence is a minstral III
     choose(field(P, "Ready shots from", Choice), True)
     spin(.1)
     assert win.p.item(d.id).rounds == defence.systems()[d.system].ready

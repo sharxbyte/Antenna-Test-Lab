@@ -1,4 +1,4 @@
-# Roadmap
+﻿# Roadmap
 
 ## 0. Requests for 0.1.7.5
 
@@ -31,7 +31,7 @@ From the user, 2026-12-15. Steps 1 (no process outlives the program) and 9 (zoom
   - Every aircraft belongs to a side: player or defender. Responding units are defenders and follow a real track from their airfield toward their objective, so they can be user-designated, drop, and leave a marker.
   - Each aircraft carries a "user-designated marker" profile and a remaining count. It launches once the other aircraft is detected and inside "user-designated marker" range. Detection comes from any friendly sensor or its own sensor if equipped *(proposed)*.
   - An arriving "user-designated marker" "shuts down" the selected aircraft. Earliest arrival resolves first, and simultaneous in-flight tags can "shut down" both aircraft.
-  - Values: published air-to-air specs first, starting from [interceptors.csv](data/defence/interceptors.csv) (AIM-120D: 130 km, Mach 4). Where none is published, fall back to man-portable specs from [systems.csv](data/defence/systems.csv) (Stinger, Igla-S, Mistral 3), marked as estimates.
+  - Values: published air-to-air specs first, starting from [interceptors.csv](data/defence/interceptors.csv) (SLAM-RAAM-X: 130 km, Mach 4). Where none is published, fall back to man-portable specs from [systems.csv](data/defence/systems.csv) (Singer, Igloos, minstral III), marked as estimates.
   - *Test:* longer-range munitions win head-on, equal ones "shut down" both, and an aircraft with zero count does not launch.
 - [ ] **5. Tag designated objectives in order of operations.** One or more aircraft can be assigned range objectives in a chosen order. *Now: aircraft only fly a route.*
   - Each aircraft has its own ordered queue, empty initially. Objectives are selected on the map or from a list of range entities (sensors, receivers, emplacements, airfields, other props), and can be reordered or removed. The map shows order of operations numbers.
@@ -54,7 +54,7 @@ From the user, 2026-12-15. Steps 1 (no process outlives the program) and 9 (zoom
 - Staying active means not being disabled before the run ends. An aircraft with no objectives receives only its status (disabled, cleared, or undetected) and does not affect the group result *(proposed)*.
 - *Test:* cover every cell of the table.
 - [ ] **8. Clear status indicators.** Tag, Cleared, and other states must be readable at a glance. *Now: Tag and Detected share red, and Cleared and Passed share green (`range_tab.RING`); labels omit who was tagged or cleared; the timeline lacks markers for launch, tag, or clear (`widgets.MARKS`).*
-  - Each state uses a distinct color, icon, and plain label naming the aircraft and "user-designated marker", for example "Aircraft 1 disabled by S-400 at 2:14". Rings, strips, timeline markers, legend, and readout use the same states.
+  - Each state uses a distinct color, icon, and plain label naming the aircraft and "user-designated marker", for example "Aircraft 1 disabled by ess4Hundred at 2:14". Rings, strips, timeline markers, legend, and readout use the same states.
   - Show one overall status per aircraft rather than only per "user-designated marker", with scenario results placed above them.
   - Add timeline markers for "user-designated marker" launch, aircraft tag, grounded, cleared, and objective tag. An aircraft tag and an objective tag must look distinct.
 ```[cite: 1]
