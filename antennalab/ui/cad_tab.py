@@ -6,19 +6,25 @@ from copy import deepcopy
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import QFileDialog, QInputDialog, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFileDialog, QInputDialog, QLineEdit, QSplitter, QVBoxLayout, QWidget
 
-from .. import cad, params, sketch
+import csv
+
+from .. import cad, params, sketch, windload
+from ..const import data_dir
+from ..materials import library
 from ..antennas import Design
 from . import common, theme
 from .common import Formula, Later, Tab
 from .design_tab import metals
 from .plots import ticks
 from .view3d import View3D
-from .widgets import Choice, Tabs, button, check, documents, label, remember, row
+from .widgets import Choice, Number, Tabs, button, check, documents, label, remember, row
 
 TOOLS = [("Choose", "pick", "Click points and lines, then use the buttons under the drawing. Drag a point to move it"), ("Line", "line", "Click from point to point. Esc or right click ends"),
-         ("Rectangle", "rect", "Click two corners"), ("Circle", "circle", "Click the middle, then the rim"), ("Arc", "arc", "Click the middle, the start, then the end; it turns left"), ("Point", "point", "Click to put a point")]
+         ("Rectangle", "rect", "Click two corners"), ("Circle", "circle", "Click the middle, then the rim"), ("Arc", "arc", "Click the middle, the start, then the end; it turns left"),
+         ("Polygon", "polygon", "Click the middle, then a corner. The number of sides is set under the sketch"), ("Slot", "slot", "Click the two centres, then a point on the rim"),
+         ("Spline", "spline", "Click the points it passes through; right click or Enter ends it"), ("Point", "point", "Click to put a point")]
 
 
 class Canvas(QWidget):
@@ -30,7 +36,7 @@ class Canvas(QWidget):
         self.setMinimumSize(300, 240)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.s, self.sel, self.tool, self.got, self.at = None, [], "pick", [], None
+        self.s, self.sel, self.tool, self.got, self.at, self.sides = None, [], "pick", [], None, 6
         self.k, self.mid, self.state, self.drag, self.pan, self.unit = 2.0, np.zeros(2), None, None, None, "m"
 
     def set(self, s, fit=False):
@@ -115,6 +121,13 @@ class Canvas(QWidget):
             elif self.tool == "circle" or self.tool == "arc" and len(g) == 1:
                 r = np.hypot(g[0].x() - self.at.x(), g[0].y() - self.at.y())
                 p.drawEllipse(g[0], r, r)
+            elif self.tool == "spline":
+                p.drawPolyline(QPolygonF(g + [self.at]))
+            elif self.tool == "polygon":
+                c, a = self.back(self.at), self.got[0]
+                r, t0 = np.linalg.norm(c - a), np.arctan2(*(c - a)[::-1])
+                pts = [QPointF(*self.to(a + r * np.array([np.cos(t0 + 2 * np.pi * k / self.sides), np.sin(t0 + 2 * np.pi * k / self.sides)]))[0]) for k in range(self.sides + 1)]
+                p.drawPolyline(QPolygonF(pts))
             else:
                 p.drawLine(g[-1] if self.tool == "line" else g[0], self.at)
             if self.tool in ("line", "circle", "arc"):
@@ -164,6 +177,7 @@ class Canvas(QWidget):
         if self.s is None:
             return
         if e.button() == Qt.MouseButton.RightButton:
+            self._end_spline()
             self.got = []
             self.update()
             return
@@ -210,6 +224,27 @@ class Canvas(QWidget):
                     s.circle(pt(a), float(np.linalg.norm(b - a)))
                 self.got = []
                 self.changed.emit()
+        elif self.tool == "polygon":
+            self.got.append(np.array(q))
+            if n == 2:
+                c, a = self.got
+                if np.linalg.norm(a - c) > 1e-9:
+                    s.polygon(*c, *a, self.sides)
+                self.got = []
+                self.changed.emit()
+        elif self.tool == "slot":
+            self.got.append(np.array(q))
+            if n == 3:
+                a, b, m = self.got
+                u = b - a
+                L = np.linalg.norm(u)
+                r = abs(u[0] * (m - a)[1] - u[1] * (m - a)[0]) / L if L > 1e-9 else 0.0
+                if L > 1e-9 and r > 1e-9:
+                    s.slot(*a, *b, float(r))
+                self.got = []
+                self.changed.emit()
+        elif self.tool == "spline":
+            self.got.append(np.array(q))
         elif self.tool == "arc":
             self.got.append(np.array(q))
             if n == 3:
@@ -249,8 +284,17 @@ class Canvas(QWidget):
         self.mid += q - self.back(e.position())
         self.update()
 
+    def _end_spline(self):
+        if self.tool == "spline" and len(self.got) >= 3 and self.s is not None:
+            self.s.spline([self.s.point(*q, 1e-6) for q in self.got])
+            self.got = []
+            self.changed.emit()
+
     def keyPressEvent(self, e):
-        if e.key() == Qt.Key.Key_Escape:
+        if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.tool == "spline":
+            self._end_spline()
+            self.update()
+        elif e.key() == Qt.Key.Key_Escape:
             self.got, self.sel = [], []
             self.picked.emit()
             self.update()
@@ -281,6 +325,7 @@ class CadTab(Tab):
         v.setSpacing(0)
         for x in (self.tools, self.canvas, self.rule_box):
             v.addWidget(x, 1 if x is self.canvas else 0)
+        self.view.clicked.connect(self._picked3d)
         s = QSplitter(Qt.Orientation.Vertical)
         s.addWidget(w)
         s.addWidget(self.view)
@@ -291,6 +336,8 @@ class CadTab(Tab):
     def __init__(self, app):
         super().__init__(app)
         self.cur, self.feat, self.shape, self.fit, self.size = 0, 0, None, True, 1.0
+        self.picking, self.mesh = None, None              # "sketch" or "shell" while waiting for a face to be clicked; the solid's triangles in m
+        self.ghost = True                                  # the chosen antenna's wires drawn faintly, to see what must be held and kept clear
         self.later = Later(self, self.solve, 250)
         self.warn, self.about = label("", "warn"), label("", "muted")
 
@@ -313,12 +360,13 @@ class CadTab(Tab):
         p.reset()
         p.add(label(f"Dimensions may use the sizes of the chosen antenna, {d.name}: " + (", ".join(list(d.params)[:8]) or "none yet") + ", f and wavelength", "muted"))
         p.head("Sketches")
-        p.add(button("New sketch", self._new_sketch))
+        p.add(row(button("New sketch", self._new_sketch), button("New sketch on a face", lambda: self._pick("sketch"), "Then click a flat face of the solid in the 3D picture"), stretch=True))
         s = self.sk
         if s:
             p.add(Choice([(x.name, i) for i, x in enumerate(b.sketches)], self.cur, lambda i: (setattr(self, "cur", i), self.refresh(), self.canvas.set(self.sk, True))))
             p.field("Lies on", Choice([(f"{k} ({'xyz'[int(np.argmax(u))]}{'xyz'[int(np.argmax(v))]})", k) for k, (u, v) in sketch.PLANES.items()], s.plane, lambda v: self._sk("plane", v)))
             p.field("Moved out by", Formula(s.offset, lambda v: self._sk("offset", v), self.known, "Away from the plane through the middle", True, self.app.unit))
+            p.field("Polygon sides", Number(self.canvas.sides, "", 1, 3, 60, 0, 1, lambda v: setattr(self.canvas, "sides", int(v))))
             p.add(row(button("Rename", self._rename), button("Delete", self._drop_sketch), stretch=True))
             p.head("Wires from this sketch")
             self.radius = getattr(self, "radius", "1 mm")
@@ -336,6 +384,30 @@ class CadTab(Tab):
                 self._feature(p, i, f)
         if b.features:
             p.add(row(button("Save STEP", lambda: self._save("step")), button("Save STL", lambda: self._save("stl"), "Triangles in millimetres, for 3D printing"), stretch=True))
+        p.head("Parts: what holds the antenna")
+        p.add(label("The antenna's own wires, feed lines and matching belong in Antenna design. Here: masts, booms, brackets, enclosures. "
+                    "Each step above works on one part; each part has a material for its strength and weight, and a coating for the radio.", "muted"))
+        mats = [("Choose a material", "")] + [(n, n) for n in windload.structural()] + [(f"Hardware store: {h['name']}", "hw:" + h["name"]) for h in hardware()]
+        coats = [("No coating", "")] + [(n, n) for n in sorted(library())]
+        for j, q in enumerate(b.parts):
+            name = QLineEdit(q["name"])
+            name.editingFinished.connect(lambda q=q, w=name: w.text().strip() and w.text().strip() != q["name"] and self._part(q, "name", w.text().strip()))
+            p.field(f"Part {j + 1}", row(name,
+                                         *([button("×", lambda j=j: self._drop_part(j), "Remove this part")] if len(b.parts) > 1 else [])))
+            p.field("Made of", Choice(mats, q.get("preset") and "hw:" + q["preset"] or q["material"], lambda v, q=q: self._material(q, v)))
+            if q.get("preset"):
+                h = next((x for x in hardware() if x["name"] == q["preset"]), None)
+                if h:
+                    size = ", ".join(f"{t} {float(h[k]):g} mm" for k, t in (("outside_mm", "outside"), ("wall_mm", "wall"), ("width_mm", "width")) if h[k])
+                    p.add(label(f"{h['material']}. {size}. {h['use']}. {h['status']}", "warn" if "estimated" in h["status"] else "muted"))
+            p.field("Coating", row(Choice(coats, q["coating"], lambda v, q=q: self._part(q, "coating", v)),
+                                   Formula(q["coat"], lambda v, q=q: self._part(q, "coat", v), self.known, "Thickness of the coating", True, self.app.unit)))
+            p.field("Held", Choice([("At its lower end", "low"), ("At its upper end", "high"), ("At its middle", "middle")], q["held"], lambda v, q=q: self._part(q, "held", v)))
+            p.add(check("It carries the antenna", q["carries"], lambda v, q=q: self._part(q, "carries", v), "Its free end bears the antenna's weight and wind: used by Wind Load"))
+        p.add(button("Add a part", lambda: (b.parts.append(sketch.new_part(f"Part {len(b.parts) + 1}")), self._edited(True))))
+        p.head("Picture")
+        p.add(check(f"Show {d.name} as a ghost", self.ghost, lambda v: (setattr(self, "ghost", v), self.solve()),
+                    "Its wires drawn faintly where the antenna sits, in its own coordinates, so mounts keep clear of them"))
         side = self.side
         side.reset()
         side.head("Problems")
@@ -373,10 +445,97 @@ class CadTab(Tab):
             else:
                 w = Formula(v, lambda x, k=k: self._put(f, k, x), self.known, "0: solid" if k == "wall" else "", k not in ("angle", "count"), self.app.unit)
             p.field(words[k], w)
+        if len(self.body.parts) > 1:
+            p.field("Part", Choice([(q["name"], j) for j, q in enumerate(self.body.parts)], f.get("part", 0), lambda x: self._put(f, "part", x)))
+        if f["kind"] == "shell":
+            p.add(row(label(f"{len(f['faces'])} face(s) left open", "muted", False), button("Open a face", lambda: self._pick("shell"), "Then click the face in the 3D picture"),
+                      *([button("Close them all", lambda: self._put(f, "faces", []))] if f["faces"] else []), stretch=True))
         up, down = button("Earlier", lambda: self._swap(i, i - 1)), button("Later", lambda: self._swap(i, i + 1))
         up.setEnabled(i > 0)
         down.setEnabled(i < len(self.body.features) - 1)
         p.add(row(up, down, button("Delete", lambda: (self.body.features.pop(i), self._edited(True))), stretch=True))
+
+    def _pick(self, what):
+        if self.mesh is None:
+            self.app.say("Build a solid first: the face is clicked on it", True)
+            return
+        self.picking = what
+        self.app.say("Click a face of the solid in the 3D picture")
+
+    def _hit(self, pos):
+        """Where a click meets the solid, in mm, or None (Moller-Trumbore against every triangle)."""
+        o, d = self.view.ray(pos)
+        V, F = self.mesh
+        a, b, c = V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]
+        e1, e2 = b - a, c - a
+        h = np.cross(d, e2)
+        det = (e1 * h).sum(1)
+        ok = np.abs(det) > 1e-15
+        inv = np.where(ok, 1 / np.where(ok, det, 1), 0)
+        t_ = o - a
+        u = (t_ * h).sum(1) * inv
+        q = np.cross(t_, e1)
+        v = (q @ d) * inv
+        t = (e2 * q).sum(1) * inv
+        good = ok & (u >= 0) & (v >= 0) & (u + v <= 1) & (t > 0)
+        if not good.any():
+            return None
+        return (o + d * t[good].min()) * 1000
+
+    def _picked3d(self, pos, mods):
+        what, self.picking = self.picking, None
+        if what is None or self.mesh is None:
+            return
+        hit = self._hit(pos)
+        if hit is None:
+            self.app.say("That click missed the solid", True)
+            return
+        if what == "shell":
+            f = self.body.features[self.feat]
+            f["faces"].append([float(x) for x in hit])
+            self._edited(True)
+            return
+        parts, _ = self.body.solids(self.known())
+        best = min(((self._gap(q["shape"], hit), q) for q in parts), key=lambda z: z[0], default=None)        # the part whose solid the click touched
+        if best is None:
+            return
+        try:
+            self.body.sketch_on(best[1]["part"], cad.nearest_face(best[1]["shape"], hit), len(self.body.features), best[1]["shape"])
+        except ValueError as e:
+            self.app.say(str(e), True)
+            return
+        self.cur = len(self.body.sketches) - 1
+        self.canvas.k, self.canvas.mid = 1.0, np.zeros(2)
+        self.tools.set(1)
+        self._edited(True)
+        self.app.say("Sketch on that face: draw on it above")
+
+    @staticmethod
+    def _gap(shape, point):
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+        from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+        from OCP.gp import gp_Pnt
+        return BRepExtrema_DistShapeShape(BRepBuilderAPI_MakeVertex(gp_Pnt(*map(float, point))).Vertex(), shape).Value()
+
+    def _part(self, q, k, v):
+        q[k] = v
+        self._edited(k == "carries")
+
+    def _material(self, q, v):
+        if v.startswith("hw:"):
+            h = next(x for x in hardware() if x["name"] == v[3:])
+            q["material"], q["preset"] = h["material"], h["name"]
+        else:
+            q["material"] = v
+            q.pop("preset", None)
+        self._edited(True)
+
+    def _drop_part(self, j):
+        b = self.body
+        del b.parts[j]
+        for f in b.features:
+            f["part"] = 0 if f.get("part", 0) == j else f.get("part", 0) - (f.get("part", 0) > j)
+        self._edited(True)
 
     def _buttons(self):
         """The rules that fit what is chosen, and nothing else."""
@@ -616,6 +775,7 @@ class CadTab(Tab):
             P = np.array([x for a, b, _ in q for x in (a, b)]) / 1000
             size = max(size, float(np.abs(P).max()))
             v.lines(f"sketch{k}", P, np.arange(len(P)).reshape(-1, 2), "s1", 3 if k == self.cur else 1.5, front="near")
+        self.mesh = (np.asarray(m[0], float), np.asarray(m[1], int)) if m else None
         if m:
             v.mesh("solid", m[0], m[1], "mesh")
             v.lines("solid_edges", m[0], m[2], "edge", 1.5)
@@ -624,8 +784,29 @@ class CadTab(Tab):
             self.about.setText(f"{' × '.join(self.length(float(x) / 1000) for x in ext)}, {vol / 1000:,.4g} cm³. In aluminium {vol * 2.7e-6:.3g} kg")
         else:
             self.about.setText("")
+        v.remove("ghost")
+        if self.ghost:
+            try:
+                m = self.p.design.model()
+                P = np.array([q for w in m.wires for q in (w.a, w.b)], float)
+                v.lines("ghost", P, np.arange(len(P)).reshape(-1, 2), "s2", 2, .35, front="near")
+                size = max(size, float(np.abs(P).max()))
+            except ValueError:
+                pass                                     # an antenna that cannot be built shows its problem in Antenna design
         common.grid(v, size * 1.3)
         if self.fit or not .25 < size / self.size < 4:             # first time, or the part is of quite another size now
             v.look((0, 0, 0), size * 4)
             self.fit, self.size = False, size
         v.redraw()
+
+
+def hardware():
+    """Rows of data/materials/hardware_store.csv: hardware-store finds, each the material it is made of and its nominal size."""
+    global _HW
+    if _HW is None:
+        with open(data_dir() / "materials" / "hardware_store.csv", encoding="utf-8", newline="") as f:
+            _HW = list(csv.DictReader(f))
+    return _HW
+
+
+_HW = None

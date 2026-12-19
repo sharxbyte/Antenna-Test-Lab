@@ -38,14 +38,26 @@ def table():
     return sorted(out, key=_order)
 
 
+def span(low, high=None):
+    """A range of frequencies with its unit, such as "14 to 14.35 MHz"."""
+    top = high or low
+    k, u = (1e9, "GHz") if top >= 1e9 else (1e6, "MHz") if top >= 1e6 else (1e3, "kHz")
+    return f"{low / k:.6g} to {high / k:.6g} {u}" if high and high != low else f"{top / k:.6g} {u}"
+
+
+def title(b, service=True):
+    """A band's name with its range: "Amateur: 20 m (14 to 14.35 MHz)"."""
+    return (f"{b['service']}: " if service and b["name"] else "") + f"{b['name'] or b['service']} ({span(b['low'], b['high'])})"
+
+
 def services():
     s = sorted({b["service"] for b in table()})
     return ["Amateur"] + [x for x in s if x != "Amateur"]
 
 
 def at(f):
-    """Bands that hold a frequency."""
-    return [b for b in table() if b["low"] <= f <= b["high"]]
+    """Bands that hold a frequency, the widest first: a whole band before the segments inside it (2 m before its satellite part)."""
+    return sorted((b for b in table() if b["low"] <= f <= b["high"]), key=lambda b: (b["low"] - b["high"], _order(b)))
 
 
 def amateur_power(f):

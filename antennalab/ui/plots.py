@@ -171,6 +171,113 @@ class XYPlot(QWidget):
         self.update()
 
 
+class SmithChart(QWidget):
+    """Reflection coefficient Γ = (Z − Z0)/(Z + Z0) on the standard Smith chart, one trace per series against frequency.
+    Each series is (name, f in Hz, Z in Ω, Z0 in Ω, colour key, dash). The first series is the antenna now: its frequency
+    `mark` gets a dot, and the mouse reads the nearest point of it. Right of centre is high resistance; above the axis, inductive."""
+    R = (0.0, .2, .5, 1.0, 2.0, 5.0)
+    X = (.2, .5, 1.0, 2.0, 5.0)
+
+    def __init__(self, height=300):
+        super().__init__()
+        self.setMinimumHeight(height)
+        self.setMouseTracking(True)
+        self.series, self.mark, self.mouse = [], None, None
+
+    def set(self, series, mark=None):
+        self.series, self.mark = series, mark
+        self.update()
+
+    def _frame(self):
+        r = (min(self.width(), self.height() - 40) - 20) / 2
+        return self.width() / 2, 20 + r, max(r, 10)
+
+    @staticmethod
+    def gamma(z, z0):
+        z = np.asarray(z, complex)
+        return (z - z0) / (z + z0)
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        cx, cy, R = self._frame()
+        P = lambda g: QPointF(cx + g.real * R, cy - g.imag * R)
+        disc = QPainterPath()
+        disc.addEllipse(QPointF(cx, cy), R, R)
+        p.setPen(QPen(theme.q("line"), 1))
+        p.setClipPath(disc)
+        for r in self.R:                             # circles of constant resistance
+            c, rad = r / (1 + r), 1 / (1 + r)
+            p.drawEllipse(P(complex(c, 0)), rad * R, rad * R)
+        for x in self.X:                             # arcs of constant reactance, above and below
+            for s in (1, -1):
+                p.drawEllipse(P(complex(1, s / x)), R / x, R / x)
+        p.drawLine(QPointF(cx - R, cy), QPointF(cx + R, cy))
+        p.setPen(QPen(theme.q("text"), 1, Qt.PenStyle.DashLine))      # SWR 2: |Γ| = 1/3
+        p.drawEllipse(QPointF(cx, cy), R / 3, R / 3)
+        p.setClipping(False)
+        p.setPen(QPen(theme.q("muted"), 1))
+        p.drawEllipse(QPointF(cx, cy), R, R)
+        for r in self.R[1:]:
+            g = self.gamma(r, 1.0)
+            p.drawText(QRectF(P(complex(g, 0)).x() - 24, cy + 2, 24, 14), RIGHT, f"{r:g}")
+        for x in self.X:
+            for s in (1, -1):
+                g = complex(self.gamma(complex(0, s * x), 1.0))
+                q = P(g * 1.07)
+                p.drawText(QRectF(q.x() - 20, q.y() - 7, 40, 14), CENTER, f"{s * x:+g}")
+        p.setPen(theme.q("muted"))
+        p.drawText(QRectF(0, cy + R + 4, self.width(), 16), CENTER, "Dashed circle: SWR 2. Numbers: R and X over Z0. Above the axis: inductive")
+        at = 6
+        for k, s in enumerate(self.series):
+            name, f, z, z0, col, dash = s
+            g = self.gamma(z, z0)
+            if len(g) > 1:
+                path = QPainterPath(P(g[0]))
+                for v in g[1:]:
+                    path.lineTo(P(v))
+                p.setPen(QPen(theme.q(col), 2, DASH[dash]))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawPath(path)
+                p.setBrush(theme.q(col))                # first frequency: a square, so the way of rising frequency can be read
+                q0 = P(g[0])
+                p.drawRect(QRectF(q0.x() - 3, q0.y() - 3, 6, 6))
+            if len(self.series) > 1:
+                p.setPen(QPen(theme.q(col), 2, DASH[dash]))
+                p.drawLine(QPointF(at, 10), QPointF(at + 20, 10))
+                p.setPen(theme.q("text"))
+                p.drawText(QPointF(at + 24, 14), name)
+                at += 34 + p.fontMetrics().horizontalAdvance(name)
+        if not self.series:
+            return
+        name, f, z, z0, col, _ = self.series[0]
+        g = self.gamma(z, z0)
+        if self.mark is not None and len(f):
+            i = int(np.argmin(np.abs(np.asarray(f) - self.mark)))
+            p.setPen(QPen(theme.q("text"), 2))
+            p.setBrush(theme.q("pick"))
+            p.drawEllipse(P(g[i]), 5, 5)
+        if self.mouse is not None and len(g):
+            m = complex((self.mouse.x() - cx) / R, (cy - self.mouse.y()) / R)
+            i = int(np.argmin(np.abs(g - m)))
+            if abs(g[i] - m) < .15:
+                a = abs(g[i])
+                swr = (1 + a) / (1 - a) if a < 1 else np.inf
+                t = f"{f[i] / 1e6:.6g} MHz   Z = {z[i].real:.1f} {'+' if z[i].imag >= 0 else '−'} j{abs(z[i].imag):.1f} Ω   SWR {swr:.2f}"
+                p.setPen(QPen(theme.q("text"), 1))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawEllipse(P(g[i]), 4, 4)
+                p.drawText(QRectF(0, self.height() - 18, self.width(), 16), CENTER, t)
+
+    def mouseMoveEvent(self, e):
+        self.mouse = e.position()
+        self.update()
+
+    def leaveEvent(self, e):
+        self.mouse = None
+        self.update()
+
+
 # one hue, from what recedes into the background to what stands out
 RAMP = {"dark": ["#17222f", "#0f4a96", "#1b64be", "#338ced", "#84b9f3", "#e2effd"],
         "light": ["#eef5fd", "#b6d5f8", "#6aabf1", "#257de0", "#1757ac", "#0b2c5c"]}

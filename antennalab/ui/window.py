@@ -5,11 +5,11 @@ import json
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt, QTimer
+from PySide6.QtCore import QPoint, QSettings, Qt, QTimer
 from PySide6.QtGui import QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QFileDialog, QHBoxLayout, QMainWindow, QMenu, QMessageBox, QProgressBar, QStackedWidget, QVBoxLayout, QWidget
 
-from .. import __version__
+from .. import __version__, legal
 from ..const import data_dir
 from ..project import SUFFIX, Project, _plain, example
 from . import theme
@@ -48,7 +48,7 @@ class Window(QMainWindow):
         h = QHBoxLayout(top)
         h.setContentsMargins(6, 0, 10, 0)
         self.undo_b, self.redo_b = button("Undo", self.undo, "Ctrl+Z"), button("Redo", self.redo, "Ctrl+Y")
-        for w in (button("File", self._file), self.undo_b, self.redo_b):
+        for w in (button("File", self._file), button("Help", self._help, "Directory of radio sites, the disclaimer, station settings"), self.undo_b, self.redo_b):
             h.addWidget(w)
         h.addWidget(self.tabs, 1)
         self.unit_b = button("", self._units, "Show lengths in metres or in feet")
@@ -145,8 +145,24 @@ class Window(QMainWindow):
         m.addAction("Save\tCtrl+S", self.save)
         m.addAction("Save as...", self.save_as)
         m.addSeparator()
-        m.addAction("About", self._about)
+        m.addAction("Report: sizes, match, exposure study, worksheet...", self._report)
         m.exec(self.mapToGlobal(self.rect().topLeft()) + self.sender_pos())
+
+    def _report(self):
+        from .report_dialog import ReportDialog
+        ReportDialog(self).exec()
+
+    def _help(self):
+        from . import help as h
+        m = QMenu(self)
+        m.addAction("Directory of radio sites...", lambda: h.Directory(self).exec())
+        m.addAction("Station settings: callsign, time zone...", lambda: h.Settings(self, self.settings).exec() and self._reload())
+        m.addAction("Disclaimer: read this first", lambda: h.disclaimer(self))
+        m.addSeparator()
+        m.addAction("Just for fun: the chicken calculator (a joke)", lambda: h.Chicken(self, self.unit).exec())
+        m.addSeparator()
+        m.addAction("About", self._about)
+        m.exec(self.mapToGlobal(self.rect().topLeft()) + self.sender_pos() + QPoint(60, 0))
 
     def sender_pos(self):
         from PySide6.QtCore import QPoint
@@ -215,7 +231,7 @@ class Window(QMainWindow):
     def _about(self):
         QMessageBox.about(self, NAME, f"<b>{NAME} {__version__}</b>, an early test version.<p>Free software under the GNU General Public License 3. It comes with no warranty.<p>"
                           "Wire solver: nec2++ (PyNEC). Sketch solver: planegcs from FreeCAD. Solids: Open CASCADE. Pictures: VTK. Window: Qt.<p>"
-                          "Rules shown are US ones read in December 2026. They are advice: check them yourself before you transmit.")
+                          "Rules shown are US ones read in December 2026. They are advice: check them yourself before you transmit.<p>" + legal.SHORT)
 
     # ------------------------------------------------------------ settings
     def _units(self):
@@ -278,6 +294,9 @@ def run(path=None):
         import ctypes
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("sharxbyte.AntennaTestLab")
     w = Window()
+    from .help import accepted
+    if not accepted(w, w.settings):
+        return 0
     w.showMaximized()
     if path:
         w.open_path(path)

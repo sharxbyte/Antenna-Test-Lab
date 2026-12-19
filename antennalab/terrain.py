@@ -84,6 +84,7 @@ class Site:
     cover_import: list = field(default_factory=list)    # the same, from a map import; replaced by the next import
     cover_grid: object = None             # ground.CoverMap from a land-cover import
     weather_zones: list = field(default_factory=list)   # drawn on the map: ["zone", {"rain": mm/h, "cloud_cover": %}, [[x, y], ...]]
+    things: list = field(default_factory=list)          # fences, walls, buildings, lines and towers: see obstacles.py
     lat: float | None = None              # typed coordinates of the range's centre, used when the map does not say
     lon: float | None = None
 

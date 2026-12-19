@@ -113,6 +113,17 @@ def extent(shape):
     return np.array([q.X() - p.X(), q.Y() - p.Y(), q.Z() - p.Z()])
 
 
+def low_corner(shape):
+    """The least x, y and z it reaches."""
+    from OCP.Bnd import Bnd_Box
+    from OCP.BRepBndLib import BRepBndLib
+    b = Bnd_Box()
+    b.SetGap(0.0)
+    BRepBndLib.AddOptimal_s(shape, b, False, False)
+    p = b.CornerMin()
+    return np.array([p.X(), p.Y(), p.Z()])
+
+
 def plane(face):
     """(point, outward normal) of a flat face, or None."""
     from OCP.BRepAdaptor import BRepAdaptor_Surface
@@ -393,6 +404,106 @@ def curve_wire(P):
     c = GeomAPI_Interpolate(a, True, 1e-7)
     c.Perform()
     return BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(c.Curve()).Edge()).Wire()
+
+
+def curve_edge(P, closed=False):
+    """A smooth edge through points. closed: the last is the first again, and it joins without a corner."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+    from OCP.collections import HArray1_gp_Pnt
+    from OCP.GeomAPI import GeomAPI_Interpolate
+    P = np.asarray(P)[:-1] if closed else np.asarray(P)
+    a = HArray1_gp_Pnt(1, len(P))
+    for i, p in enumerate(P):
+        a.SetValue(i + 1, _pnt(p))
+    c = GeomAPI_Interpolate(a, bool(closed), 1e-7)
+    c.Perform()
+    return BRepBuilderAPI_MakeEdge(c.Curve()).Edge()
+
+
+def straight(a, b):
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
+    return BRepBuilderAPI_MakeEdge(_pnt(a), _pnt(b)).Edge()
+
+
+def sweep(face, wire):
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakePipe
+    return _done(BRepOffsetAPI_MakePipe(wire, face), "the sketch cannot be swept along this path: try gentler bends")
+
+
+def blend(a, b):
+    """A solid between the outlines of two flat faces."""
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_ThruSections
+    from OCP.BRepTools import BRepTools
+    m = BRepOffsetAPI_ThruSections(True, False, 1e-6)
+    for f in (a, b):
+        m.AddWire(BRepTools.OuterWire_s(f))
+    return _done(m, "the two outlines cannot be blended")
+
+
+def together(shapes):
+    """Several solids in one shape, each still its own."""
+    from OCP.BRep import BRep_Builder
+    from OCP.TopoDS import TopoDS_Compound
+    c, b = TopoDS_Compound(), BRep_Builder()
+    b.MakeCompound(c)
+    for s in shapes:
+        b.Add(c, s)
+    return c
+
+
+def ease(shape, points, size, rounded):
+    """Round or bevel the edges that pass through the given points (mm), or every edge when there are none."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet
+    from OCP.TopAbs import TopAbs_EDGE
+    from OCP.TopoDS import TopoDS
+    if size <= 0:
+        raise ValueError("the size must be more than zero")
+    es = [e for e in (TopoDS.Edge(x) for x in _each(shape, TopAbs_EDGE)) if not BRep_Tool.Degenerated_s(e)]
+    if len(points):
+        lines = [_edge_points(e) for e in es]
+        pick = set()
+        for p in points:
+            d = []
+            for P in lines:
+                ab = np.diff(P, axis=0)
+                s = np.clip(((p - P[:-1]) * ab).sum(1) / np.maximum((ab ** 2).sum(1), 1e-30), 0, 1)
+                d.append(np.linalg.norm(P[:-1] + s[:, None] * ab - p, axis=1).min())
+            pick.add(int(np.argmin(d)))
+        es = [es[i] for i in pick]
+    mk = (BRepFilletAPI_MakeFillet if rounded else BRepFilletAPI_MakeChamfer)(shape)
+    for e in es:
+        mk.Add(float(size), e)
+    return _done(mk, "the size is too large for these edges")
+
+
+def nearest_face(shape, point):
+    """Number of the face a point (mm) lies on or closest to."""
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    v = BRepBuilderAPI_MakeVertex(_pnt(point)).Vertex()
+    return int(np.argmin([BRepExtrema_DistShapeShape(v, f).Value() for f in faces(shape)]))
+
+
+def hollow(shape, points, wall):
+    """A solid made into a skin `wall` thick, open at the faces nearest to the points."""
+    from OCP.BRepOffset import BRepOffset_Skin
+    from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeThickSolid
+    from OCP.collections import List_TopoDS_Shape as List
+    from OCP.GeomAbs import GeomAbs_Arc
+    if wall <= 0:
+        raise ValueError("the wall must be thicker than zero")
+    if not len(points):
+        raise ValueError("choose at least one face to open: click it in the picture, then Open this face")
+    fs, L = faces(shape), List()
+    for i in {nearest_face(shape, p) for p in points}:
+        L.Append(fs[i])
+    m = BRepOffsetAPI_MakeThickSolid()
+    try:
+        m.MakeThickSolidByJoin(shape, L, -float(wall), 1e-3, BRepOffset_Skin, False, False, GeomAbs_Arc)
+    except Exception as e:                             # the CAD kernel raises its own types
+        raise ValueError("the wall is too thick for this solid") from e
+    return _done(m, "the wall is too thick for this solid")
 
 
 def curve_face(P):

@@ -48,6 +48,14 @@ def uniform(secs, f):
     return float(s[0] * h), float(np.exp(s[1]))
 
 
+def coated(r, coat):
+    """(radius, henry per metre) of the bare wire that behaves like one with insulation: a = r (b / r)^(1 - 1/eps) and
+    L = mu0 / 2 pi (1 - 1/eps) ln(b / r). The usual stand-in for wire solvers without insulation; good for thin coats."""
+    t, eps = coat
+    q = (1 - 1 / eps) * np.log((r + t) / r)
+    return float(r * np.exp(q)), float(2e-7 * q)
+
+
 def _ends(w, mhz):
     """(end, end, radius) the solver uses for a wire."""
     a, b, r = np.array(w.a, float), np.array(w.b, float), w.r
@@ -55,7 +63,7 @@ def _ends(w, mhz):
         h, r = uniform(tuple((float(s), float(q)) for s, q in w.taper), mhz)
         mid, u = (a + b) / 2, (b - a) / np.linalg.norm(b - a)
         a, b = mid - u * h, mid + u * h
-    return a, b, float(r)
+    return a, b, coated(float(r), w.coat)[0] if w.coat else float(r)
 
 
 # ------------------------------------------------------------ results
@@ -142,6 +150,8 @@ class _Run:
                 raise ValueError(f"{w.name}: {w.material} is not a metal with a known conductivity")
             if not mat.is_pec:
                 c.ld_card(5, i + 1, 0, 0, float(mat.sigma), 0, 0)
+            if w.coat:
+                c.ld_card(2, i + 1, 0, 0, 0.0, coated(w.r, w.coat)[1], 0.0)
         for x in m.loads:
             s = _seg(self.n[x.wire], x.at)
             c.ld_card(1 if x.parallel else 0, x.wire + 1, s, s, float(x.r), float(x.l), float(x.c))
@@ -397,6 +407,8 @@ def to_nec(design):
     for i, w in enumerate(m.wires):
         if not library()[w.material].is_pec:
             out.append(f"LD 5 {i + 1} 0 0 {library()[w.material].sigma:.6g}")
+        if w.coat:
+            out.append(f"LD 2 {i + 1} 0 0 0 {coated(w.r, w.coat)[1]:.6g} 0")
     for x in m.loads:
         s = _seg(n[x.wire], x.at)
         out.append(f"LD {1 if x.parallel else 0} {x.wire + 1} {s} {s} {x.r:.6g} {x.l:.6g} {x.c:.6g}")

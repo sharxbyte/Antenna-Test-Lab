@@ -157,12 +157,14 @@ def conditions(flux, k, el, radio=0, bands=HF):
     return out
 
 
-def day_plan(lat, lon, day, flux, k, bands=HF):
-    """For each hour of a UTC day, the sun's height and each band's score: (hours, heights, {band: [0 to 3]})."""
+def day_plan(lat, lon, day, flux, k, bands=HF, start=None):
+    """For each hour of a day, the sun's height and each band's score: (hours, heights, {band: [0 to 3]}).
+    The day is the UTC one holding `day`, or 24 hours from `start` (an aware time: local midnight, for a day in a time zone)."""
     hours, el = list(range(24)), []
     out = {b[0]: [] for b in bands}
+    t0 = start or dt.datetime(day.year, day.month, day.day, tzinfo=UTC)
     for h in hours:
-        e = position(lat, lon, dt.datetime(day.year, day.month, day.day, h, 30, tzinfo=UTC))[0]
+        e = position(lat, lon, t0 + dt.timedelta(hours=h, minutes=30))[0]
         el.append(e)
         for name, s, _ in conditions(flux, k, e, 0, bands):
             out[name].append(s)

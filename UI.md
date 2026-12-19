@@ -17,10 +17,10 @@ Only controls and views that do not exist yet. Each belongs to an unfinished fea
 
 | Tab | Control |
 |---|---|
-| Antenna design | Smith chart; several antennas in one plot of gain against frequency; band edges on every plot |
-| CAD | Sketch on a face; trim, offset and mirror; stepped tubes and feed points |
+| Antenna design | Several antennas in one plot of gain against frequency; band edges on every plot; a measured .s1p on the Smith chart |
+| CAD | Trim, offset, sketch fillet and mirror; stepped tubes and feed points |
 | Antenna Lab | Drag, turn and resize a wall in the picture; a scale for each field; signal at a probe with and without the walls |
-| Coverage Map | More than one station; a rotator control that updates the coverage |
+| Coverage Map | Coverage of every station at once; a rotator control that updates the coverage; building outlines drawn as areas |
 | Wind Load | Guys; sweep of the wind all the way round |
 | Station | Ratings on each part; supplier results in the list |
 | Band conditions | A path between two places; month and year |

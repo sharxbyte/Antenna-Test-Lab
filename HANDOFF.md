@@ -18,3 +18,12 @@
 - Python environment: `E:\C Drive Storage\antenna-test-lab-venv`.
 - Builds come from GitHub: set `VERSION` in `build.py` and `__version__` in `antennalab/__init__.py`, write `docs/RELEASE_NOTES.md`, commit, then push a tag `v<version>`. Versions 0.0.x are marked as pre-releases.
 - The installer has its own AppId, so both programs can be installed side by side.
+
+## 0.0.2 (2026-12-19)
+
+- Everything of the user's list is built and tested except what ROADMAP.md section 0 still lists (QRZ login, checks of values written from memory, more bands, live measurement, area drawing, lawyer review, house interference later).
+- Judgment calls made overnight without the user: `docs/DECISIONS.md` (23 of them). Go over them with the user.
+- Tests for the new work: `tests/test_new_parts.py`. `main.py check` has a new `extras` step that proves a build carries the new data and tzdata.
+- The CAD stays on OCCT and planegcs in Python (no Rust container): decision 1.
+- `antenna notes.txt` is the user's own list: left out of git on purpose.
+- Results 2026-12-19: full suite 55 passed; `main.py check` ok in every step (solver, solids, lab, links, rest, extras, window).

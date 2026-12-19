@@ -6,9 +6,9 @@ from copy import deepcopy
 
 import numpy as np
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QInputDialog, QSlider
+from PySide6.QtWidgets import QFileDialog, QInputDialog, QSlider
 
-from .. import bands, fields, nec, shielding
+from .. import bands, cloud, fields, nec, results, shielding
 from ..const import C0
 from ..materials import library
 from ..project import _plain
@@ -16,7 +16,7 @@ from . import common, plots, theme
 from .common import Later, Tab
 from .plots import Scale, XYPlot
 from .view3d import View3D
-from .widgets import Choice, Number, button, check, label, row
+from .widgets import Choice, Number, button, check, documents, label, row
 
 PLANES = ["Level", "Upright, along x", "Upright, along y"]
 LAYERS = (("E", "Electric field", "V/m"), ("H", "Magnetic field", "A/m"), ("S", "Power flow", "W/m²"), ("gain", "Reinforced or cancelled", "dB"))
@@ -25,7 +25,9 @@ SPAN = 50.0                                                # dB from the stronge
 
 
 def kinds():
-    return shielding.PRESETS + shielding.shields()[0]
+    """Every wall type: the lab's own, the house parts (floors, ceilings, roofs, siding) and fences of obstacles.py, and the shields."""
+    from .. import obstacles
+    return obstacles.walls() + shielding.shields()[0]
 
 
 class LabTab(Tab):
@@ -46,6 +48,9 @@ class LabTab(Tab):
         self.clock = QTimer(self)
         self.clock.setInterval(60)
         self.clock.timeout.connect(self._tick)
+        self.cl = dict(what="S", show=[True, True, True], span=30.0, step=10, shells=None, about="")
+        self.cloud_text = label("", "muted")
+        self.cloud_text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.scales = {k: Scale() for k, _, _ in LAYERS}
         self.scale_names = {k: label(f"{n}, {u}", "muted") for k, n, u in LAYERS}
         self.info = label("")
@@ -60,6 +65,8 @@ class LabTab(Tab):
         s.head("Colours")
         for k, _, _ in LAYERS:
             s.add(self.scale_names[k], self.scales[k])
+        s.head("Field clouds")
+        s.add(self.cloud_text)
         s.head("Along the middle of the picture")
         s.add(self.along)
         s.head("Through the chosen wall")
@@ -137,6 +144,24 @@ class LabTab(Tab):
         for i, q in enumerate(lab["probes"]):
             p.field(f"Probe {i + 1}", row(*[self.metres(q[j], lambda x, i=i, j=j: self._probe(i, j, x)) for j in range(3)], button("×", lambda i=i: self._drop(lab["probes"], i), "Remove this probe")))
         p.add(button("Add a probe", lambda: (lab["probes"].append([1.0, 1.0, 1.5]), self._edited(True)), "Or click on the picture"))
+        p.head("Field clouds")
+        c = self.cl
+        p.add(label("The field all round the first antenna that is on, as a field strength meter carried round it would find it, "
+                    "in the three regions: reactive near, intermediate and far. Walls are not in it.", "muted"))
+        p.field("Show", Choice([("Power flowing out (transmitting)", "S"), ("Electric field, E", "E"), ("Magnetic field, H", "H"),
+                                ("Power taken in (receiving)", "A")], c["what"], lambda x: (c.update(what=x), self.draw_clouds())))
+        p.add(row(*[check(n.split(" (")[0].replace(" field", ""), c["show"][i], lambda x, i=i: (c["show"].__setitem__(i, x), self.draw_clouds())) for i, n in enumerate(cloud.REGIONS)]))
+        p.field("Detail", Choice([("Quick, 15°", 15), ("Normal, 10°", 10), ("Fine, 5°", 5)], c["step"], lambda x: c.update(step=x)))
+        q = QSlider(Qt.Orientation.Horizontal)
+        q.setRange(3, 60)
+        q.setValue(int(c["span"]))
+        q.setToolTip("How many dB below the strongest direction each cloud reaches. Fewer dB stretch the lobes, so the way it points at a distance stands out")
+        q.valueChanged.connect(lambda x: (c.update(span=float(x)), self.draw_clouds()))
+        p.field("Lobe scale", q)
+        p.add(row(button("Work out the clouds", self._clouds, "Fields over three spheres round the antenna; a few seconds", True),
+                  *([button("Hide them", lambda: (c.update(shells=None), self.draw_clouds()))] if c["shells"] else []), stretch=True))
+        p.add(row(*([button("Save for the map", self._save_results, "Pattern, clouds and the design, as an .antresult file the Coverage Map can use")] if c.get("pattern") is not None else []),
+                  button("Open saved clouds", self._open_results, "Clouds saved from this lab, by this program on another computer"), stretch=True))
         if len([1 for w in self.p.walls if w.kind.layers and w.kind.layers[0][0] == "mesh"]) >= 5:
             p.add(button("Solve the cage wire by wire", self._cage, "Works out the first antenna inside a box of real wires of this mesh, with the wire solver. Slow for fine mesh"))
         self._through()
@@ -581,6 +606,89 @@ class LabTab(Tab):
         if self.fit:
             v.look((*self._centre()[:2], 1.0), size * 3.2, -60, 35)
             self.fit = False
+        v.redraw()
+
+    # ------------------------------------------------------------ field clouds
+    def _clouds(self):
+        lab = self.p.lab
+        on = [x for x in lab["sources"] if x["on"]]
+        if not on:
+            self.app.say("Switch an antenna on first", True)
+            return
+        s, d = dict(on[0]), deepcopy(self.p.designs[on[0]["design"]])
+        step = self.cl["step"]
+
+        def work(progress, stop):
+            power = d.power
+            d.power = 1.0
+            m = d.model()
+            r = nec.solve(m, d.freq, d.ground, d.earth, 1.0, d.z0, 5)           # with its pattern, so the map can use it
+            grounded = d.ground != "free"
+            src = fields.Source.of(r, (s["x"], s["y"], 0.0 if grounded else s["z"]), s["turn"], split=2, name=d.name)
+            if grounded:
+                im = src.mirrored(np.zeros(3), np.array([0, 0, 1.0]))
+                src = fields.Source(np.r_[src.pos, im.pos], np.r_[src.dl, -im.dl], src.freq, src.name, src.size)
+            lo, hi = m.extent()
+            size = float(np.linalg.norm(hi - lo)) or C0 / d.freq / 2
+            centre = (s["x"], s["y"], 0.0 if grounded else s["z"])
+            return cloud.three(src, centre, size, step, grounded, progress, stop), centre, size, power, d.freq, d.name, r.power, r, d.to_dict()
+        self.run.start(work, self._clouds_done, "Working out the field clouds")
+
+    def _clouds_done(self, out):
+        shells, centre, size, power, f, name, fed, r, design = out
+        self.cl.update(pattern=r, design=design, name=name)
+        k = power / max(fed, 1e-30)                          # solved for 1 W in; fields grow with the square root of power
+        D = cloud.directivity(shells[2])
+        t = [f"{name} at {power:g} W, {f / 1e6:.6g} MHz. Strongest direction, per region:"]
+        for sh in shells:
+            e, h, w = sh.e.max() * k ** .5, sh.h.max() * k ** .5, max(sh.s.max(), 0) * k
+            t.append(f"{sh.name}, {self.length(sh.radius)} out: E {e:.3g} V/m ({cloud.dbuv(e):.0f} dBµV/m), H {h:.3g} A/m, power flow {w:.3g} W/m²")
+        t.append(f"Receiving: up to {float(cloud.aperture(D.max(), f).max()):.3g} m² taken from a passing wave (directivity {D.max():.1f} dBi; "
+                 "losses not counted). By reciprocity it has the shape of the far-field pattern.")
+        t.append("In the reactive near field, E and H are not in step and their shapes differ: there a meter for E and one for H disagree, "
+                 "and neither gives the power. Clouds are drawn one inside the other, not to scale; the distances are above.")
+        self.cl.update(shells=shells, centre=np.array(centre, float), size=size, D=D, about="\n".join(t))
+        self.draw_clouds()
+
+    def _save_results(self):
+        c = self.cl
+        f, _ = QFileDialog.getSaveFileName(self, "Save the results", documents(c["name"] + results.SUFFIX), f"Antenna results (*{results.SUFFIX})")
+        if f:
+            results.save(f, name=c["name"], pattern=c["pattern"], shells=c["shells"], design=c["design"])
+            self.app.say(f"Saved {f}. In Coverage Map: Use a saved pattern")
+
+    def _open_results(self):
+        f, _ = QFileDialog.getOpenFileName(self, "Open saved results", documents(), f"Antenna results (*{results.SUFFIX})")
+        if not f:
+            return
+        try:
+            q = results.load(f)
+        except ValueError as e:
+            self.app.say(str(e), True)
+            return
+        if not q.get("shells"):
+            self.app.say("That file holds no clouds", True)
+            return
+        sh = [cloud.Shell(**x) for x in q["shells"]]
+        D = cloud.directivity(sh[2])
+        self.cl.update(shells=sh, centre=np.zeros(3), size=float(sh[0].radius), D=D, pattern=q.get("pattern"), design=q.get("design"), name=q.get("name", "Saved"),
+                       about=f"{q.get('name', 'Saved')}, opened from {f}. " + "; ".join(f"{x.name}: {self.length(x.radius)} out, E up to {x.e.max():.3g} V/m" for x in sh))
+        self.draw_clouds()
+
+    def draw_clouds(self):
+        v, c = self.view, self.cl
+        v.remove("cloud_")
+        self.cloud_text.setText(c["about"] if c["shells"] else "")
+        if not c["shells"]:
+            v.redraw()
+            return
+        hues = (HUES["H"], HUES["S"], HUES["E"])            # orange, green, blue: near, intermediate, far; each also has its own size
+        for i, sh in enumerate(c["shells"]):
+            if not c["show"][i] or c["what"] == "A" and i < 2:
+                continue
+            level = c["D"] - c["D"].max() if c["what"] == "A" else sh.level("S" if c["what"] == "A" else c["what"])
+            common.lobes(v, f"cloud_{i}", level, sh.theta, sh.phi, c["centre"], c["size"] * (.6 + .5 * i), c["span"], .35 + .1 * i, hues[i])
+        v.corner_text("tr", "Clouds: orange inside = reactive near, green = intermediate, blue outside = far" + (". Receiving: far field only" if c["what"] == "A" else ""))
         v.redraw()
 
     def draw_fields(self):

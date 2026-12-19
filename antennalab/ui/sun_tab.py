@@ -7,7 +7,7 @@ from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QPainter, QPen
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
-from .. import sun
+from .. import bands, clock, sun
 from . import theme
 from .common import Tab
 from .plots import XYPlot
@@ -22,10 +22,10 @@ class Hours(QWidget):
     def __init__(self):
         super().__init__()
         self.setMinimumHeight(320)
-        self.data, self.now, self.el = {}, 0.0, []
+        self.data, self.now, self.el, self.zone = {}, 0.0, [], "UTC"
 
-    def set(self, data, el, now):
-        self.data, self.el, self.now = data, el, now
+    def set(self, data, el, now, zone="UTC"):
+        self.data, self.el, self.now, self.zone = data, el, now, zone
         self.update()
 
     def paintEvent(self, _):
@@ -38,7 +38,7 @@ class Hours(QWidget):
         p.setPen(theme.q("muted"))
         for i in range(24):
             p.drawText(QRectF(L + i * w, T - 20, w, 18), Qt.AlignmentFlag.AlignCenter, str(i))
-        p.drawText(QRectF(L, 4, self.width() - L, 18), Qt.AlignmentFlag.AlignLeft, "Hour of the day, UTC")
+        p.drawText(QRectF(L, 4, self.width() - L, 18), Qt.AlignmentFlag.AlignLeft, f"Hour of the day, {self.zone}")
         p.drawText(QRectF(4, T, L - 8, h), Qt.AlignmentFlag.AlignVCenter, "Sun")
         for i, e in enumerate(self.el):
             r = QRectF(L + i * w + 1, T + 1, w - 2, h - 3)
@@ -143,20 +143,26 @@ class SunTab(Tab):
     def work(self):
         q = self.p.sun
         lat, lon = self.p.site.where() or (40.0, -100.0)
+        key = self.app.settings.value("timezone", clock.OWN)
+        zn = clock.name(key)
         now = dt.datetime.now(sun.UTC)
         day = now + dt.timedelta(days=self.day)
-        _, el, plan = sun.day_plan(lat, lon, day, q["flux"], q["k"])
+        here = clock.local(day, key)
+        midnight = here.replace(hour=0, minute=0, second=0, microsecond=0)
+        _, el, plan = sun.day_plan(lat, lon, day, q["flux"], q["k"], start=midnight.astimezone(sun.UTC))
         e, az = sun.position(lat, lon, day)
         up, down = sun.crossings(lat, lon, day)
 
         def when(t):
-            return "none" if t is None else f"{t:%H:%M} UTC"
+            return "none" if t is None else f"{clock.local(t, key):%H:%M} {zn}"
         t = [f"The sun stands {e:.0f}° {'above' if e >= 0 else 'below'} the horizon, bearing {az:.0f}°", f"Sunrise {when(up)}, sunset {when(down)}"]
         if sun.twilight(lat, lon, day):
             t.append("The grey line passes here now: 160 m to 40 m can reach far along it")
         t.append(f"Highest frequency the sky may return: about {sun.highest(q['flux'], e):.0f} MHz")
         self.info.setText("\n".join(t))
-        self.list.setText("\n".join(f"{n}: {sun.WORDS[s]}, {why}" for n, s, why in sun.conditions(q["flux"], q["k"], e, q["radio"])))
-        self.hours.set(plan, el, day.hour + day.minute / 60)
-        self.plot.set([h + .5 for h in range(24)], [("Highest", [sun.highest(q["flux"], x) for x in el], "s1", False)], "Hour, UTC", "Highest frequency returned, MHz (rough)", 0)
-        self.plot.mark = day.hour + day.minute / 60
+        span = {n: bands.span(lo * 1e6, hi * 1e6) for n, lo, hi in sun.HF}
+        self.list.setText("\n".join(f"{n} ({span[n]}): {sun.WORDS[s]}, {why}" for n, s, why in sun.conditions(q["flux"], q["k"], e, q["radio"])))
+        hour = here.hour + here.minute / 60
+        self.hours.set(plan, el, hour, zn)
+        self.plot.set([h + .5 for h in range(24)], [("Highest", [sun.highest(q["flux"], x) for x in el], "s1", False)], f"Hour, {zn}", "Highest frequency returned, MHz (rough)", 0)
+        self.plot.mark = hour

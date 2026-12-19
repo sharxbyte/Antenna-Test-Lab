@@ -70,6 +70,27 @@ def rest():
     need(materials, "materials")
 
 
+def extras():
+    """The parts of 0.0.2: they read data files a build must carry (directory, coastlines, hardware presets)."""
+    import numpy as np
+
+    from . import cloud, fields, foxhunt, globe, grid, nec, report, safety
+    from .antennas import Design
+    from .ui.cad_tab import hardware
+    from .ui.help import directory
+    need(len(directory()) > 10 and len(hardware()) > 5 and len(globe.coast()) > 100, "directory, hardware presets, coastlines")
+    need(grid.locator(48.146, 11.608) == "JN58td", "locator")
+    from . import clock
+    need(clock.zone("America/Denver") is not None and len(clock.choices()) > 100, "time zones (tzdata)")
+    need(foxhunt.crossing([(0, 0, 45), (100, 0, 315)]) is not None, "fox hunt")
+    d = Design.new("dipole", 146e6)
+    r = nec.of(d)
+    s = cloud.three(fields.Source.of(r, (0, 0, 0.0), split=2), (0, 0, 0), 1.0, 15)
+    need(1.5 < cloud.directivity(s[2]).max() < 3, "clouds")
+    need("self-audit" in report.build(d, {}, "m", "", safety.Setup()), "report")
+    need(np.isfinite(safety.device_floor(50)), "exposure")
+
+
 def window():
     from PySide6.QtCore import QSettings, Qt
     from PySide6.QtWidgets import QApplication
@@ -117,7 +138,7 @@ def online():
 
 def run(with_online=False):
     bad = 0
-    for f in (solver, solids, lab, links, rest, window) + ((online,) if with_online else ()):
+    for f in (solver, solids, lab, links, rest, extras, window) + ((online,) if with_online else ()):
         t = time.time()
         try:
             f()

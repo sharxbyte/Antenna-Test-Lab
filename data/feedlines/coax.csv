@@ -1,8 +1,26 @@
 cable,z0_ohm,velocity,a,b,source,status
-LMR-400,50,0.84,0.12229,0.00026,"Times Microwave data sheet constants (dB/100 ft = a sqrt(MHz) + b MHz), see docs/RESEARCH.md",data sheet
-LMR-400-UF,50,,0.146748,0.000312,"Times Microwave data sheet constants (dB/100 ft = a sqrt(MHz) + b MHz), see docs/RESEARCH.md",data sheet
-LMR-400-LLPL,50,0.76,0.12914,0.00015,"Times Microwave data sheet constants (dB/100 ft = a sqrt(MHz) + b MHz), see docs/RESEARCH.md",data sheet
-LMR-400-75,75,0.85,0.11557,0.00026,"Times Microwave data sheet constants (dB/100 ft = a sqrt(MHz) + b MHz), see docs/RESEARCH.md",data sheet
-RG-58 (Belden 8259),50,0.66,0.453649,0.008475,"Belden technical data, 8259; points 10, 50 and 400 MHz read in a search extract, 2026-12; a and b fitted to them",fitted
+RG-11 (75 ohm),75,0.66,0.143791,0.001182,"Coax loss table of W2VA, qsl.net/w2va/coax.htm, read 2026-12; a and b fitted to its nine points; velocity from a search extract","fitted, unverified"
+RG-174,50,0.66,0.956150,0.000000,"Coax loss table of W2VA, qsl.net/w2va/coax.htm, read 2026-12; a and b fitted to its nine points; velocity from a search extract","fitted, unverified"
 RG-213 (Belden 8267),50,,0.169384,0.001805,"Belden technical data, 8267; points 10, 50 and 400 MHz read in a search extract, 2026-12; a and b fitted to them",fitted
+RG-213/U,50,0.66,0.196760,0.002111,"Coax loss table of W2VA, qsl.net/w2va/coax.htm, read 2026-12; a and b fitted to its nine points; velocity from a search extract","fitted, unverified"
+RG-58 (Belden 8259),50,0.66,0.453649,0.008475,"Belden technical data, 8259; points 10, 50 and 400 MHz read in a search extract, 2026-12; a and b fitted to them",fitted
+RG-58/U,50,0.66,0.400452,0.008761,"Coax loss table of W2VA, qsl.net/w2va/coax.htm, read 2026-12; a and b fitted to its nine points; velocity from a search extract","fitted, unverified"
+RG-6 (75 ohm),75,0.82,0.197023,0.000191,"Coax loss table of W2VA, qsl.net/w2va/coax.htm, read 2026-12; a and b fitted to its nine points; velocity from a search extract","fitted, unverified"
+RG-8X,50,,0.353421,0.002097,"Coax loss table of W2VA, qsl.net/w2va/coax.htm, read 2026-12; a and b fitted to its nine points","fitted, unverified"
 RG-8X (Belden 9258),50,0.82,0.276977,0.002668,"Belden technical data, 9258; points 10, 50 and 400 MHz read in a search extract, 2026-12; a and b fitted to them",fitted
+9913,50,,0.136625,0.000000,"Coax loss table of W2VA, qsl.net/w2va/coax.htm, read 2026-12; a and b fitted to its nine points","fitted, unverified"
+9914,50,,0.156662,0.000000,"Coax loss table of W2VA, qsl.net/w2va/coax.htm, read 2026-12; a and b fitted to its nine points","fitted, unverified"
+LMR-100A,50,0.66,0.70914,0.00174,"Times Microwave data sheet, attenuation formula",data sheet
+LMR-1200,50,0.88,0.03737,0.00016,"Times Microwave Coax Selection Guide, k1 and k2, read 2026-12 at rfparts.com",data sheet
+LMR-1700,50,0.89,0.02646,0.00016,"Times Microwave Coax Selection Guide, k1 and k2, read 2026-12 at rfparts.com",data sheet
+LMR-195,50,0.8,0.356859,0.00047,"Times Microwave data sheet, attenuation formula",data sheet
+LMR-200,50,,0.3209,0.00033,"Times Microwave Coax Selection Guide, k1 and k2, read 2026-12 at rfparts.com",data sheet
+LMR-240,50,0.84,0.24208,0.00033,"Times Microwave data sheet, attenuation formula",data sheet
+LMR-300,50,,0.19193,0.00033,"Times Microwave Coax Selection Guide, k1 and k2, read 2026-12 at rfparts.com",data sheet
+LMR-400,50,0.84,0.12229,0.00026,"Times Microwave data sheet constants (dB/100 ft = a sqrt(MHz) + b MHz), see docs/RESEARCH.md",data sheet
+LMR-400-75,75,0.85,0.11557,0.00026,"Times Microwave data sheet constants (dB/100 ft = a sqrt(MHz) + b MHz), see docs/RESEARCH.md",data sheet
+LMR-400-LLPL,50,0.76,0.12914,0.00015,"Times Microwave data sheet constants (dB/100 ft = a sqrt(MHz) + b MHz), see docs/RESEARCH.md",data sheet
+LMR-400-UF,50,,0.146748,0.000312,"Times Microwave data sheet constants (dB/100 ft = a sqrt(MHz) + b MHz), see docs/RESEARCH.md",data sheet
+LMR-500,50,,0.09659,0.00026,"Times Microwave Coax Selection Guide, k1 and k2, read 2026-12 at rfparts.com",data sheet
+LMR-600,50,0.87,0.07555,0.00026,"Times Microwave Coax Selection Guide, k1 and k2, read 2026-12 at rfparts.com",data sheet
+LMR-900,50,0.87,0.05177,0.00016,"Times Microwave Coax Selection Guide, k1 and k2, read 2026-12 at rfparts.com",data sheet

@@ -18,7 +18,7 @@ import quiet
 
 ROOT = Path(__file__).parent
 OUT = ROOT / "dist" / "AntennaTestLab"
-VERSION = "0.0.1"
+VERSION = "0.0.2"
 # only the parts of imagecodecs that elevation maps use
 CODECS = ["_imcd", "_shared", "_shared_cython", "_zlib", "_deflate", "_lzma", "_zstd", "_lerc", "_jpeg", "_numpy"]
 # Left out of the compile: not used by the program, though a development venv or another package may bring them.
@@ -248,6 +248,7 @@ def main(do_install=True):
     cmd = [sys.executable, "-m", "nuitka", "--standalone", "--assume-yes-for-downloads", "--enable-plugin=pyside6",
            "--msvc=latest", f"--jobs={os.cpu_count() or 1}", "--windows-console-mode=attach", "--output-dir=build", "--output-filename=AntennaTestLab.exe", "--windows-icon-from-ico=data/icon.ico",
            "--include-data-dir=data=data", "--include-package=antennalab",
+           "--include-package=tzdata", "--include-package-data=tzdata",          # zoneinfo finds it only at run time: Windows has no zone database of its own
            "--include-package=OCP", "--include-module=PyNEC", "--include-module=_PyNEC", "--include-package=planegcs",
            "--include-module=vtkmodules.vtkRenderingOpenGL2", "--include-module=vtkmodules.vtkRenderingFreeType",
            "--include-module=vtkmodules.util.numpy_support", "--include-data-files=LICENSE=LICENSE",

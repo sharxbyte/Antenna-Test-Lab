@@ -30,7 +30,8 @@ def lab():
 
 
 def station():
-    return dict(x=0.0, y=0.0, height=10.0, design=0, power=50.0, loss=1.0, turn=0.0, reach=10_000.0, spots=[], mode="Narrow FM voice")
+    # others: more stations, each dict(name, x, y, height, design, power, loss, turn); bearings: fox-hunt [x, y, degrees from north]
+    return dict(x=0.0, y=0.0, height=10.0, design=0, power=50.0, loss=1.0, turn=0.0, reach=10_000.0, spots=[], mode="Narrow FM voice", others=[], bearings=[])
 
 
 @dataclass
@@ -46,6 +47,7 @@ class Project:
     wind: Setup = field(default_factory=Setup)
     wiring: Wiring = field(default_factory=Wiring.standard)
     sun: dict = field(default_factory=lambda: dict(flux=120.0, k=2.0, radio=0, live=None))
+    checks: dict = field(default_factory=dict)        # the user's own measurements and sign-off for the report, as typed
     path: str | None = None
 
     @property
@@ -58,7 +60,7 @@ class Project:
         s = {k: deepcopy(v) for k, v in self.site.__dict__.items() if k not in ("map", "cover_grid")}
         return dict(format=FORMAT, program=__version__, designs=[d.to_dict() for d in self.designs], current=self.current, body=self.body.to_dict(), lab=deepcopy(self.lab),
                     walls=[w.to_dict() for w in self.walls], site=s, station=deepcopy(self.station), receiver=dict(self.receiver.__dict__), wind=dict(self.wind.__dict__),
-                    wiring=self.wiring.to_dict(), sun=deepcopy(self.sun))
+                    wiring=self.wiring.to_dict(), sun=deepcopy(self.sun), checks=deepcopy(self.checks))
 
     def take(self, d):
         """Replace everything but the map's grids with what to_dict gave."""
@@ -78,6 +80,7 @@ class Project:
         self.site.map, self.site.cover_grid = grids
         self.station, self.receiver, self.wind = {**station(), **deepcopy(d["station"])}, known(Receiver, d["receiver"]), known(Setup, d["wind"])
         self.wiring, self.sun = Wiring.from_dict(d["wiring"]), deepcopy(d["sun"])
+        self.checks = deepcopy(d.get("checks", {}))
         return self
 
     # ------------------------------------------------------------ files

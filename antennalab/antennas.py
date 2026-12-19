@@ -26,6 +26,7 @@ class Wire:
     material: str = "Copper"
     segs: int = 0                            # 0: chosen by the solver
     taper: tuple = ()                        # ((length, radius), ...) of one half from the centre out; empty: one size
+    coat: tuple = ()                         # (thickness in m, permittivity) of insulation or paint; empty: bare
 
     def length(self):
         return float(np.linalg.norm(np.subtract(self.b, self.a)))
@@ -308,6 +309,20 @@ def _phased(p):
                  [Feed(0, 0.0), Feed(1, 0.0, 1.0, p["phase"])])
 
 
+@template("flattop", "Two driven dipoles, phased (W8JK type)",
+          "Two dipoles side by side, both fed, with the phase between them set here. Fed 180° apart at close spacing it is the W8JK "
+          "flat-top beam of John Kraus: two-way, end-fire, along the line joining them, with more gain than one dipole. About 135° "
+          "at an eighth of a wave gives a one-way beam, the idea behind the HB9CV and ZL-special. Close spacing lowers the feed "
+          "resistance and the bandwidth, and raises the loss: watch the SWR and the current.",
+          ("length", "Length of each", "0.47 * wavelength", "End to end"), ("spacing", "Spacing", "0.125 * wavelength", "Between the two"),
+          ("phase", "Phase of the front one", "180", "Degrees. 180: two-way (W8JK); about 135 with 1/8 wave spacing: one way"), WIRE_R,
+          tune="length", height="1 * wavelength")
+def _flattop(p):
+    h = p["length"] / 2
+    return Model([Wire((x, -h, 0), (x, h, 0), p["radius"], n) for x, n in ((0, "Rear"), (p["spacing"], "Front"))],
+                 [Feed(0, .5), Feed(1, .5, 1.0, p["phase"])])
+
+
 @template("phased_yagi", "Yagi with two driven elements (10 m)",
           "A short, light beam: the two rear elements are joined by a crossed line, so both are driven and the match to 50 ohm is direct. After L. B. Cebik.",
           ("half1", "Rear driver, half length", "102.5 in", "Centre to tip"), ("half2", "Front driver, half length", "96.5 in", "Centre to tip. This one is fed"),
@@ -348,6 +363,10 @@ class Design:
     z0: float = 50.0                                  # what the SWR is measured against
     turn: float = 0.0                                 # degrees about the upright axis
     tilt: float = 0.0                                 # degrees about its own forward axis; 90 makes a level beam upright
+    metal: str = ""                                   # one metal for every wire and tube; empty: as each wire says
+    coating: str = ""                                 # insulation or paint on every wire, by its name in the materials; empty: bare
+    coat: str = "0.5 mm"                              # its thickness
+    purpose: dict = field(default_factory=dict)       # what the design assistant was asked for
 
     @staticmethod
     def new(kind, freq=14.2e6, name=None):
@@ -362,6 +381,14 @@ class Design:
         v = self.values()
         m = self._own(v) if self.kind == "own" else TEMPLATES[self.kind].build(v)
         m.loads = m.loads + [Load(int(w), float(at), P.evaluate(r, v), P.evaluate(l, v) * 1e-6, P.evaluate(c, v) * 1e-12, bool(par)) for w, at, r, l, c, par in self.loads]
+        for w in m.wires:
+            w.material = self.metal or w.material
+        if self.coating:
+            t, eps = P.evaluate(self.coat, v), coating_eps(self.coating, self.freq)
+            if t < 0:
+                raise ValueError("The coating cannot be thinner than nothing")
+            for w in m.wires:
+                w.coat = (t, eps) if t else ()
         check(m)
         R = rotation(self.turn, self.tilt)
         z = P.evaluate(self.height, v) if placed and self.ground != "free" else 0.0
@@ -423,6 +450,14 @@ def stepped(text, w, e):
     if abs(sum(q for q, _ in out) - half) > 1e-4 * half or min(min(q) for q in out) <= 0:
         raise ValueError(f"{w.name}: its steps do not add up to half its length ({half:.5g} m)")
     return tuple(out)
+
+
+def coating_eps(name, f):
+    from .materials import library
+    m = library().get(name)
+    if m is None or m.sigma is not None:
+        raise ValueError(f"{name} is not an insulator")
+    return float(m.props(f)[0].real)
 
 
 def rotation(turn, tilt=0.0):

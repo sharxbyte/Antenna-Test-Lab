@@ -294,16 +294,21 @@ def antenna(view, name, model, result=None, place=(0, 0, 0), turn=0.0, scale=1.0
         view.lines(f"{name}_line{k}", np.array(e) @ R.T + place, [[0, 1]], "s3", 2)
 
 
-def pattern(view, name, r, place, size, opacity=.45, span=30.0, turn=0.0):
-    """The gain in every direction as a surface: its distance from the middle is the gain, down to `span` dB below the strongest."""
-    top = r.gain.max()
-    q = np.clip((r.gain - top + span) / span, 0, 1)
-    t, f = np.radians(r.theta)[:, None], np.radians(r.phi + turn)[None, :]
+def lobes(view, name, level, theta, phi, place, size, span=30.0, opacity=.45, stops=None, turn=0.0):
+    """A strength in every direction as a surface: its distance from the middle shows `level` (dB, 0 at the strongest) down to
+    `span` dB below it. A smaller span stretches the differences, so the lobes and the way it points stand out."""
+    q = np.clip((np.asarray(level, float) + span) / span, 0, 1)
+    t, f = np.radians(theta)[:, None], np.radians(np.asarray(phi, float) + turn)[None, :]
     V = (np.stack([np.sin(t) * np.cos(f), np.sin(t) * np.sin(f), np.cos(t) * np.ones_like(f)], -1) * q[..., None] * size).reshape(-1, 3) + np.asarray(place, float)
     m, n = q.shape
     i = (np.arange(m - 1)[:, None] * n + np.arange(n - 1)).ravel()
     F = np.concatenate([np.c_[i, i + n, i + n + 1], np.c_[i, i + n + 1, i + 1]])
-    view.mesh(name, V, F, rgb=plots.shade(q.ravel()), opacity=opacity, smooth=True)
+    view.mesh(name, V, F, rgb=plots.shade(q.ravel()) if stops is None else plots._mix(stops, q.ravel()), opacity=opacity, smooth=True)
+
+
+def pattern(view, name, r, place, size, opacity=.45, span=30.0, turn=0.0):
+    """The gain in every direction as a surface: its distance from the middle is the gain, down to `span` dB below the strongest."""
+    lobes(view, name, r.gain - r.gain.max(), r.theta, r.phi, place, size, span, opacity, turn=turn)
 
 
 def grid(view, size, step=None, z=0.0, name="grid"):

@@ -7,18 +7,18 @@ import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QFileDialog, QHeaderView, QInputDialog, QLineEdit, QMenu, QSlider, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from .. import bands, nec, station
+from .. import bands, nec, station, wizard
 from ..const import C0
 from ..antennas import EARTHS, GROUNDS, TEMPLATES, Design
 from ..materials import library
 from . import common
 from .common import Formula, Later, Polar, Tab
-from .plots import XYPlot
+from .plots import SmithChart, XYPlot
 from .view3d import View3D
 from .widgets import Choice, Number, button, check, documents, label, remember, row
 
 GROUPS = [("Wires", ["dipole", "inverted_v", "ocf", "efhw", "folded", "delta"]), ("Verticals", ["vertical", "ground_plane", "jpole", "phased"]),
-          ("Beams", ["yagi3", "yagi5", "moxon", "quad", "lpda", "phased_yagi"]), ("Loops and coils", ["loop", "helix"])]
+          ("Beams", ["yagi3", "yagi5", "moxon", "quad", "lpda", "phased_yagi", "flattop"]), ("Loops and coils", ["loop", "helix"])]
 WIRE_HEAD = ["Name", "X start", "Y start", "Z start", "X end", "Y end", "Z end", "Radius", "Material", "Steps"]
 
 
@@ -54,19 +54,24 @@ class DesignTab(Tab):
         super().__init__(app)
         self.result = self.facts = self.model = self.swept = None
         self.keep = []                                     # results to compare with: (name, Result, facts, sweep)
-        self.show_pattern, self.opacity, self.fit = True, .45, True
+        self.show_pattern, self.opacity, self.fit, self.span = True, .45, True, 30.0
         self.later = Later(self, self.solve)
         self.filling = False
         self.numbers = label("", wrap=True)
         self.numbers.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.az, self.el = Polar("Seen from above, dBi"), Polar("Seen from the side, dBi")
         self.swr, self.ohm = XYPlot(200), XYPlot(200)
+        self.smith = SmithChart(300)
+        self.smith.setToolTip("Smith chart of the feed point over the swept frequencies, against the chosen Z0. "
+                              "Dashed traces: results kept for comparison. Square: lowest frequency; pink dot: design frequency")
         self.match = label("", "muted")
         self.notes = label("", "warn")
         self.side.head("Result")
         self.side.add(self.numbers, self.notes, self.az, self.el)
         self.side.head("Match against frequency")
         self.side.add(self.swr, self.ohm)
+        self.side.head("Smith chart")
+        self.side.add(self.smith)
         self.side.head("Matching parts")
         self.side.add(self.match)
 
@@ -74,7 +79,11 @@ class DesignTab(Tab):
     def refresh(self):
         p, d = self.panel, self.p.design
         p.reset()
-        p.add(row(Choice([(x.name, i) for i, x in enumerate(self.p.designs)], self.p.current, self._choose), button("New", self._new, "Start another antenna from a template"), button("⋯", self._more, "Rename, copy, delete, import and export")))
+        p.add(row(Choice([(x.name, i) for i, x in enumerate(self.p.designs)], self.p.current, self._choose), button("New", self._new, "Start another antenna from a template"),
+                  button("Hide assistant" if getattr(self, "assist", False) else "Assistant", self._assist_toggle, "Say what the antenna is for: it suggests a style, works out the sizes and the height"),
+                  button("⋯", self._more, "Rename, copy, delete, import and export")))
+        if getattr(self, "assist", False):
+            self._assistant(p)
         about = TEMPLATES[d.kind].about if d.kind != "own" else "Your own wires. Edit them in the table under the picture."
         p.add(label(about, "muted"))
         p.head("Frequency and power")
@@ -118,6 +127,13 @@ class DesignTab(Tab):
         s.setValue(int(self.opacity * 100))
         s.valueChanged.connect(self._opacity)
         p.field("Solidness", s)
+        s = QSlider(Qt.Orientation.Horizontal)
+        s.setRange(3, 60)
+        s.setValue(int(self.span))
+        s.setToolTip("How many dB below the strongest direction the surface reaches. Fewer dB stretch the lobes, so the way it points stands out")
+        s.valueChanged.connect(self._span)
+        self.span_text = label(f"{self.span:.0f} dB shown", "muted")
+        p.field("Lobe scale", row(s, self.span_text))
         p.add(row(button("Keep to compare", self._hold, "Keep these curves while you change the antenna"), *([button("Forget", self._forget, "Remove the kept curves")] if self.keep else []), stretch=True))
         self._fill_table()
         self.later.start()
@@ -165,9 +181,9 @@ class DesignTab(Tab):
 
     def _band(self):
         here = bands.at(self.p.design.freq)
-        rows = [("None chosen" if not here else here[0]["service"] + ", " + here[0]["name"], None)]
+        rows = [("None chosen" if not here else bands.title(here[0]), None)]
         for s in bands.services():
-            rows += [(f"{s}: {b['name']}" if b["name"] else s, (b["low"] + b["high"]) / 2) for b in bands.table() if b["service"] == s]
+            rows += [(bands.title(b), (b["low"] + b["high"]) / 2) for b in bands.table() if b["service"] == s]
         w = Choice(rows, None, lambda v: v and self._set("freq", v, True))
         lim = "\n".join(f"{b['service']} {b['name']}: {b['limit']} ({b['source']})" for b in here[:4])
         w.setToolTip("US bands, read December 2026. Choosing one sets its middle.\n" + lim)
@@ -237,6 +253,67 @@ class DesignTab(Tab):
             s.setToolTipsVisible(True)
         m.addAction("Own wires", lambda: self._start("own"))
         m.exec(self.cursor().pos())
+
+    # ------------------------------------------------------------ the assistant
+    def _assist_toggle(self):
+        self.assist = not getattr(self, "assist", False)
+        self.refresh()
+
+    def _assistant(self, p):
+        w = self.wish = getattr(self, "wish", None) or wizard.Wish.of("local")
+        p.head("Assistant: what is it for?")
+        p.field("Purpose", Choice([(v[0], k) for k, v in wizard.PURPOSES.items()], w.purpose, self._purpose))
+        styles = [("Suggest styles for me", "")] + [(TEMPLATES[k].title, k) for _, ks in GROUPS for k in ks]
+        p.field("Style", Choice(styles, w.style, lambda v: self._wish("style", v)))
+        p.field("Frequency", Number(w.freq, "MHz", 1e-6, .003, 300_000, 6, .05, lambda v: self._wish("freq", v)))
+        p.field("Power", Number(w.power, "W", 1, 1e-3, 2e6, 3, 10, lambda v: self._wish("power", v)))
+        ft = self.app.unit == "ft"
+        r = Number(w.range, "mi" if ft else "km", 1 / 1609.344 if ft else .001, 0, 40000, 2, 1, lambda v: self._wish("range", v))
+        r.setToolTip("How far it must reach; 0: no goal. Above 30 MHz it is checked over level ground; below, the sky decides, see Band conditions")
+        p.field("Must reach", r)
+        p.field("Room sideways", self.metres(w.wide, lambda v: self._wish("wide", v), 0, 1e4, "Widest it may be; 0: no limit"))
+        p.field("Highest allowed", self.metres(w.top, lambda v: self._wish("top", v), 0, 1e4, "Tallest point allowed, such as a rule or a roof; 0: no limit"))
+        p.add(button("Suggest" if not w.style else "Work out the sizes", self._suggest, "Solves each style with the wire solver: a few seconds", True))
+        for o in getattr(self, "offers", [])[:6]:
+            if o.get("gain") is None:
+                p.add(label(f"{o['title']}: " + "; ".join(o["notes"]), "muted"))
+                continue
+            h = o["height"]
+            t = (f"{o['title']}: {o['gain']:.1f} dBi, SWR {o['swr']:.1f}, {self.length(o['wide'])} wide, {self.length(o['deep'])} deep, {self.length(o['tall'])} tall. "
+                 f"Height: ideal {self.length(h['ideal'])}" + (f", best within your limit {self.length(h['best'])}" if h["limited"] else "") + ". " + h["why"]
+                 + (". " + "; ".join(o["notes"]) if o["notes"] else "") + ("" if o["fits"] else ". DOES NOT FIT"))
+            p.add(label(t, None if o["fits"] else "warn"), button(f"Make this {o['title']}", lambda k=o["kind"], h=h: self._make(k, h), "Adds it as a new antenna, sized and tuned"))
+
+    def _purpose(self, k):
+        self.wish = wizard.Wish.of(k, power=self.wish.power, wide=self.wish.wide, top=self.wish.top, style=self.wish.style)
+        self.offers = []
+        self.refresh()
+
+    def _wish(self, k, v):
+        setattr(self.wish, k, v)
+        self.offers = []
+        if k == "style":
+            self.refresh()
+
+    def _suggest(self):
+        w = deepcopy(self.wish)
+
+        def done(x):
+            self.offers = x
+            self.refresh()
+        self.run.start(lambda pr, st: wizard.suggest(w, pr, st), done, "Trying the styles")
+
+    def _make(self, kind, h):
+        w = deepcopy(self.wish)
+
+        def done(x):
+            d, said = x
+            if d.ground != "free" and h["best"]:
+                d.height = f"{h['best']:.4g} m"
+            self.p.designs.append(d)
+            self._choose(len(self.p.designs) - 1)
+            self.app.say(f"{d.name}: " + ("; ".join(said) or "made from the template") + f". Height {self.length(h['best'])}: {h['why']}")
+        self.run.start(lambda pr, st: wizard.build(w, kind, pr, st), done, "Sizing and tuning")
 
     def _start(self, kind):
         f = 28.5e6 if kind == "phased_yagi" else self.p.design.freq
@@ -426,6 +503,10 @@ class DesignTab(Tab):
         self.swr.set(mhz, S, "Frequency, MHz", "SWR", 1, min(10, max(3, float(np.nanmax(S[0][1])))), level=(2, "SWR 2"))
         self.swr.mark = self.ohm.mark = d.freq / 1e6
         self.ohm.set(mhz, [("Resistance", z.real, "s1", False), ("Reactance", z.imag, "s2", True)], "Frequency, MHz", "Ω", level=(0, ""))
+        sm = [("Now", f, z, z0, "s1", False)]
+        for k, (n, r, q, (f2, z2, r0)) in enumerate(self.keep[-3:]):
+            sm.append((n, f2, z2, z0, ("s2", "s3", "s4")[k], True))       # kept results, against today's Z0, so they compare
+        self.smith.set(sm, d.freq)
 
     def _matching(self, d):
         z = complex(self.result.z[0])
@@ -454,16 +535,21 @@ class DesignTab(Tab):
         if r.ground != "free":
             common.grid(v, max(size * 2, hi[2] * 1.5))
         if self.show_pattern:
-            common.pattern(v, "pattern", r, mid if r.ground == "free" else (mid[0], mid[1], 0), max(size, 1e-3) * (.75 if r.ground == "free" else 1.0), self.opacity)
+            common.pattern(v, "pattern", r, mid if r.ground == "free" else (mid[0], mid[1], 0), max(size, 1e-3) * (.75 if r.ground == "free" else 1.0), self.opacity, self.span)
         else:
             v.remove("pattern")
         q = self.facts
         a, t = np.radians(q["phi"]), np.radians(q["theta"])
-        L = size * .95
+        u = np.array([np.sin(t) * np.cos(a), np.sin(t) * np.sin(a), np.cos(t)])
         base = mid if r.ground == "free" else np.array([mid[0], mid[1], 0])
-        common.arrows(v, "beam", base, np.array([[np.sin(t) * np.cos(a), np.sin(t) * np.sin(a), np.cos(t)]]) * L, "s2", 3)
+        # the arrow starts clear of every wire, so it is never read as part of the antenna: past the antenna's own reach along u, plus a gap
+        P = np.array([q for w in m.wires for q in (w.a, w.b)], float)
+        reach = float(np.max((P - base) @ u))
+        gap = max(size, 1e-3) * .25
+        common.arrows(v, "beam", base + u * (max(reach, 0.0) + gap), u[None] * max(size, 1e-3) * .45, "s3", 2)
         v.corner_text("tl", f"{self.p.design.name}   {q['gain']:.1f} dBi")
-        v.corner_text("bl", "Colour along the wires: current, from grey (none) to orange (most). Pink dot: feed point. Orange arrow: strongest direction")
+        v.corner_text("bl", "Colour along the wires: current, from grey (none) to orange (most). Pink dot: feed point. "
+                            "Green arrow, set apart from the antenna: strongest direction, not a wire")
         if self.fit:
             v.look(base, size * 3.2)
             self.fit = False
@@ -471,6 +557,11 @@ class DesignTab(Tab):
 
     def _pattern_on(self, on):
         self.show_pattern = on
+        self.draw()
+
+    def _span(self, x):
+        self.span = float(x)
+        self.span_text.setText(f"{x} dB shown")
         self.draw()
 
     def _opacity(self, x):

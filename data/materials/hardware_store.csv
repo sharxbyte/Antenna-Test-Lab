@@ -1,0 +1,12 @@
+name,material,shape,outside_mm,wall_mm,width_mm,use,source,status
+"EMT conduit, 1/2 in trade size","Steel pipe, galvanised",tube,17.9,1.07,,"Masts, booms, ground-plane radials","Nominal trade size of US electrical metallic tubing (ANSI C80.3), as remembered","estimated: measure your part"
+"EMT conduit, 3/4 in trade size","Steel pipe, galvanised",tube,23.4,1.24,,"Masts and booms","Nominal trade size of US electrical metallic tubing (ANSI C80.3), as remembered","estimated: measure your part"
+"EMT conduit, 1 in trade size","Steel pipe, galvanised",tube,29.5,1.45,,"Masts","Nominal trade size of US electrical metallic tubing (ANSI C80.3), as remembered","estimated: measure your part"
+"PVC pipe, schedule 40, 1/2 in","PVC, rigid",tube,21.3,2.77,,"Spreaders, J-pole and loop supports, radome sleeves","Nominal size, ASTM D1785 schedule 40, as remembered","estimated: measure your part"
+"PVC pipe, schedule 40, 3/4 in","PVC, rigid",tube,26.7,2.87,,"Spreaders, short masts","Nominal size, ASTM D1785 schedule 40, as remembered","estimated: measure your part"
+"PVC pipe, schedule 40, 1 in","PVC, rigid",tube,33.4,3.38,,"Short masts, radomes","Nominal size, ASTM D1785 schedule 40, as remembered","estimated: measure your part"
+"Fibreglass driveway marker, 1/4 in","Fibreglass, pultruded",rod,6.35,,,"Spreaders, insulating supports, quad arms","Typical stake diameter sold in US hardware stores, as remembered; the radio loss of its paint is unknown","estimated: measure your part"
+"Fibreglass driveway marker, 3/8 in","Fibreglass, pultruded",rod,9.5,,,"Spreaders, insulating supports","Typical stake diameter sold in US hardware stores, as remembered","estimated: measure your part"
+"Copper pipe, type M, 1/2 in","Copper, hard drawn",tube,15.9,0.71,,"J-poles, verticals, radiating tubes","Nominal size, ASTM B88 type M, as remembered","estimated: measure your part"
+"Steel tape measure blade, 1 in","Steel, ordinary",strip,,0.15,25.4,"Tape-measure Yagi elements for 2 m fox hunting","Typical blade width; thickness unknown, written as a guess","estimated: measure your part"
+"Aluminium foil tape","Aluminium 6063-T5",foil,,0.08,50.8,"Shields, ground planes on plastic, quick patch elements","Typical HVAC foil tape, foil thickness as remembered; its adhesive does not conduct","estimated: measure your part; the alloy is not 6063, only its conductivity matters for radio"

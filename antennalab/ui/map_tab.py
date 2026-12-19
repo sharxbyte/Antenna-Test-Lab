@@ -6,9 +6,9 @@ from dataclasses import replace
 
 import numpy as np
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFileDialog, QInputDialog, QSlider
+from PySide6.QtWidgets import QFileDialog, QInputDialog, QLineEdit, QSlider
 
-from .. import ground, landcover, links, nec, terrain, weather
+from .. import foxhunt, globe, grid, ground, landcover, links, nec, obstacles, results, sky, sun, terrain, weather
 from ..const import EARTH_R_EFF
 from . import common, plots, theme
 from .common import Tab
@@ -32,6 +32,7 @@ class MapTab(Tab):
         super().__init__(app)
         self.cover = self.path = None
         self.places, self.tool, self.tall, self.fit, self.paint = [], "point", 1.0, True, True
+        self.pending, self.rings = None, None                # first click of a fence or line; sky-wave rings (near, far) in m
         self.info, self.warn, self.budget, self.credit = label(""), label("", "warn"), label(""), label("", "muted")
         for x in (self.info, self.budget):
             x.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -45,6 +46,15 @@ class MapTab(Tab):
             box.setStyleSheet(f"background: {theme.q(c).name()}")
             s.add(row(box, label(t, None, False), stretch=True))
         s.add(self.warn)
+        self.links_text, self.fox_text, self.sky_text = label(""), label(""), label("")
+        for x in (self.links_text, self.fox_text, self.sky_text):
+            x.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        s.head("Links between stations")
+        s.add(self.links_text)
+        s.head("Fox hunt")
+        s.add(self.fox_text)
+        s.head("Sky waves")
+        s.add(self.sky_text)
         s.head("Path to the last point")
         s.add(self.budget, self.profile, self.heights)
         s.add(self.credit)
@@ -61,6 +71,12 @@ class MapTab(Tab):
         lat, lon = [Number(v or 0.0, "°", 1, -a, a, 5, .1, fn) for v, a, fn in ((here[0], 85, lambda v: self._site("lat", v)), (here[1], 180, lambda v: self._site("lon", v)))]
         p.field("Latitude", lat)
         p.field("Longitude", lon)
+        loc = QLineEdit(grid.locator(*here) if here[0] is not None else "")
+        loc.setMaxLength(8)
+        loc.setPlaceholderText("such as DM79lr")
+        loc.setToolTip("Maidenhead grid locator of the centre. Type one to move there (the middle of its square)")
+        loc.editingFinished.connect(lambda: self._locator(loc.text()))
+        p.field("Grid locator", loc)
         w = Number(self._half() * 2, "mi" if self.app.unit == "ft" else "km", 1 / 1609.344 if self.app.unit == "ft" else .001, .5, 700, 1, 5)
         w.setToolTip("Width of the square of land to fetch")
         p.field("Width", w)
@@ -76,9 +92,17 @@ class MapTab(Tab):
         if s.where():
             p.add(button("Fetch the weather now", self._weather, "Rain, air and wind at this place, from Open-Meteo. Sends the place to about 10 m"))
         p.head("Your station")
+        call = self.app.settings.value("callsign", "") or ""
+        at = s.latlon(st["x"], st["y"]) if s.where() else None
+        p.add(label((f"{call}, " if call else "No callsign set (Help → Station settings), ") + (f"grid {grid.locator(*at)}" if at else "place not set"), "muted"))
         d = self.p.designs[st["design"]]
         p.field("Antenna", Choice([(x.name, i) for i, x in enumerate(self.p.designs)], st["design"], lambda v: self._st("design", v, True)))
         p.add(label(f"{d.freq / 1e6:.6g} MHz. Change it in Antenna design", "muted"))
+        pf = st.get("pattern_file")
+        p.add(row(button("Use a saved pattern", self._use_pattern, "An .antresult from the Antenna Lab, or a measured pattern as CSV: elevation, azimuth, gain in dBi"),
+                  *([button("Use the solved one", lambda: (st.pop("pattern_file", None), self._edited(True)))] if pf else []), stretch=True))
+        if pf:
+            p.add(label(f"Pattern from {pf}", "warn"))
         p.field("Antenna height", self.metres(st["height"], lambda v: self._st("height", max(v, .1)), .1, 3000, "Above the ground at its foot"))
         p.field("Transmitter power", Number(st["power"], "W", 1, 1e-6, 5e6, 4, 5, lambda v: self._st("power", v)))
         p.field("Feed line loss", Number(st["loss"], "dB", 1, 0, 60, 2, .5, lambda v: self._st("loss", v)))
@@ -99,14 +123,26 @@ class MapTab(Tab):
         p.field("Its height", self.metres(rx.height, lambda v: self._rx("height", max(v, .1)), .1, 3000))
         p.field("Noise around it", Choice(list(links.NOISE), rx.area, lambda v: self._rx("area", v)))
         p.head("Click on the map to")
-        p.add(Choice([("Check the path to a point", "point"), ("Place the station", "place"), ("Add a place that must be reached", "spot")], self.tool, lambda v: setattr(self, "tool", v)))
+        tools = [("Check the path to a point", "point"), ("Place the station", "place"), ("Add a place that must be reached", "spot"),
+                 ("Place another station", "other"), ("Add a fox-hunt bearing taken here", "bear")]
+        tools += [(f"Draw: {v[0]}" + (" (click both ends)" if v[1] == "line" else ""), "draw:" + k) for k, v in obstacles.KINDS.items() if v[1] in ("line", "spot")]
+        p.add(Choice(tools, self.tool, self._tool))
         if st["spots"]:
             p.add(label(f"{len(st['spots'])} place(s) must be reached", "muted"), button("Forget them", lambda: (st["spots"].clear(), self._edited(True))))
+        if self.cover is not None:
+            p.add(button("Save the coverage", self._save_cover, "Coverage and the links, as an .antresult file"))
         p.add(button("Find the best place", self._best, "Try the station at 49 places round here: for the places that must be reached, or else for the most ground covered"))
         for i, (score, x, y, g) in enumerate(self.places[:4]):
             p.add(button(f"{i + 1}. " + (f"{score:.1f} dB to spare at the worst place" if st["spots"] else f"{score:,.0f} km² covered") + f", ground {self.length(g)}", lambda x=x, y=y: self._move(x, y), "Move the station here"))
+        self._more_panels(p, st, s)
         p.head("Picture")
         p.add(check("Show the coverage", self.paint, self._paint))
+        self.world = getattr(self, "world", False)
+        p.add(check("World view, low resolution", self.world, self._world, "The whole Earth with coastlines: the station, other stations, sky-wave rings "
+                    "and fox-hunt bearings as great circles. Clicks on the map work in the normal view only"))
+        self.bent = getattr(self, "bent", False)
+        p.add(check("Show where diffraction decides", self.bent, lambda v: (setattr(self, "bent", v), self.draw()),
+                    "Places reached only by bending over hills or the Earth's curve, shaded by the dB that bending costs (6 dB or more)"))
         q = QSlider(Qt.Orientation.Horizontal)
         q.setRange(10, 100)
         q.setValue(int(self.tall * 10))
@@ -114,6 +150,125 @@ class MapTab(Tab):
         q.valueChanged.connect(lambda v: (setattr(self, "tall", v / 10), self.view.set_heights(v / 10)))
         p.field("Hills drawn taller", q)
         self.credit.setText(s.map.credit if s.map is not None else "")
+        self.draw()
+
+    # ------------------------------------------------------------ more stations, structures, fox hunt, sky waves
+    def _tool(self, v):
+        self.tool, self.pending = v, None
+
+    def _more_panels(self, p, st, s):
+        p.head("Other stations")
+        for i, o in enumerate(st["others"]):
+            p.add(label(f"{o['name']}: {self.length(o['x'])} east, {self.length(o['y'])} north", "muted"))
+            p.field("Antenna", Choice([(x.name, k) for k, x in enumerate(self.p.designs)], o["design"], lambda v, o=o: self._other(o, "design", v)))
+            p.field("Height, power", row(self.metres(o["height"], lambda v, o=o: self._other(o, "height", max(v, .1)), .1, 3000),
+                                          Number(o["power"], "W", 1, 1e-6, 5e6, 4, 5, lambda v, o=o: self._other(o, "power", v))))
+            p.field("Turned", row(Number(o["turn"], "°", 1, -360, 360, 1, 5, lambda v, o=o: self._other(o, "turn", v)), button("Remove", lambda i=i: self._drop(st["others"], i))))
+        if st["others"]:
+            p.add(button("Work out the links both ways", self._links, "Every pair of stations, each way, with heights, ground and the antennas' patterns", True))
+        else:
+            p.add(label("Choose \"Place another station\" below and click on the map", "muted"))
+        p.head("Structures")
+        n = len(s.things)
+        p.add(label(f"{n} on the map. They stand in the way of the coverage and the paths" if n else "None yet: draw them with the tools below, or look them up", "muted"))
+        if n:
+            for i, t in enumerate(s.things[-4:]):
+                j = n - min(n, 4) + i
+                p.add(row(label(f"{t['name']}, {self.length(t['height'])} high" + (" (OpenStreetMap)" if t.get("source") == "osm" else ""), None, False),
+                          button("×", lambda j=j: self._drop(s.things, j), "Remove it"), stretch=True))
+            p.add(button("Remove all structures", lambda: (s.things.clear(), self._edited(True))))
+        if s.where():
+            p.add(button("Look up structures (OpenStreetMap)", self._osm, "Power lines, towers, fences, walls and buildings near the station. "
+                         "Sends the corners of a square round it to the Overpass service. Data (c) OpenStreetMap contributors, ODbL"))
+        p.head("Fox hunt")
+        self._fox()
+        for i, b in enumerate(st["bearings"]):
+            p.field(f"Bearing {i + 1}", row(Number(b[2], "°", 1, 0, 360, 1, 1, lambda v, b=b: self._bear(b, v)), button("×", lambda i=i: self._drop(st["bearings"], i))))
+        if not st["bearings"]:
+            p.add(label("Choose \"Add a fox-hunt bearing\" and click where each bearing was taken, then type the bearing, degrees from north", "muted"))
+        if self.p.designs[st["design"]].freq < 30e6:
+            p.head("Sky waves")
+            p.add(button("Show the skip zone and NVIS", self._sky, "Rings where waves come back from the sky now, from the sun's numbers in Band conditions"))
+
+    def _other(self, o, k, v):
+        o[k] = v
+        self._edited()
+
+    def _drop(self, rows, i):
+        del rows[i]
+        self._edited(True)
+
+    def _bear(self, b, v):
+        b[2] = float(v)
+        self._fox()
+        self.changed()
+        self.draw()
+
+    def _fox(self):
+        b = self.p.station["bearings"]
+        c = foxhunt.crossing(b)
+        if len(b) < 2:
+            self.fox_text.setText("Two bearings or more find where they cross" if b else "")
+        elif c is None:
+            self.fox_text.setText("The bearings are parallel: take one from another place")
+        else:
+            here = self.p.site.latlon(c["x"], c["y"]) if self.p.site.where() else None
+            self.fox_text.setText(f"Best crossing: {self.length(c['x'])} east, {self.length(c['y'])} north" + (f", grid {grid.locator(*here)}" if here else "")
+                                  + f". The lines miss it by {self.length(c['spread'])} on average." + (f" {c['why']}" if c["why"] else ""))
+        self.crossing = c
+
+    def _links(self):
+        st, s, rx = self.p.station, deepcopy(self.p.site), replace(self.p.receiver)
+        makes = [self.transmitter()] + [self.transmitter(o) for o in st["others"]]
+
+        def done(out):
+            t = []
+            names = [self.p.designs[st["design"]].name] + [o["name"] for o in st["others"]]
+            for q in out:
+                head = f"{names[q['a']]} and {names[q['b']]}, {self.far(q['distance'])} apart"
+                if q["why"]:
+                    t.append(f"{head}: {q['why']}")
+                    continue
+                for w in q["ways"]:
+                    head += f"\n  {w['sender']} → {w['hearer']}: {w['dbm']:.0f} dBm, {abs(w['margin']):.1f} dB {'to spare' if w['margin'] >= 0 else 'too weak'}"
+                t.append(head)
+            self.links_text.setText("\n".join(t))
+        self.run.start(lambda p, stop: links.between(s, [m() for m in makes], rx), done, "Working out the links")
+
+    def _osm(self):
+        s, st = self.p.site, self.p.station
+        half = min(self._half(), 1500.0)
+
+        def done(got):
+            s.things[:] = [t for t in s.things if t.get("source") != "osm"] + got
+            self._edited(True)
+            self.app.say(f"{len(got)} structures from OpenStreetMap, {self.far(half * 2)} square. {obstacles.CREDIT}")
+        site = deepcopy(s)
+        self.run.start(lambda p, stop: obstacles.fetch(site, st["x"], st["y"], half), done, "Looking up structures")
+
+    def _sky(self):
+        st, s = self.p.station, self.p.site
+        here = s.latlon(st["x"], st["y"]) if s.where() else None
+        if here is None:
+            self.app.say("Give the map a latitude and longitude first", True)
+            return
+        d, q = self.p.designs[st["design"]], self.p.sun
+        import datetime as dt
+        z = sky.zones(d.freq, *here, dt.datetime.now(sun.UTC), q["flux"], q["k"])
+        if not z["open"]:
+            self.rings = None
+            self.sky_text.setText(f"{d.freq / 1e6:.6g} MHz: the sky does not return it here now ({z['why']}). Ground wave only")
+        else:
+            r = nec.of(d)
+            up = float(r.gain[r.theta <= 30].max()) if r.ground != "free" else float(r.gain[(r.theta <= 30) | (r.theta >= 150)].max())
+            self.rings = (z["near"] * 1000, z["far"] * 1000)
+            nvis = z["near"] < 1e-6
+            self.sky_text.setText(
+                (f"NVIS works now: waves sent nearly straight up return all round, out to about {z['far']:.0f} km in one hop. "
+                 if nvis else f"Skip zone: sky waves come down from {z['near']:.0f} km out to about {z['far']:.0f} km in one hop. Between the ground wave's end and {z['near']:.0f} km, nothing is heard. ")
+                + f"Highest frequency returned straight up about {z['top'] / sky.LONG:.1f} MHz. Your antenna sends {up:.1f} dBi within 30° of straight up"
+                + (", good for NVIS." if up > 3 else ": low for NVIS; a low horizontal wire, 0.1 to 0.25 wave up, does better.")
+                + " Rule of thumb for one layer at 300 km, not a forecast. Diffraction round hills is in the coverage; the sky wave is not.")
         self.draw()
 
     def _half(self):
@@ -134,6 +289,47 @@ class MapTab(Tab):
         if k in ("lat", "lon") and self.p.site.map is None and None in (self.p.site.lat, self.p.site.lon):
             self.p.site.lat, self.p.site.lon = self.p.site.lat or 0.0, self.p.site.lon or 0.0
         self._edited()
+
+    def _use_pattern(self):
+        f, _ = QFileDialog.getOpenFileName(self, "Use a saved pattern", documents(), f"Antenna results (*{results.SUFFIX});;Measured pattern (*.csv)")
+        if not f:
+            return
+        try:
+            q = results.load(f)
+        except ValueError as e:
+            self.app.say(str(e), True)
+            return
+        if q.get("pattern") is None or q["pattern"].gain is None:
+            self.app.say("That file holds no pattern", True)
+            return
+        self.p.station["pattern_file"] = f
+        self._edited(True)
+
+    def _save_cover(self):
+        if self.cover is None:
+            return
+        n = self.p.designs[self.p.station["design"]].name
+        f, _ = QFileDialog.getSaveFileName(self, "Save the coverage", documents(n + " coverage" + results.SUFFIX), f"Antenna results (*{results.SUFFIX})")
+        if f:
+            results.save(f, name=n, coverage={k: v for k, v in self.cover.items() if k != "at"} | {"at": list(self.cover["at"])}, links=self.links_text.text() or None)
+            self.app.say(f"Saved {f}")
+
+    def _locator(self, text):
+        t = text.strip()
+        here = self.p.site.where()
+        if not t or here and grid.locator(*here, pairs=len(t) // 2).upper() == t.upper():
+            return
+        if self.p.site.map is not None:
+            self.app.say("The fetched map sets the place. Remove the map to move by locator", True)
+            self.refresh()
+            return
+        try:
+            lat, lon = grid.centre(t)
+        except ValueError as e:
+            self.app.say(str(e), True)
+            return
+        self.p.site.lat, self.p.site.lon = lat, lon
+        self._edited(True)
 
     def _st(self, k, v, rebuild=False):
         self.p.station[k] = v
@@ -213,12 +409,16 @@ class MapTab(Tab):
         self.run.start(lambda p, s: weather.fetch(lat, lon), done, "Fetching the weather")
 
     # ------------------------------------------------------------ the work
-    def transmitter(self):
-        """A function that makes the station ready in the background, from copies."""
-        st, d = dict(self.p.station), deepcopy(self.p.designs[self.p.station["design"]])
+    def transmitter(self, other=None):
+        """A function that makes the station (or another one) ready in the background, from copies."""
+        st = dict(other or self.p.station)
+        d = deepcopy(self.p.designs[st["design"]])
 
         def make():
             d.power = 1.0
+            if st.get("pattern_file"):
+                r = results.load(st["pattern_file"])["pattern"]
+                return links.Transmitter(st["x"], st["y"], st["height"], r.freq or d.freq, st["power"] * 10 ** (-st["loss"] / 10), r, 0.0, st["turn"], links.polarisation(r), st.get("name", d.name), st["loss"])
             if d.ground != "free" and d.kind in ("vertical", "phased"):        # it needs the ground to work: keep it, but only above the horizon
                 d.ground, d.height = "perfect", "0"
                 r = nec.of(d)
@@ -227,7 +427,7 @@ class MapTab(Tab):
             else:
                 d.ground = "free"
                 r = nec.of(d)
-            return links.Transmitter(st["x"], st["y"], st["height"], d.freq, st["power"] * 10 ** (-st["loss"] / 10), r, 0.0, st["turn"], links.polarisation(r), d.name)
+            return links.Transmitter(st["x"], st["y"], st["height"], d.freq, st["power"] * 10 ** (-st["loss"] / 10), r, 0.0, st["turn"], links.polarisation(r), st.get("name", d.name), st["loss"])
         return make
 
     def solve(self):
@@ -255,10 +455,35 @@ class MapTab(Tab):
         self.run.start(work, done, "Working out the coverage")
 
     def _click(self, pos, mods):
+        if getattr(self, "world", False):
+            self.app.say("Switch the world view off to click on the map", True)
+            return
         q = self._ground_at(pos)
         if q is None:
             return
-        if self.tool == "place":
+        st = self.p.station
+        if self.tool == "other":
+            d = st["design"]
+            st["others"].append(dict(name=f"Station {len(st['others']) + 2}", x=float(round(q[0], 1)), y=float(round(q[1], 1)), height=st["height"], design=d, power=st["power"], loss=st["loss"], turn=0.0))
+            self._edited(True)
+        elif self.tool == "bear":
+            c = getattr(self, "crossing", None)
+            st["bearings"].append([float(round(q[0], 1)), float(round(q[1], 1)), foxhunt.bearing_to(q, (c["x"], c["y"])) if c else 0.0])
+            self._fox()
+            self._edited(True)
+        elif self.tool.startswith("draw:"):
+            k = self.tool[5:]
+            if obstacles.KINDS[k][1] == "spot":
+                self.p.site.things.append(obstacles.make(k, [q]))
+                self._edited(True)
+            elif self.pending is None:
+                self.pending = [float(x) for x in q]
+                self.app.say("Now click the other end")
+            else:
+                self.p.site.things.append(obstacles.make(k, [self.pending, [float(x) for x in q]]))
+                self.pending = None
+                self._edited(True)
+        elif self.tool == "place":
             self._move(*q)
         elif self.tool == "spot":
             self.p.station["spots"].append([float(x) for x in q])
@@ -326,6 +551,10 @@ class MapTab(Tab):
     # ------------------------------------------------------------ the picture
     def draw(self):
         v, s, st = self.view, self.p.site, self.p.station
+        if getattr(self, "world", False):
+            self._draw_globe(v, s, st)
+            return
+        v.remove("globe")
         half = max(self._half(), 1.0) if s.map is not None else st["reach"] * 1.1
         n = 220
         g = np.linspace(-half, half, n)
@@ -346,9 +575,12 @@ class MapTab(Tab):
         if s.has_water():
             rgb[np.asarray(s.is_water(X, Y)).ravel()] = (42, 106, 148)
         v.mesh("land", V, F, rgb=rgb, smooth=True)
-        v.remove("cover", "mast", "spot", "slabel", "link", "ant")
+        v.remove("cover", "mast", "spot", "slabel", "link", "ant", "thing", "other", "bear", "fox", "ring")
+        v.remove("bent")
         if self.cover is not None and self.paint:
             self._draw_cover(v, s)
+        if self.cover is not None and self.bent and "diffraction" in self.cover:
+            self._draw_bent(v, s)
         z = float(s.surface(st["x"], st["y"]))
         size = half * .05
         v.lines("mast", np.array([[st["x"], st["y"], z], [st["x"], st["y"], z + max(st["height"], size)]]), [[0, 1]], "pick", 4, front=True)
@@ -356,6 +588,7 @@ class MapTab(Tab):
         for j, q in enumerate(st["spots"]):
             v.points(f"spot{j}", np.array([[*q, float(s.surface(*q)) + 2]]), "s5", 11)
             v.label(f"slabel{j}", (*q, float(s.surface(*q))), f"Reach {j + 1}")
+        self._draw_more(v, s, st, half, z)
         if self.path is not None:
             q = self.path
             v.lines("link", np.array([[st["x"], st["y"], z + st["height"]], [*q, float(s.surface(*q)) + self.p.receiver.height]]), [[0, 1]], "s2", 3, front=True)
@@ -364,6 +597,39 @@ class MapTab(Tab):
             v.look((*c, (lo + hi) / 2), half * 3, -90, 50)
             self.fit = False
         v.redraw()
+
+    def _draw_more(self, v, s, st, half, z):
+        for i, t in enumerate(s.things):
+            P = np.array(t["points"], float)
+            g = s.surface(P[:, 0], P[:, 1])
+            if len(P) == 1:
+                v.lines(f"thing{i}", np.array([[*P[0], g[0]], [*P[0], g[0] + t["height"]]]), [[0, 1]], "s4", max(3, int(t.get("width", 1) > 5) * 8), front=True)
+                v.label(f"thing_n{i}", (*P[0], g[0] + t["height"]), t["name"])
+            else:
+                V = np.r_[np.c_[P, g], np.c_[P, g + t["height"]]]
+                m = len(P)
+                S = [[k, k + 1] for k in range(m - 1)] + [[m + k, m + k + 1] for k in range(m - 1)] + [[k, m + k] for k in range(m)]
+                v.lines(f"thing{i}", V, S, "s4" if t["kind"] not in obstacles.LIVE else "error", 2, front=True)
+        for i, o in enumerate(st["others"]):
+            g = float(s.surface(o["x"], o["y"]))
+            v.lines(f"other{i}", np.array([[o["x"], o["y"], g], [o["x"], o["y"], g + max(o["height"], half * .05)]]), [[0, 1]], "s3", 4, front=True)
+            v.label(f"other_n{i}", (o["x"], o["y"], g + max(o["height"], half * .05)), o["name"])
+        L = half * 2.5
+        for i, (x, y, b) in enumerate(st["bearings"]):
+            u = foxhunt.way(b)
+            g = float(s.surface(x, y)) + 3
+            v.lines(f"bear{i}", np.array([[x, y, g], [x + u[0] * L, y + u[1] * L, g]]), [[0, 1]], "s5", 2, front=True)
+            v.points(f"bear_o{i}", np.array([[x, y, g]]), "s5", 9)
+        c = getattr(self, "crossing", None)
+        if c and len(st["bearings"]) >= 2:
+            v.points("fox", np.array([[c["x"], c["y"], float(s.surface(c["x"], c["y"])) + 5]]), "pick", 16)
+            v.label("fox_n", (c["x"], c["y"], float(s.surface(c["x"], c["y"])) + 5), "Fox?")
+        if self.rings:
+            a = np.radians(np.arange(0, 361, 3))
+            for k, r in enumerate(self.rings):
+                if r > 0:
+                    P = np.c_[st["x"] + r * np.cos(a), st["y"] + r * np.sin(a), np.full(len(a), z + 5)]
+                    v.lines(f"ring{k}", P, [[j, j + 1] for j in range(len(a) - 1)], "s1" if k else "s2", 2, front=True)
 
     def _draw_cover(self, v, s):
         c = self.cover
@@ -380,6 +646,66 @@ class MapTab(Tab):
             q = Q[(g >= lim) & (g < top)]
             if len(q):
                 v.mesh(f"cover{k}", V, np.concatenate([q[:, :3], q[:, [0, 2, 3]]]), COLOURS[k], opacity=(.3, .4, .5, .55)[k], light=False, over=True)
+
+    def _world(self, on):
+        self.world, self.fit = on, True
+        self.view.remove("land", "cover", "mast", "spot", "slabel", "link", "ant", "thing", "other", "bear", "fox", "ring", "bent", "grid")
+        self.draw()
+
+    def _draw_globe(self, v, s, st):
+        v.remove("land", "cover", "mast", "spot", "slabel", "link", "ant", "thing", "other", "bear", "fox", "ring", "bent", "globe")
+        V, F = globe.sphere(36)
+        v.mesh("globe_sea", V * .998, F, "sea", opacity=1.0)
+        for k, c in enumerate(globe.coast()):
+            P = globe.xyz(c[:, 0], c[:, 1])
+            v.lines(f"globe_c{k}", P, np.c_[np.arange(len(P) - 1), np.arange(1, len(P))], "land", 1.5)
+        for lat in range(-60, 61, 30):
+            a, b = np.full(73, lat), np.linspace(-180, 180, 73)
+            P = globe.xyz(a, b, globe.R * 1.001)
+            v.lines(f"globe_g{lat}", P, np.c_[np.arange(72), np.arange(1, 73)], "grid", 1, .5)
+        here = s.where()
+        if here is None:
+            v.corner_text("bl", "Give the map a latitude and longitude to place the station on the globe")
+            v.redraw()
+            return
+        at = s.latlon(st["x"], st["y"])
+        v.points("globe_st", globe.xyz(*at, globe.R * 1.003)[None], "pick", 12)
+        v.label("globe_stn", globe.xyz(*at, globe.R * 1.01), self.p.designs[st["design"]].name)
+        for i, o in enumerate(st["others"]):
+            q = s.latlon(o["x"], o["y"])
+            v.points(f"globe_o{i}", globe.xyz(*q, globe.R * 1.003)[None], "s3", 9)
+        if self.rings:
+            for k, r in enumerate(self.rings):
+                if r > 0:
+                    a, b = globe.ring(*at, r / 1000)
+                    P = globe.xyz(a, b, globe.R * 1.002)
+                    v.lines(f"globe_r{k}", P, np.c_[np.arange(len(P) - 1), np.arange(1, len(P))], "s1" if k else "s2", 2.5, front=True)
+        for i, (x, y, br) in enumerate(st["bearings"]):
+            q = s.latlon(x, y)
+            a, b = globe.along(*q, br, np.linspace(0, 5000, 100))
+            P = globe.xyz(a, b, globe.R * 1.002)
+            v.lines(f"globe_b{i}", P, np.c_[np.arange(99), np.arange(1, 100)], "s5", 2, front=True)
+        v.corner_text("bl", "World view, low resolution: coastlines 1:110 million (Natural Earth). Fox-hunt lines are great circles here")
+        if self.fit:
+            v.look((0, 0, 0), globe.R * 3.2, at[1], float(np.clip(at[0], -80, 80)))
+            self.fit = False
+        v.redraw()
+
+    def _draw_bent(self, v, s):
+        c = self.cover
+        az, d, m = np.r_[c["az"], c["az"][0]], c["d"], np.concatenate([c["diffraction"], c["diffraction"][:1]])
+        x, y = c["at"][0] + np.cos(az)[:, None] * d, c["at"][1] + np.sin(az)[:, None] * d
+        z = s.surface(x, y) + max(3.0, c["reach"] * .003)
+        a, b = m.shape
+        V = np.c_[x.ravel(), y.ravel(), z.ravel()]
+        i = (np.arange(a - 1)[:, None] * b + np.arange(b - 1)).ravel()
+        Q = np.stack([i, i + b, i + b + 1, i + 1], 1)
+        g = m.ravel()[Q].mean(1)
+        q = Q[g >= 6]
+        if len(q):
+            F = np.concatenate([q[:, :3], q[:, [0, 2, 3]]])
+            t = np.clip(np.r_[g[g >= 6], g[g >= 6]] / 40, 0, 1)
+            v.mesh("bent", V, F, rgb=plots._mix(["#c9b6ff", "#5b2a9e"], t), opacity=.55, light=False, over=True)
 
     def _paint(self, on):
         self.paint = on

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from . import air
+from . import air, obstacles
 from .const import C0, EARTH_R_EFF, Cancelled
 from .materials import library
 
@@ -168,6 +168,7 @@ def loss(site, a, b, f, pol="V", profile=None):
     out["ground"] = max(0.0, near - out["terrain"])                            # both describe the same cancelling near grazing: the larger counts
     gas, wet = air.path_loss(f, ha, hb, D, site.weather, pol if pol in "HV" else "V") if f >= 1e9 else (0.0, 0.0)
     out["air"] = float(gas) + float(wet)
+    out["barriers"] = float(obstacles.ray(site.things, site, a[:2], np.arctan2(b[1] - a[1], b[0] - a[0]), d[-1:], ha, hb, f)[0]) if site.things and d[-1] > .2 else 0.0
     out["total"] = sum(out.values())
     return out
 
@@ -207,13 +208,17 @@ class Transmitter:
     turn: float = 0.0                        # degrees the pattern is turned, from x towards y
     pol: str = "V"
     name: str = "Station"
+    line: float = 0.0                        # dB its feed line takes from what it receives
+
+    def towards(self, az, el):
+        """dBi towards azimuths and elevations in radians."""
+        if self.pattern is None:
+            return self.gain + 0 * np.asarray(az, float)
+        return read_gain(self.pattern, 90 - np.degrees(el), np.degrees(az) - self.turn)
 
     def eirp(self, az, el):
         """dBm towards azimuths and elevations in radians."""
-        p = 10 * np.log10(self.power * 1000)
-        if self.pattern is None:
-            return p + self.gain + 0 * np.asarray(az, float)
-        return p + read_gain(self.pattern, 90 - np.degrees(el), np.degrees(az) - self.turn)
+        return 10 * np.log10(max(self.power, 1e-12) * 1000) + self.towards(az, el)
 
 
 def read_gain(r, theta, phi):
@@ -252,7 +257,9 @@ def coverage(site, tx, rx, reach, rays=120, rings=80, progress=None, stop=None):
     az = np.arange(rays) * 2 * np.pi / rays
     d = reach * np.linspace(0, 1, rings + 1)[1:] ** 1.3                        # closer rings near the station
     out, f = np.empty((rays, rings)), tx.freq
+    bent = np.zeros((rays, rings))                                             # dB lost by diffraction over hills and the curve, where it, not the ground's reflection, decides
     from .ground import CLEARING
+    near = [t for t in site.things if obstacles.gap(t, tx.x, tx.y) < reach]
     for i, t in enumerate(az):
         if stop and stop():
             raise Cancelled
@@ -269,17 +276,21 @@ def coverage(site, tx, rx, reach, rays=120, rings=80, progress=None, stop=None):
             hb = bare[j] + rx.height
             R = np.hypot(D, ha - hb)
             T = diffraction(ds, h, ha, hb, f, eps.real, sig, tx.pol) if len(ds) > 2 else 0.0
-            out[i, j] = free_space(f, R) + max(T, float(flat_ground(f, R, tx.height, rx.height, eps, tx.pol)))
+            flat = float(flat_ground(f, R, tx.height, rx.height, eps, tx.pol))
+            out[i, j] = free_space(f, R) + max(T, flat)
+            bent[i, j] = T if T > flat else 0.0
         if f >= 1e9:
             gas, wet = air.path_loss(f, np.full(rings, ha), bare + rx.height, d, site.weather, tx.pol if tx.pol in "HV" else "V")
             out[i] += gas + wet
+        if near:
+            out[i] += obstacles.ray(near, site, (tx.x, tx.y), t, d, ha, bare + rx.height, f)
         out[i] = tx.eirp(np.full(rings, t), np.arctan2(bare + rx.height - ha, d)) - out[i] + rx.gain
         if progress:
             progress((i + 1) / rays)
     noise = noise_dbm(f, rx)
     margin = out - noise - rx.need
     ring = np.diff(np.r_[0, d] ** 2) * np.pi / rays
-    return dict(az=az, d=d, dbm=out, margin=margin, noise=noise, area=float(((margin >= 0) * ring).sum()), whole=float(np.pi * reach ** 2),
+    return dict(az=az, d=d, dbm=out, margin=margin, diffraction=bent, noise=noise, area=float(((margin >= 0) * ring).sum()), whole=float(np.pi * reach ** 2),
                 farthest=float((d * (margin >= 0)).max()), reach=reach, at=(tx.x, tx.y), height=rx.height)
 
 
@@ -321,6 +332,36 @@ def best_place(site, tx, rx, reach, spots=None, search=None, tries=49, progress=
     if not out:
         raise ValueError("Every place tried is under water")
     return sorted(out, reverse=True)
+
+
+def between(site, stations, rx):
+    """Every pair of stations, both ways. stations: Transmitters; a station receives with its own antenna, its own feed line and
+    the receiver's bandwidth, noise and need. Returns [dict(a, b, distance, loss, ways: [(from, to, dbm, margin, gain sent, gain
+    received)], why)]; why says when a pair cannot hear each other at all."""
+    out = []
+    for i, a in enumerate(stations):
+        for j in range(i + 1, len(stations)):
+            b = stations[j]
+            q = dict(a=i, b=j, distance=float(np.hypot(b.x - a.x, b.y - a.y)), ways=[], why="")
+            out.append(q)
+            if q["distance"] < 1:
+                q["why"] = "They stand at the same place"
+                continue
+            if abs(a.freq - b.freq) > max(rx.width, 1e-4 * a.freq):
+                q["why"] = f"Their antennas are for different frequencies ({a.freq / 1e6:.6g} and {b.freq / 1e6:.6g} MHz)"
+                continue
+            A, B = (a.x, a.y, a.height), (b.x, b.y, b.height)
+            d, g = line(site, A, B)
+            L = loss(site, A, B, a.freq, a.pol, (d, g))
+            az, el = np.arctan2(b.y - a.y, b.x - a.x), np.arctan2(g[-1] + b.height - g[0] - a.height, max(d[-1], 1.0))
+            ga, gb = float(a.towards(az, el)), float(b.towards(az + np.pi, -el))
+            cross = 20.0 if a.pol != b.pol else 0.0
+            noise = noise_dbm(a.freq, rx)
+            q.update(loss=L, gains=(ga, gb), cross=cross, profile=(d, g))
+            for s, r, gs, gr in ((a, b, ga, gb), (b, a, gb, ga)):
+                dbm = 10 * np.log10(max(s.power, 1e-12) * 1000) + gs + gr - L["total"] - cross - r.line
+                q["ways"].append(dict(sender=s.name, hearer=r.name, dbm=float(dbm), margin=float(dbm - noise - rx.need)))
+    return out
 
 
 def known_grounds():

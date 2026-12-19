@@ -1,0 +1,28 @@
+name,link,archive,description,credits,checked
+NS6T Azimuthal Map,https://ns6t.net/azimuth/azimuth.html,,"Great-circle (azimuthal equidistant) maps centred on your own location, to point a beam antenna",Tom NS6T,2026-12-19 answered
+ARRL,https://www.arrl.org/,,"The US national association for amateur radio: licensing, band plans, technical articles, the QST magazine",American Radio Relay League,2026-12-19 answered
+ARRL RF Exposure Calculator,https://www.arrl.org/rf-exposure-calculator,,"Distance to meet the FCC exposure limits for a given power, gain and frequency",American Radio Relay League,2026-12-19 answered
+RSGB,https://rsgb.org/,,"The UK national society for amateur radio: band plans, technical and contest pages",Radio Society of Great Britain,2026-12-19 answered
+QRZ.com,https://www.qrz.com/,,"Callsign lookup, forums and logbook",QRZ.com (founded by Fred Lloyd AA7BQ),2026-12-19 answered
+QRZ XML Logbook Data,https://www.qrz.com/page/xml_data.html,,"How programs look up callsigns at QRZ; a QRZ subscription is needed for full data",QRZ.com,2026-12-19 answered
+FCC ULS License Search,https://wireless2.fcc.gov/UlsApp/UlsSearch/searchLicense.jsp,,"Look up US radio licences, amateur and others, in the FCC's Universal Licensing System",US Federal Communications Commission,2026-12-19 refused automated check; open in a browser
+FCC Radio Frequency Safety,https://www.fcc.gov/general/radio-frequency-safety-0,,"The FCC's pages on RF exposure, including OET Bulletin 65",US Federal Communications Commission,2026-12-19 refused automated check; open in a browser
+eHam.net,https://www.eham.net/,,"Equipment reviews, articles and forums",eHam.net,2026-12-19 answered
+HamQSL Solar Data,https://www.hamqsl.com/solar.html,,"Solar flux, K index and band condition panels for HF",Paul Herrman N0NBH,2026-12-19 answered
+NOAA Space Weather Prediction Center,https://www.swpc.noaa.gov/,,"Official solar and geomagnetic data and forecasts; source of this program's band-condition inputs",US National Oceanic and Atmospheric Administration,2026-12-19 answered
+VOACAP Online,https://www.voacap.com/,,"HF path predictions with the VOACAP engine, in the browser",Jari Perkiömäki OH6BG,2026-12-19 answered
+PSK Reporter,https://pskreporter.info/,,"Live map of who is hearing whom on digital modes: a real test of an antenna",Philip Gladstone N1DQ,2026-12-19 answered
+WSPRnet,https://www.wsprnet.org/,,"Weak-signal beacon reports from around the world, for comparing antennas",WSPRnet (WSPR mode by Joe Taylor K1JT),2026-12-19 refused automated check; open in a browser
+Reverse Beacon Network,https://www.reversebeacon.net/,,"Automatic skimmer receivers that report the signal of your CW or digital call",Reverse Beacon Network volunteers,2026-12-19 answered
+DX Summit,https://www.dxsummit.fi/,,"DX cluster spots on the web",Radio Arcala OH8X,2026-12-19 answered
+WebSDR,http://websdr.org/,,"Receivers around the world that anyone can tune in a browser, to hear your own signal",Pieter-Tjerk de Boer PA3FWM,2026-12-19 answered
+4nec2,https://www.qsl.net/4nec2/,,"Free NEC-2 and NEC-4 antenna modelling program for Windows",Arie Voors,2026-12-19 answered
+L. B. Cebik W4RNL antenna articles,http://www.cebik.com/,https://web.archive.org/web/2007/http://www.cebik.com/,"Hundreds of classic antenna modelling articles; the site is gone and lives at the Internet Archive",L. B. Cebik W4RNL (SK),2026-12-19 archive refused automated check; open in a browser
+AC6V's Amateur Radio and DX Reference Guide,http://www.ac6v.com/,https://web.archive.org/web/2015/http://www.ac6v.com/,"A classic link directory and reference for hams; kept at the Internet Archive",Rod Fritz AC6V,2026-12-19 archive answered
+W8JI,https://www.w8ji.com/,,"Technical pages on antennas, baluns, grounds and receiving antennas",Tom Rauch W8JI,2026-12-19 refused automated check; open in a browser
+Ham Universe,https://www.hamuniverse.com/,,"Antenna projects and beginner articles",Ham Universe,2026-12-19 answered
+QSL.net,https://www.qsl.net/,,"Free web hosting for hams: many classic personal antenna pages live here",QSL.net,2026-12-19 answered
+RepeaterBook,https://www.repeaterbook.com/,,"Directory of amateur repeaters",RepeaterBook,2026-12-19 answered
+Club Log,https://clublog.org/,,"Log analysis, DXCC tracking and propagation charts from many logs",Michael Wells G7VJR,2026-12-19 answered
+Logbook of The World,https://lotw.arrl.org/,,"ARRL's confirmation system for contacts",American Radio Relay League,2026-12-19 answered
+HamStudy.org,https://hamstudy.org/,,"Free study and practice for licence exams",HamStudy.org,2026-12-19 answered

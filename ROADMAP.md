@@ -4,6 +4,20 @@ Unfinished work only. Remove an item once it works and is tested.
 
 Everything in the program serves antenna testing or broadcast, for anyone who works with wireless transmission. Assumed unless the user says otherwise: US rules first, 3 kHz to 300 GHz, no sonar.
 
+## 0. Left from the user's list of 2026-12-19
+
+Built in 0.0.2: band units, the arrow, Smith chart, Help (directory, disclaimer, station settings, novelty), time zone, Maidenhead and callsign, the design assistant, the W8JK-type pair, lobe scales, field clouds, report with exposure study, implant margins, measurements and self-audit worksheet, CAD parts with materials, coatings and hardware-store presets, the ghost antenna, ice and snow with CAD parts in Wind Load, results shared by Lab and Map, several stations, structures and OpenStreetMap lookup, fox hunt, NVIS and skip rings, diffraction layer, world view, RC and amateur-satellite bands, `docs/LIVE_INPUT.md`, `docs/LICENCES.md`. Judgment calls are in `docs/DECISIONS.md`.
+
+- [ ] **QRZ login**: the XML data service needs a QRZ subscription; keep the password in Windows' credential store (`keyring`, MIT). Test with a real account.
+- [ ] **Exposure duty factors** (`safety.DUTY`) were written from memory: check them in FCC OET Bulletin 65 Supplement B (the FCC page refused automated reads: `docs/RESEARCH_PAGES_TO_OPEN.md`).
+- [ ] **Array names**: check "W8JK flat-top" (Kraus) and the HB9CV / ZL-special phasing against a printed source before trusting the template's words.
+- [ ] **Hardware-store sizes** (`data/materials/hardware_store.csv`) are nominal trade sizes from memory: check ANSI C80.3 (EMT), ASTM D1785 (PVC) and ASTM B88 (copper) tables.
+- [ ] **More bands**: 2.4 GHz radio control and drones under 47 CFR 15.247; GPS, weather-satellite and other satellite downlinks.
+- [ ] **Live measurements**, in the order of `docs/LIVE_INPUT.md`: measured `.s1p` on the Smith chart, field readings CSV, NanoVNA over USB, SDR patterns.
+- [ ] Building outlines drawn as areas on the map (only straight fences, lines and single structures can be drawn now; areas come from OpenStreetMap).
+- [ ] Have a lawyer read `legal.py` before the program is sold.
+- [ ] Later: interference from inside a house: plumbing, appliances, routers, baby monitors, Wi-Fi and smart devices, microwave ovens, exercise machines, speakers.
+
 ## 1. Values to verify
 
 - [ ] `conductors.csv`: aluminium 6061-T6, stainless steel 304 and brass were read in search extracts. Check them on the page.
@@ -17,16 +31,15 @@ Everything in the program serves antenna testing or broadcast, for anyone who wo
 - [ ] **Full-wave solver** for patches, plastics, walls close to the antenna, and enclosures: openEMS (GPL-3.0 or later). Release v0.37.0 is a Windows zip; check that it holds a Python 3.12 package.
 - [ ] **Dishes and large reflectors**, by physical optics. The old program's code is in the git history before 0.0.1.
 - [ ] **More templates**: fan and trapped dipole, collinear, hex beam, patch, horn, dish, larger arrays.
-- [ ] **Insulated wire**, radials in or on real ground, and ground rods. Over real ground, a base-fed vertical uses the currents of perfect ground.
+- [ ] Radials in or on real ground, and ground rods (insulated wire is in the solver). Over real ground, a base-fed vertical uses the currents of perfect ground.
 - [ ] **Search over several sizes and goals at once** (gain, SWR over a band, front-to-back). Now one size at a time.
-- [ ] **More matching**: pi and T networks, stubs, gamma and hairpin match, with a Smith chart.
+- [ ] **More matching**: pi and T networks, stubs, gamma and hairpin match, drawn on the Smith chart.
 - [ ] **Import** measured patterns and Touchstone files.
 - [ ] Check a Yagi from NBS Technical Note 688.
 
 ## 3. CAD
 
-- [ ] Sketch on a face; spline, slot and polygon; trim, offset and mirror.
-- [ ] Features: sweep along a path, loft, shell, chamfer.
+- [ ] Trim and offset in the sketch; a button for the engine's fillet and mirror of sketch lines.
 - [ ] **From solid to solver**: round tubes of an imported part become wires, and anything that cannot be converted is named.
 - [ ] Stepped tubes, feed points and lines set in the CAD tab itself.
 - [ ] DXF import and export, a dimensioned drawing with a cut list, and Gerber for printed antennas.
@@ -49,12 +62,12 @@ Everything in the program serves antenna testing or broadcast, for anyone who wo
 
 ## 6. Coverage Map
 
-- [ ] Several stations at once: best station, overlap and interference. Both directions of a link.
+- [ ] Several stations at once: best station, overlap and interference on the map (links both ways are done).
 - [ ] Irregular Terrain Model ([NTIA](https://github.com/NTIA/itm)), with its published test cases. Below 20 MHz, ground wave by ITU-R P.368.
 - [ ] Trees and buildings count by height only: add loss through them.
 - [ ] Feed line length in the placement search. The station's own walls from the lab.
 - [ ] Drive test along a route, and import of a measured track (CSV, GPX).
-- [ ] Grid squares, KML, GeoTIFF and repeater lists.
+- [ ] Grid square lines on the map, KML, GeoTIFF and repeater lists (the locator is done).
 
 ## 7. Wind Load
 
@@ -69,7 +82,7 @@ Everything in the program serves antenna testing or broadcast, for anyone who wo
 - [ ] Services missing from the table: marine, aviation, land mobile, microwave links, AWS and 600/700 MHz, millimetre wave, satellite, 6 GHz Wi-Fi, GPS; then other countries.
 - [ ] Duty cycle and mode in the exposure check, and the distances drawn in the lab and on the map.
 - [ ] Notice when a height or a nearby airport may need FAA or FCC registration.
-- [ ] Report: sizes, parts with cut lengths, SWR, pattern, coverage, wind, exposure and every assumption.
+- [ ] Report: add coverage and wind (sizes, cut list, SWR, pattern facts and the exposure study are in it).
 
 ## 9. Station and parts
 

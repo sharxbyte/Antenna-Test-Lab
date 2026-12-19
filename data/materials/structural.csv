@@ -1,0 +1,30 @@
+name,density_kg_m3,strength_mpa,stiffness_gpa,radio_material,source,status
+Aluminium 6061-T6,2700,241,68.9,Aluminium,"35 ksi least yield, Aluminum Association table 12.1; stiffness and density are handbook values",checked yield
+Aluminium 6063-T832,2700,269,68.9,Aluminium,"About 39 ksi, maker's value, see docs/RESEARCH.md",checked yield
+Aluminium 6063-T5,2700,110,68.9,Aluminium,"Usual handbook value, entered from memory: check the maker's data sheet",unverified
+"Copper, soft",8960,69,117,Copper,"Usual handbook value, entered from memory: check the maker's data sheet",unverified
+"Copper, hard drawn",8960,250,117,Copper,"Usual handbook value, entered from memory: check the maker's data sheet",unverified
+Brass,8500,125,100,Brass,"Usual handbook value, entered from memory: check the maker's data sheet",unverified
+"Steel, ordinary",7850,240,200,Steel,"Usual handbook value, entered from memory: check the maker's data sheet",unverified
+"Steel pipe, galvanised",7850,205,200,Steel,"Usual handbook value, entered from memory: check the maker's data sheet",unverified
+Stainless steel 304,8000,205,193,Stainless steel 304,"Usual handbook value, entered from memory: check the maker's data sheet",unverified
+"Fibreglass, pultruded",1850,200,17.9,E-glass and epoxy laminate (BT250E-1),"Usual handbook value, entered from memory: check the maker's data sheet. Strength along the fibres",unverified
+G10 / FR-4 board,1850,300,18,E-glass and epoxy laminate (BT250E-1),"Usual handbook value, entered from memory: check the maker's data sheet. Strength in bending",unverified
+Carbon fibre tube,1550,600,70,,"Usual handbook value, entered from memory: check the maker's data sheet. It conducts: keep it clear of the elements",unverified
+"PVC, rigid",1400,50,2.8,PVC,"Usual handbook value, entered from memory: check the maker's data sheet",unverified
+ABS,1050,40,2.2,,"Usual value for solid parts; prints are weaker, above all between layers. Entered from memory",unverified
+"PLA, printed",1240,50,3.3,,"Usual value for solid parts; prints are weaker, above all between layers. Entered from memory",unverified
+"PETG, printed",1270,45,2.0,,"Usual value for solid parts; prints are weaker, above all between layers. Entered from memory",unverified
+"ASA, printed",1070,40,2.0,,"Usual value for solid parts; prints are weaker, above all between layers. Entered from memory",unverified
+Nylon,1140,60,2.5,Nylon,"Usual handbook value, entered from memory: check the maker's data sheet. Weaker when damp",unverified
+Polycarbonate,1200,60,2.3,,"Usual handbook value, entered from memory: check the maker's data sheet",unverified
+Acrylic,1190,65,3.0,PMMA (acrylic),"Usual handbook value, entered from memory: check the maker's data sheet",unverified
+PTFE,2170,20,0.5,PTFE,"Usual handbook value, entered from memory: check the maker's data sheet",unverified
+Polyethylene (HDPE),950,25,1.0,,"Usual handbook value, entered from memory: check the maker's data sheet",unverified
+Acetal (Delrin),1420,65,2.9,,"Usual handbook value, entered from memory: check the maker's data sheet",unverified
+Douglas fir,480,50,13.4,Wood (ITU),"USDA Wood Handbook, clear straight-grained wood at 12% moisture, entered from memory; strength lowered for knots",unverified
+Pine,510,45,11.0,Wood (ITU),"USDA Wood Handbook, clear straight-grained wood at 12% moisture, entered from memory; strength lowered for knots",unverified
+Oak,680,60,12.5,Wood (ITU),"USDA Wood Handbook, clear straight-grained wood at 12% moisture, entered from memory; strength lowered for knots",unverified
+Plywood,600,25,8.0,Plywood (ITU),"Usual handbook value, entered from memory: check the maker's data sheet",unverified
+Concrete,2400,2.5,25,Concrete (ITU),"Usual handbook value, entered from memory: check the maker's data sheet. Strength in tension, without steel",unverified
+"Ceramic, porcelain",2400,50,70,Porcelain,"Usual handbook value, entered from memory: check the maker's data sheet. It breaks without warning",unverified

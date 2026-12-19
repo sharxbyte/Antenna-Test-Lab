@@ -1,79 +1,69 @@
-"""Local weather by coordinates from Open-Meteo (data/weather/sources.csv). Only when asked: it sends the site's latitude
-and longitude to an outside service. Free for non-commercial use; the data are CC BY 4.0."""
+"""Weather now from the nearest reporting station, through NOAA's Aviation Weather Center: worldwide, without a key, a work of
+the US government. Only when asked: it sends the corners of a square round the site, rounded to a tenth of a degree."""
 from __future__ import annotations
 
-import datetime as dt
 import json
+import math
+import re
 import urllib.parse
 import urllib.request
 
-FORECAST = "https://api.open-meteo.com/v1/forecast"
-ARCHIVE = "https://archive-api.open-meteo.com/v1/archive"
-FIELDS = ["temperature_2m", "relative_humidity_2m", "wind_speed_10m", "wind_direction_10m", "cloud_cover", "visibility", "precipitation"]
-CREDIT = "Weather data by Open-Meteo.com (CC BY 4.0)"
+URL = "https://aviationweather.gov/api/data/metar"
+CREDIT = "Station report from NOAA's Aviation Weather Center"
 FOG = 1000.0                     # m: fog is weather in which one sees less than 1 km (the meteorological definition)
+KNOT, MILE = .514444, 1609.344
+# mm/h: the middle of the classes observers use (light up to 2.5, moderate to 7.6, heavy above; US National Weather Service)
+RAIN = {"-": 1.2, "": 5.0, "+": 12.0}
+OKTA = {"FEW": 20.0, "SCT": 45.0, "BKN": 75.0, "OVC": 100.0}
 
 
-def _get(url, params, opener):
-    with opener(url + "?" + urllib.parse.urlencode(params), timeout=30) as r:
-        return json.loads(r.read().decode("utf-8"))
-
-
-def fetch(lat, lon, when="now", hours_ahead=0, date=None, hour=12, opener=urllib.request.urlopen):
-    """Weather at one place and moment: when is "now", "forecast" (hours_ahead from now) or "past" (date, hour in UTC).
-    Returns dict(values, time, notes), values with Site.weather keys plus wind (m/s at 10 m) and wind_dir (degrees from)."""
+def fetch(lat, lon, opener=urllib.request.urlopen):
+    """The nearest station's report: dict(values, time, notes), values with Site.weather keys plus wind (m/s) and wind_dir."""
     if not (-90 <= lat <= 90 and -180 <= lon <= 180):
         raise ValueError("Latitude and longitude are out of range")
-    base = dict(latitude=f"{lat:.4f}", longitude=f"{lon:.4f}", wind_speed_unit="ms", timezone="GMT")
-    if when == "now":
-        d = _get(FORECAST, dict(base, current=",".join(FIELDS)), opener)
-        row, t = d["current"], d["current"]["time"]
+    for half in (.5, 2.0, 5.0):
+        box = ",".join(f"{v:.1f}" for v in (max(lat - half, -90), max(lon - half, -180), min(lat + half, 90), min(lon + half, 180)))
+        q = urllib.request.Request(URL + "?" + urllib.parse.urlencode(dict(bbox=box, format="json")), headers={"User-Agent": "weather-client/1.0"})
+        with opener(q, timeout=30) as r:
+            t = r.read().decode("utf-8")
+        rows = [x for x in (json.loads(t) if t.strip() else []) if x.get("temp") is not None]
+        if rows:
+            break
     else:
-        if when == "forecast":
-            at = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=hours_ahead)).replace(minute=0, second=0, microsecond=0)
-            if hours_ahead > 16 * 24 - 1:
-                raise ValueError("Forecasts reach 16 days ahead at most")
-            q = dict(base, hourly=",".join(FIELDS), start_date=at.date().isoformat(), end_date=at.date().isoformat())
-            d = _get(FORECAST, q, opener)
-        elif when == "past":
-            day = date if isinstance(date, dt.date) else dt.date.fromisoformat(str(date))
-            if day < dt.date(1940, 1, 1):
-                raise ValueError("Past weather starts in 1940")
-            at = dt.datetime(day.year, day.month, day.day, int(hour), tzinfo=dt.timezone.utc)
-            q = dict(base, hourly=",".join(f for f in FIELDS if f != "visibility"), start_date=day.isoformat(), end_date=day.isoformat())
-            d = _get(ARCHIVE, q, opener)
-        else:
-            raise ValueError(f"Unknown time choice {when}")
-        h = d["hourly"]
-        key = at.strftime("%Y-%m-%dT%H:00")
-        if key not in h["time"]:
-            raise ValueError(f"No weather was returned for {key} UTC")
-        i = h["time"].index(key)
-        row, t = {k: v[i] for k, v in h.items()}, key
-    return dict(values=_values(row), time=t + " UTC", notes=_notes(row))
+        raise ValueError("No weather station has reported near here. Type the weather yourself")
+
+    def far(x):
+        return 111.2 * math.hypot(x["lat"] - lat, (x["lon"] - lon) * math.cos(math.radians(lat)))
+    x = min(rows, key=far)
+    v = values(x)
+    n = [f"{CREDIT}: {x.get('name') or x.get('icaoId')}, {far(x):.0f} km away"]
+    if "rain" in v and v["rain"]:
+        n.append("Stations report rain as light, moderate or heavy: a middle value of that class is used")
+    return dict(values=v, time=str(x.get("reportTime", ""))[:16].replace("T", " ") + " UTC", notes=n)
 
 
-def _values(row):
-    out = {}
-    pick = dict(temperature_2m="temp", relative_humidity_2m="humidity", precipitation="rain", wind_speed_10m="wind",
-                wind_direction_10m="wind_dir")
-    for k, n in pick.items():
-        if row.get(k) is not None:
-            out[n] = float(row[k])
-    if row.get("visibility") is not None:
-        out["fog"] = float(row["visibility"]) if row["visibility"] < FOG else 0.0
-    if row.get("cloud_cover") is not None:
-        out["cloud_cover"] = float(row["cloud_cover"])
+def values(x):
+    out = dict(temp=float(x["temp"]))
+    if x.get("dewp") is not None:                                              # Magnus formula
+        a, b = [math.exp(17.625 * t / (243.04 + t)) for t in (float(x["dewp"]), float(x["temp"]))]
+        out["humidity"] = min(100.0, 100 * a / b)
+    if x.get("wspd") is not None:
+        out["wind"] = float(x["wspd"]) * KNOT
+    if str(x.get("wdir", "")).replace(".", "").isdigit():
+        out["wind_dir"] = float(x["wdir"])
+    wx = str(x.get("wxString") or "")
+    m = re.search(r"(^|\s)([-+]?)(TS|SH|FZ)?(RA|DZ)", wx)
+    out["rain"] = RAIN[m.group(2)] if m else 0.0
+    see = str(x.get("visib", "")).rstrip("+")
+    try:
+        see = float(see) * MILE
+    except ValueError:
+        see = None
+    out["fog"] = see if see is not None and see < FOG else 0.0
+    sky = [OKTA[c["cover"]] for c in x.get("clouds") or [] if c.get("cover") in OKTA]
+    if sky:
+        out["cloud_cover"] = max(sky)
     return out
-
-
-def _notes(row):
-    n = [CREDIT, "Rain is the amount in the hour before, taken as the rate per hour"]
-    if row.get("visibility") is None:
-        n.append("No visibility was given (past weather has none), so the fog setting was kept")
-    if row.get("cloud_cover"):
-        n.append("Only the share of sky covered is known: the kind of cloud, its base and its water stay as you set them")
-    return n
 
 
 def apply(site, got):

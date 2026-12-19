@@ -65,7 +65,10 @@ class WindTab(Tab):
         p.add(self.now)
         p.field("Gusts", Number(w.gust, "×", 1, 1, 3, 2, .1, lambda v: self._set("gust", v)))
         p.field("Blows towards", Number(w.direction, "°", 1, -360, 360, 0, 15, lambda v: self._set("direction", v)))
+        now = next((n for n, a, b in W.WINTER if abs(a - w.ice) < 1e-6 and abs(b - w.snow) < 1e-6), None)
+        p.field("Ice and snow", Choice([("Own values", None)] + [(n, n) for n, _, _ in W.WINTER], now, self._winter))
         p.field("Ice all round", Number(w.ice, "mm", 1000, 0, 100, 1, 1, lambda v: self._set("ice", v)))
+        p.field("Wet snow over it", Number(w.snow, "mm", 1000, 0, 200, 1, 1, lambda v: self._set("snow", v)))
         p.head("Elements and boom")
         names = list(W.METALS)
         p.field("Metal", Choice(names, w.metal, lambda v: self._set("metal", v)))
@@ -96,8 +99,17 @@ class WindTab(Tab):
         self.changed()
         self.refresh() if rebuild or k == "mast" else self.later.start()
 
+    def _winter(self, n):
+        if n is None:
+            return
+        _, a, b = next(x for x in W.WINTER if x[0] == n)
+        self.p.wind.ice, self.p.wind.snow = a, b
+        self.changed()
+        self.refresh()
+
     def solve(self):
         d, s = deepcopy(self.p.design), deepcopy(self.p.wind)
+        body, known = deepcopy(self.p.body), self.p.design.values()
         self.now.setText(f"{self.speed(s.speed)}: {W.names(s.speed)}")
 
         def work(progress, stop):
@@ -110,7 +122,14 @@ class WindTab(Tab):
                 B[b.name] = y if keep is None else np.maximum(keep, y)
                 yields, rated = None, None
                 W.bend(b, s)
-            return q, v, B, W.study(d, s)
+            q2 = W.study(d, s)
+            held = []
+            if body.features:
+                parts, _ = body.solids(known)
+                load = np.asarray(q2["force"], float) - np.array([0, 0, q2["weight"]])
+                held = W.housing(parts, s, load)
+            q2["held"] = held
+            return q, v, B, q2
         self.run.start(work, self._done, "Working out the wind load", lambda t: t and self.warn.setText(t))
 
     def _done(self, out):
@@ -120,8 +139,15 @@ class WindTab(Tab):
         N = (lambda x: f"{x / 4.448222:.0f} lbf") if imp else (lambda x: f"{x:.0f} N")
         kg = (lambda x: f"{x / W.G / .45359237:.1f} lb") if imp else (lambda x: f"{x / W.G:.1f} kg")
         Nm = (lambda x: f"{x / 1.355818:.0f} lbf ft") if imp else (lambda x: f"{x:.0f} N m")
-        t = [f"The wind pushes with {N(q['push'])} on {q['area'] * (10.7639 if imp else 1):.2f} {'ft²' if imp else 'm²'} of tube", f"Weight{' with ice' if s.ice else ''}: {kg(q['weight'])}", f"Turning force on the rotator: {Nm(q['torque'])}"]
+        t = [f"The wind pushes with {N(q['push'])} on {q['area'] * (10.7639 if imp else 1):.2f} {'ft²' if imp else 'm²'} of tube", f"Weight{' with ice and snow' if s.ice or s.snow else ''}: {kg(q['weight'])}", f"Turning force on the rotator: {Nm(q['torque'])}"]
         bad = []
+        for h in q.get("held", []):
+            if h["share"] is None:
+                t.append(f"CAD part {h['name']}: " + "; ".join(h["notes"]))
+                continue
+            t.append(f"CAD part {h['name']} ({h['material']}): {h['share']:.0%} of its yield, weighs {kg(h['weight'])}" + (" with ice and snow" if s.ice or s.snow else ""))
+            if h["share"] >= 1:
+                bad.append(f"CAD part {h['name']} yields in this wind")
         if "mast" in q:
             m = q["mast"]
             t.append(f"Mast: {Nm(m['moment'])} at its foot, {m['share']:.0%} of what it can take, top moves {self.length(m['tip'])}")

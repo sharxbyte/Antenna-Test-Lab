@@ -19,7 +19,7 @@ from .terrain import M_PER_DEG
 
 WORLDCOVER = "https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_{}_Map.tif"
 WORLDCOVER_CREDIT = "© ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium"
-OVERPASS = "https://overpass-api.de/api/interpreter"
+OVERPASS = "https://overpass.private.coffee/api/interpreter"      # open to any project, commercial use included (read 2026-12)
 OSM_CREDIT = "© OpenStreetMap contributors (ODbL)"
 OSM_MOST = 25_000.0                     # m, the widest box asked of the public Overpass server
 OSM_BOXES = 8                           # at most this many boxes, one round each group of objects (ROADMAP 0.3)
