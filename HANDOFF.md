@@ -19,11 +19,14 @@
 - Builds come from GitHub: set `VERSION` in `build.py` and `__version__` in `antennalab/__init__.py`, write `docs/RELEASE_NOTES.md`, commit, then push a tag `v<version>`. Versions 0.0.x are marked as pre-releases.
 - The installer has its own AppId, so both programs can be installed side by side.
 
-## 0.0.2 (2026-12-19)
+## 0.0.2 and 0.0.3.5 (2026-12-19)
 
 - Everything of the user's list is built and tested except what ROADMAP.md section 0 still lists (QRZ login, checks of values written from memory, more bands, live measurement, area drawing, lawyer review, house interference later).
 - Judgment calls made overnight without the user: `docs/DECISIONS.md` (23 of them). Go over them with the user.
 - Tests for the new work: `tests/test_new_parts.py`. `main.py check` has a new `extras` step that proves a build carries the new data and tzdata.
 - The CAD stays on OCCT and planegcs in Python (no Rust container): decision 1.
 - `antenna notes.txt` is the user's own list: left out of git on purpose.
+- After the tag: QRZ.com lookup built (`antennalab/qrz.py`, Help → Station settings, Coverage Map **Look up**), password in Windows' credential store via `keyring` (added to requirements and build.py). Tests: `tests/test_qrz.py` with a stand-in server. Needs a ham with a QRZ subscription to try it (ROADMAP 0).
+- Results after QRZ (2026-12-19): full suite 60 passed, 1 failed: `test_new_window_parts` with "the window did not come to rest" (the wait in `check.spin` ran out). It passed alone (8 s) and with `test_new_parts.py` + `test_qrz.py` (24 passed), so it looks intermittent under a long run; watch for it. `main.py check` ok in every step.
+- The report no longer opens the browser when the window runs quiet (tests, `main.py check`): each test run used to open a saved report page.
 - Results 2026-12-19: full suite 55 passed; `main.py check` ok in every step (solver, solids, lab, links, rest, extras, window).

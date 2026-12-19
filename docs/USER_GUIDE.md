@@ -2,7 +2,7 @@
 
 **File > Open the example** loads a 10 m Yagi, a lab with a concrete wall, and a station, so every tab has something to show.
 
-At the first start the program shows what its results are and are not: read it and accept it to go on. **Help** holds it again, a **Directory** of useful radio sites, **Station settings** (your callsign and time zone, kept between sessions) and a joke chicken calculator that is clearly not engineering.
+At the first start the program shows what its results are and are not: read it and accept it to go on. **Help** holds it again, a **Directory** of useful radio sites, **Station settings** (your callsign, time zone and QRZ.com login, kept between sessions) and a joke chicken calculator that is clearly not engineering.
 
 Lengths take units and formulas: `5 m`, `16 ft`, `102.5 in`, `wavelength / 4`, `0.95 * half1`. Ctrl+Z undoes any change. The buttons at the top right change units and colours. In every 3D picture: right drag turns, middle drag moves, the wheel zooms.
 
@@ -46,6 +46,7 @@ Put one or more antennas in the room, **Draw a wall**, and choose what it is mad
 Type a place and **Fetch the land**, set the station, then **Work out the coverage**. Click the map to check one path: it shows the hills between, the power needed and the lowest height that works. Add places that must be reached, then **Find the best place**.
 
 - **Grid locator**: type a Maidenhead locator to move there; your station's square and callsign show under **Your station**.
+- **QRZ.com lookup**: put your QRZ username and password in Help → Station settings and press **Test the login**. The password is kept in Windows' credential store (Credential Manager), or only until the program closes if you untick that; it never goes in a project file. Then **Look up** your callsign under **Your station**, or another station's callsign under **Other stations**, to put it at the place QRZ holds for it. A full record (place and grid) needs a QRZ XML subscription; without one QRZ sends less and the program shows QRZ's message. Only the callsign, grid and place are kept in the project, not the street address.
 - **Use a saved pattern** takes an .antresult from the lab, or a measured pattern as CSV, in place of the solved one. **Save the coverage** writes one.
 - **Place another station**, then **Work out the links both ways**: every pair, each way, with heights, ground and patterns.
 - **Draw** fences, rebar block, walls, power lines (red), towers, water towers and buildings, or **Look up structures** from OpenStreetMap. They cost signal along every path through them.

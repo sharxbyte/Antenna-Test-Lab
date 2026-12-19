@@ -82,6 +82,10 @@ def extras():
     need(grid.locator(48.146, 11.608) == "JN58td", "locator")
     from . import clock
     need(clock.zone("America/Denver") is not None and len(clock.choices()) > 100, "time zones (tzdata)")
+    import keyring
+    from . import qrz
+    need(not type(keyring.get_keyring()).__module__.endswith(".fail"), "Windows' credential store (keyring found no backend)")
+    need(qrz.parse('<QRZDatabase xmlns="http://xmldata.qrz.com"><Session><Key>k</Key></Session></QRZDatabase>')[0]["Key"] == "k", "QRZ reply reader")
     need(foxhunt.crossing([(0, 0, 45), (100, 0, 315)]) is not None, "fox hunt")
     d = Design.new("dipole", 146e6)
     r = nec.of(d)

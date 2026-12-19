@@ -13,6 +13,8 @@ Every part is free and open source, with no fee for any use, commercial use incl
 | SciPy | BSD-3-Clause | Allowed; keep the notice |
 | tifffile, imagecodecs | BSD-3-Clause | Allowed; keep the notices |
 | tzdata | Apache-2.0 | Allowed; keep the notice |
+| keyring, jaraco.classes, jaraco.functools, jaraco.context, more-itertools | MIT | Allowed; keep the notices |
+| pywin32-ctypes | BSD-3-Clause | Allowed; keep the notice |
 
 ## Data
 
@@ -20,6 +22,7 @@ Every part is free and open source, with no fee for any use, commercial use incl
 |---|---|
 | Natural Earth coastlines (`data/world/`) | Public domain; credited anyway |
 | OpenStreetMap structures and land use, fetched when the user asks | ODbL 1.0: the credit "© OpenStreetMap contributors" is shown wherever they are used |
+| QRZ.com callsign records, looked up with the user's own QRZ login | QRZ's terms of service for its XML data; read them before selling. The program keeps only call, grid and place in a project |
 | Copernicus terrain, ESA WorldCover, NOAA SWPC, Open-Meteo | Fetched when the user asks; terms in `data/terrain/sources.csv` and `data/weather/sources.csv` |
 | US rules (eCFR, FCC) | US government works, public domain |
 

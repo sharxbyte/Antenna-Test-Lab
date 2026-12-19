@@ -8,4 +8,5 @@ PySide6_Essentials==6.12.1
 scipy==1.18.1
 tifffile==2026.11.26
 tzdata==2026.6
+keyring==25.7.0
 vtk==9.7.2

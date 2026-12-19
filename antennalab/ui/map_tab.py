@@ -8,9 +8,10 @@ import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QInputDialog, QLineEdit, QSlider
 
-from .. import foxhunt, globe, grid, ground, landcover, links, nec, obstacles, results, sky, sun, terrain, weather
+from .. import foxhunt, globe, grid, ground, landcover, links, nec, obstacles, qrz, results, sky, sun, terrain, weather
 from ..const import EARTH_R_EFF
 from . import common, plots, theme
+from .help import qrz_client
 from .common import Tab
 from .plots import XYPlot
 from .view3d import View3D
@@ -95,6 +96,13 @@ class MapTab(Tab):
         call = self.app.settings.value("callsign", "") or ""
         at = s.latlon(st["x"], st["y"]) if s.where() else None
         p.add(label((f"{call}, " if call else "No callsign set (Help → Station settings), ") + (f"grid {grid.locator(*at)}" if at else "place not set"), "muted"))
+        if call:
+            p.add(button(f"Look up {call} at QRZ.com", lambda: self._lookup(call, self._own_found), "Name, place and grid that QRZ holds for your callsign. Needs the QRZ login in Help → Station settings"))
+        own = getattr(self, "own_qrz", None)
+        if own:
+            p.add(label("QRZ.com: " + qrz.who(own), "muted"))
+            if "lat" in own and "lon" in own:
+                p.add(button("Put the station at that place", lambda: self._go_to(own["lat"], own["lon"]), "Moves the station there, or the map's centre if no map is fetched"))
         d = self.p.designs[st["design"]]
         p.field("Antenna", Choice([(x.name, i) for i, x in enumerate(self.p.designs)], st["design"], lambda v: self._st("design", v, True)))
         p.add(label(f"{d.freq / 1e6:.6g} MHz. Change it in Antenna design", "muted"))
@@ -160,6 +168,14 @@ class MapTab(Tab):
         p.head("Other stations")
         for i, o in enumerate(st["others"]):
             p.add(label(f"{o['name']}: {self.length(o['x'])} east, {self.length(o['y'])} north", "muted"))
+            c = QLineEdit(o.get("call", ""))
+            c.setMaxLength(16)
+            c.setPlaceholderText("Callsign, if it has one")
+            c.editingFinished.connect(lambda c=c, o=o: self._other(o, "call", c.text().strip().upper()))
+            p.field("Callsign", row(c, button("Look up", lambda c=c, o=o: self._lookup(c.text(), lambda r, o=o: self._other_found(o, r)),
+                                                  "Puts the station at the place QRZ.com holds for this callsign, if it lies on the map")))
+            if o.get("qrz"):
+                p.add(label("QRZ.com: " + qrz.who(o["qrz"]), "muted"))
             p.field("Antenna", Choice([(x.name, k) for k, x in enumerate(self.p.designs)], o["design"], lambda v, o=o: self._other(o, "design", v)))
             p.field("Height, power", row(self.metres(o["height"], lambda v, o=o: self._other(o, "height", max(v, .1)), .1, 3000),
                                           Number(o["power"], "W", 1, 1e-6, 5e6, 4, 5, lambda v, o=o: self._other(o, "power", v))))
@@ -193,6 +209,67 @@ class MapTab(Tab):
     def _other(self, o, k, v):
         o[k] = v
         self._edited()
+
+    # ------------------------------------------------------------ QRZ.com lookups
+    def _lookup(self, call, done):
+        call = call.strip().upper()
+        if not call:
+            self.app.say("Type a callsign first", True)
+            return
+        try:
+            c = qrz_client(self.app.settings)
+        except qrz.QrzError as e:
+            self.app.say(str(e), True)
+            return
+
+        def got(r):
+            if c.note():
+                self.app.say("QRZ.com: " + c.note())
+            done(r)
+        self.run.start(lambda p, s: c.lookup(call), got, f"Looking up {call} at QRZ.com")
+
+    def _own_found(self, r):
+        self.own_qrz = r
+        self.refresh()
+
+    def _go_to(self, lat, lon):
+        """Put the station at a latitude and longitude: on the fetched map if it lies there, else move the map's centre."""
+        s, st = self.p.site, self.p.station
+        if s.map is None:
+            s.lat, s.lon = lat, lon
+            st["x"] = st["y"] = 0.0
+            self._edited(True)
+            return
+        x, y = (float(v) for v in s.xy(lat, lon))
+        if not self._on_map(x, y):
+            self.app.say("That place is off the fetched map. Remove the map, or fetch one there", True)
+            return
+        st["x"], st["y"] = round(x, 1), round(y, 1)
+        self._edited(True)
+
+    def _on_map(self, x, y):
+        m = self.p.site.map
+        if m is None:
+            h = self._half()
+            return abs(x) <= h and abs(y) <= h
+        w, h = m.size()
+        return m.x0 <= x <= m.x0 + w and m.y0 <= y <= m.y0 + h
+
+    def _other_found(self, o, r):
+        """Keep what places the station (call, grid, lat, lon, where QRZ got the place) and move it there if it is on the map."""
+        o["qrz"] = {k: r[k] for k in ("call", "grid", "lat", "lon", "geoloc", "country", "state") if k in r}
+        o["call"] = r.get("call", o.get("call", "")).upper()
+        o["name"] = o["call"] or o["name"]
+        s = self.p.site
+        if "lat" in r and "lon" in r and s.where():
+            x, y = (float(v) for v in s.xy(r["lat"], r["lon"]))
+            if self._on_map(x, y):
+                o["x"], o["y"] = round(x, 1), round(y, 1)
+            else:
+                self.app.say(f"{o['call']} is {np.hypot(x, y) / 1000:,.0f} km away, off this map: the station stays where it was", True)
+        elif "lat" not in r:
+            self.app.say("QRZ.com sent no place for that callsign (a QRZ XML subscription gives the full record)", True)
+        self._edited(True)
 
     def _drop(self, rows, i):
         del rows[i]

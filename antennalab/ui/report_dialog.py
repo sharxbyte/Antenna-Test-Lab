@@ -75,7 +75,8 @@ class ReportDialog(QDialog):
             folder.mkdir(parents=True, exist_ok=True)
             path = free_name(folder, re.sub(r'[<>:"/\\|?*]+', "-", d.name).strip(" .") or "Antenna", ".html")
             path.write_text(page, encoding="utf-8")
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+            if not getattr(self.win, "quiet", False):           # tests and main.py check run quiet: no browser
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
             self.win.say(f"Report saved as {path}. Print it from the browser")
         tab.run.start(lambda pr, st: report.build(d, checks, unit, call, setup, pr, st), done, "Writing the report")
         self.accept()

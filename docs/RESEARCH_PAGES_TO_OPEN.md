@@ -12,6 +12,13 @@ Each was tried once. Please open them in a browser and save them where shown.
 
 The eCFR service also refused (503) the larger parts of Title 47; the GovInfo bulk file replaced them.
 
+## QRZ.com XML specification (2026-12-19)
+
+| Page | Failed with | Needed for | Save as |
+|---|---|---|---|
+| https://www.qrz.com/page/current_spec.html | 403 | Check `antennalab/qrz.py` (address version 1.3.3, parameters, Session fields, error texts) against QRZ's own specification; it was written from the pyhamtools client instead | `docs/sources/qrz_xml_spec.html` (keep local if QRZ's terms say so) |
+| https://www.qrz.com/XML/current_spec.html | 403 | Same, older address | as above |
+
 ## Directory links (2026-12-19)
 
 Checked once each with an automated request. These refused it; they are in `data/help/directory.csv` and only need a look in a browser to confirm the link still goes to the right page.

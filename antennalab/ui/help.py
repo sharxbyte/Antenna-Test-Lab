@@ -4,12 +4,13 @@ from __future__ import annotations
 import csv
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFormLayout, QHeaderView, QLabel, QLineEdit, QTableWidget, QTableWidgetItem,
+from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QHeaderView, QLabel, QLineEdit, QTableWidget, QTableWidgetItem,
                                QTextBrowser, QVBoxLayout)
 
-from .. import clock, legal, novelty
+from .. import clock, legal, novelty, qrz
 from ..const import data_dir
-from .widgets import Choice, Number, label, row
+from .common import Runner
+from .widgets import Choice, Number, button, label, row
 
 
 def directory():
@@ -95,8 +96,22 @@ def accepted(parent, settings):
     return True
 
 
+_qrz = {"client": None, "typed": {}}           # this run only: the signed-in client, and passwords typed but not kept
+
+
+def qrz_client(settings):
+    """The QRZ client for the username in the settings, signed in on first use. Raises qrz.LoginFailed if no login is set."""
+    user = (settings.value("qrz_user", "") or "").strip()
+    c = _qrz["client"]
+    if c is not None and c.username == user:
+        return c
+    pw = _qrz["typed"].get(user) or qrz.password(user)
+    c = _qrz["client"] = qrz.Client(user, pw)
+    return c
+
+
 class Settings(QDialog):
-    """Station settings kept between sessions: callsign and time zone. The QRZ login is not built yet (see ROADMAP.md)."""
+    """Station settings kept between sessions: callsign, time zone and the QRZ.com login."""
 
     def __init__(self, parent, settings):
         super().__init__(parent)
@@ -110,14 +125,96 @@ class Settings(QDialog):
         self.zone = Choice(clock.choices(), settings.value("timezone", clock.OWN) or clock.OWN)
         f.addRow("Time zone", self.zone)
         f.addRow(label("Times in Band conditions are shown in this zone. The callsign goes on reports and on the Coverage Map.", "muted"))
+        f.addRow(label("QRZ.com callsign lookup", "head"))
+        user = settings.value("qrz_user", "") or ""
+        self.user = QLineEdit(user)
+        self.user.setPlaceholderText("Your QRZ.com username, usually your callsign")
+        f.addRow("QRZ username", self.user)
+        self.pw = QLineEdit(_qrz["typed"].get(user) or "")
+        self.pw.setEchoMode(QLineEdit.EchoMode.Password)
+        self.problem = ""
+        kept = bool(user) and self._kept(user)
+        self.pw.setPlaceholderText("Kept in Windows' credential store" if kept else "QRZ.com password")
+        f.addRow("QRZ password", self.pw)
+        self.keep = QCheckBox("Keep the password in Windows' credential store")
+        self.keep.setChecked(kept or not user)
+        self.keep.setToolTip("Windows keeps it for your user account (Credential Manager). Untick to type it again each time the program starts")
+        f.addRow("", self.keep)
+        self.state = label("", "muted", False)
+        f.addRow(row(button("Test the login", self._test, "Signs in to QRZ.com once and shows what QRZ says about the account"), self.state, stretch=True))
+        f.addRow(label("Looking up a callsign needs a QRZ XML subscription for the full record (place and grid). "
+                       "The password goes only to QRZ.com, over HTTPS, and never into a project file.", "muted"))
         b = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         b.accepted.connect(self._ok)
         b.rejected.connect(self.reject)
         f.addRow(b)
+        self.run = Runner(parent) if parent is not None and hasattr(parent, "progress") else None
+
+        if self.problem:
+            self.state.setText(self.problem)
+
+    def _kept(self, user):
+        from keyring.errors import KeyringError
+        self.problem = ""
+        try:
+            return qrz.password(user) is not None
+        except KeyringError as e:
+            self.problem = f"Windows' credential store could not be read: {e}"
+            return False
+
+    def _save_login(self):
+        """Store the username, and the password as asked. A blank password keeps the one already kept."""
+        user, pw = self.user.text().strip(), self.pw.text()
+        old = self.s.value("qrz_user", "") or ""
+        self.s.setValue("qrz_user", user)
+        if old and old != user:
+            _qrz["typed"].pop(old, None)
+        _qrz["client"] = None
+        if not user:
+            return
+        if self.keep.isChecked():
+            if pw:
+                qrz.keep_password(user, pw)
+            _qrz["typed"].pop(user, None)
+        else:
+            qrz.forget_password(user)
+            if pw:
+                _qrz["typed"][user] = pw
+
+    def _test(self):
+        from keyring.errors import KeyringError
+        try:
+            self._save_login()
+            c = qrz_client(self.s)
+        except (qrz.QrzError, KeyringError) as e:
+            self.state.setText(str(e))
+            return
+        self.state.setText("Signing in...")
+
+        def done(s):
+            bits = ["Signed in"]
+            if s.get("SubExp"):
+                bits.append(f"subscription: {s['SubExp']}")
+            if s.get("Message"):
+                bits.append(s["Message"])
+            self.state.setText(". ".join(bits))
+        if self.run is None:
+            try:
+                done(c.login())
+            except qrz.QrzError as e:
+                self.state.setText(str(e))
+            return
+        self.run.start(lambda p, st: c.login(), done, "Signing in to QRZ.com", lambda t: self.state.setText(t or "Stopped"))
 
     def _ok(self):
         self.s.setValue("callsign", self.call.text().strip().upper())
         self.s.setValue("timezone", self.zone.value())
+        from keyring.errors import KeyringError
+        try:
+            self._save_login()
+        except KeyringError as e:
+            self.state.setText(f"Windows' credential store refused the password: {e}")
+            return
         self.accept()
 
 
