@@ -5,6 +5,7 @@ x is forward (the way a beam points), y is sideways, z is up. Lengths are metres
 from __future__ import annotations
 
 import math
+import re
 from copy import deepcopy
 from dataclasses import dataclass, field
 
@@ -27,6 +28,8 @@ class Wire:
     segs: int = 0                            # 0: chosen by the solver
     taper: tuple = ()                        # ((length, radius), ...) of one half from the centre out; empty: one size
     coat: tuple = ()                         # (thickness in m, permittivity) of insulation or paint; empty: bare
+    one_side: bool = False                   # half of an element, held at a: its taper runs from a to b, not from the middle out
+    inset: float = 0.0                       # one_side: how far a is from the element's centre (the centre piece's half)
 
     def length(self):
         return float(np.linalg.norm(np.subtract(self.b, self.a)))
@@ -325,15 +328,15 @@ def _flattop(p):
 
 @template("phased_yagi", "Yagi with two driven elements (10 m)",
           "A short, light beam: the two rear elements are joined by a crossed line, so both are driven and the match to 50 ohm is direct. After L. B. Cebik.",
-          ("half1", "Rear driver, half length", "102.5 in", "Centre to tip"), ("half2", "Front driver, half length", "96.5 in", "Centre to tip. This one is fed"),
-          ("half3", "Director, half length", "95 in", "Centre to tip"),
+          ("len1", "Rear driver, length", "205 in", "End to end"), ("len2", "Front driver, length", "193 in", "End to end. This one is fed"),
+          ("len3", "Director, length", "190 in", "End to end"),
           ("x2", "Rear driver to front driver", "25 in", "Along the boom"), ("x3", "Rear driver to director", "64 in", "Along the boom"),
           ("r1", "Centre tube radius", "0.375 in", "Half its thickness"), ("r2", "Middle tube radius", "0.3125 in", "Half its thickness"), ("r3", "Tip tube radius", "0.25 in", "Half its thickness"),
           ("s1", "Centre tube, each side", "24 in", "From the boom out"), ("s2", "Middle tube, part that shows", "18 in", "Outside the centre tube"),
           ("line", "Phasing line, ohm", "250", "Two wires, crossed once"), z0=50, height="1 * wavelength")
 def _phased_yagi(p):
     w = []
-    for x, h, n in ((0.0, p["half1"], "Rear driver"), (p["x2"], p["half2"], "Front driver"), (p["x3"], p["half3"], "Director")):
+    for x, h, n in ((0.0, p["len1"] / 2, "Rear driver"), (p["x2"], p["len2"] / 2, "Front driver"), (p["x3"], p["len3"] / 2, "Director")):
         tip = h - p["s1"] - p["s2"]
         if tip <= 0:
             raise ValueError(f"{n}: the centre and middle tubes are longer than the element")
@@ -352,7 +355,7 @@ class Design:
     kind: str = "dipole"                              # key of TEMPLATES, or "own"
     freq: float = 14.2e6
     params: dict = field(default_factory=dict)        # name -> formula
-    rows: list = field(default_factory=list)          # own wires: [name, x1, y1, z1, x2, y2, z2, radius, material, steps], as formulas
+    rows: list = field(default_factory=list)          # own wires: [name, x1, y1, z1, x2, y2, z2, radius, material, steps, pieces], as formulas
     feeds: list = field(default_factory=list)         # own feeds: [wire number, place, share, phase]
     loads: list = field(default_factory=list)         # [wire number, place, ohm, uH, pF, parallel]; also on a template
     lines: list = field(default_factory=list)         # own lines: [wire a, wire b, ohm, length, crossed]
@@ -367,6 +370,8 @@ class Design:
     coating: str = ""                                 # insulation or paint on every wire, by its name in the materials; empty: bare
     coat: str = "0.5 mm"                              # its thickness
     purpose: dict = field(default_factory=dict)       # what the design assistant was asked for
+    placement: dict = field(default_factory=dict)     # elements across a boom, by name: moved, turned or split (see `place`)
+    labels: dict = field(default_factory=dict)        # own wires made from a template: its sizes' {name: [label, tip]}
 
     @staticmethod
     def new(kind, freq=14.2e6, name=None):
@@ -378,12 +383,11 @@ class Design:
 
     def model(self, placed=True):
         """The wires, turned; placed: also lifted to its height when it stands over ground."""
-        v = self.values()
-        m = self._own(v) if self.kind == "own" else TEMPLATES[self.kind].build(v)
-        m.loads = m.loads + [Load(int(w), float(at), P.evaluate(r, v), P.evaluate(l, v) * 1e-6, P.evaluate(c, v) * 1e-12, bool(par)) for w, at, r, l, c, par in self.loads]
+        m = self._built()
         for w in m.wires:
             w.material = self.metal or w.material
         if self.coating:
+            v = self.values()
             t, eps = P.evaluate(self.coat, v), coating_eps(self.coating, self.freq)
             if t < 0:
                 raise ValueError("The coating cannot be thinner than nothing")
@@ -391,7 +395,7 @@ class Design:
                 w.coat = (t, eps) if t else ()
         check(m)
         R = rotation(self.turn, self.tilt)
-        z = P.evaluate(self.height, v) if placed and self.ground != "free" else 0.0
+        z = P.evaluate(self.height, self.values()) if placed and self.ground != "free" else 0.0
 
         def put(q):
             return tuple(float(u) for u in R @ np.asarray(q, float) + (0, 0, z))
@@ -402,6 +406,16 @@ class Design:
             raise ValueError(f"Part of the antenna is {-low:.3g} m under the ground: raise it")
         return m
 
+    def _built(self, v=None):
+        """The wires with their loads and placement, as the template or the table gives them: not yet turned or lifted.
+        v: the sizes' values, if not the design's own."""
+        v = self.values() if v is None else v
+        m = self._own(v) if self.kind == "own" else TEMPLATES[self.kind].build(v)
+        m.loads = m.loads + [Load(int(w), float(at), P.evaluate(r, v), P.evaluate(l, v) * 1e-6, P.evaluate(c, v) * 1e-12, bool(par)) for w, at, r, l, c, par in self.loads]
+        if self.placement and self.kind != "own":
+            m = place(m, self.placement, lambda t: P.evaluate(t, v), C0 / self.freq)
+        return m
+
     def _own(self, v):
         def e(t):
             return P.evaluate(t, v)
@@ -409,22 +423,38 @@ class Design:
         for r in self.rows:
             x = Wire(tuple(e(t) for t in r[1:4]), tuple(e(t) for t in r[4:7]), e(r[7]), r[0], r[8])
             x.taper = stepped(r[9], x, e) if len(r) > 9 and r[9].strip() else ()
+            if len(r) > 10 and str(r[10]).strip():                     # pieces the solver cuts it into; empty: its own choice
+                x.segs = int(round(e(str(r[10]))))
+                if x.segs < 1:
+                    raise ValueError(f"{x.name}: it needs at least one piece")
             w.append(x)
         return Model(w, [Feed(int(a), float(b), float(c), float(d)) for a, b, c, d in self.feeds],
                      lines=[Line(int(a), int(b), e(z), e(L), bool(x)) for a, b, z, L, x in self.lines])
 
     def to_own(self):
-        """The same antenna as own wires, with its present numbers: from here every wire can be changed."""
-        m = TEMPLATES[self.kind].build(self.values())
+        """The same antenna as own wires: from here every wire can be changed. The sizes stay, and every place, radius, step
+        and line that is a plain sum of them is written as that formula ("-len1 / 2", "x2", "s1"), so changing a size still
+        moves the wires. What is not (angles, fitted curves) is written as its number."""
+        v = self.values()
+        m = self._built(v)
+        text = _formulas(m, lambda q: self._built(q), v, list(self.params))
         d = deepcopy(self)
-
-        def g(x):
-            return f"{x:.6g}"
-        d.kind, d.params = "own", {}
-        d.rows = [[w.name, *map(g, w.a), *map(g, w.b), g(w.r), w.material, "; ".join(f"{g(a)}: {g(b)}" for a, b in w.taper)] for w in m.wires]
+        d.kind, d.placement = "own", {}
+        if self.kind != "own":
+            d.labels = {k: [a, t] for k, a, _, t in TEMPLATES[self.kind].params}
+        i = iter(text)
+        rows = []
+        for w in m.wires:
+            ends, r, inset = [next(i) for _ in range(6)], next(i), next(i)
+            steps = [(next(i), next(i)) for _ in w.taper]
+            # the tip step is written without its length, so it takes up the rest of the half when the wire is made longer
+            # or shorter; ">" marks half of an element, whose steps run from its start, not from its middle (see `stepped`)
+            s = "; ".join(f"{a if k < len(steps) - 1 else ''}: {b}" for k, (a, b) in enumerate(steps))
+            rows.append([w.name, *ends, r, w.material, f">{inset}; {s}" if w.one_side and w.taper else s, str(w.segs) if w.segs else ""])
+        d.rows = rows
         d.feeds = [[f.wire, f.at, f.amps, f.phase] for f in m.feeds]
-        d.loads = [[x.wire, x.at, g(x.r), g(x.l * 1e6), g(x.c * 1e12), x.parallel] for x in m.loads] + d.loads
-        d.lines = [[x.a, x.b, g(x.z0), g(x.length), x.crossed] for x in m.lines]
+        d.loads = [[x.wire, x.at, f"{x.r:.6g}", f"{x.l * 1e6:.6g}", f"{x.c * 1e12:.6g}", x.parallel] for x in m.loads]   # the template's and the user's
+        d.lines = [[x.a, x.b, next(i), next(i), x.crossed] for x in m.lines]
         return d
 
     def to_dict(self):
@@ -435,20 +465,123 @@ class Design:
         x = Design(**{k: deepcopy(v) for k, v in d.items() if k in Design.__dataclass_fields__})
         if x.kind != "own" and x.kind not in TEMPLATES:
             raise ValueError(f'This program has no antenna template called "{x.kind}"')
+        if x.kind == "phased_yagi":
+            _whole_lengths(x.params)
         return x
+
+
+def _slots(m):
+    """The numbers of a model that own wires write as formulas, in order, with whether each is a length: per wire its two ends,
+    radius, inset and steps (length, radius); per line its impedance and length."""
+    out = []
+    for w in m.wires:
+        out += [(float(q), True) for q in (*w.a, *w.b)] + [(float(w.r), True), (float(w.inset), True)]
+        out += [(float(q), True) for s in w.taper for q in s]
+    for x in m.lines:
+        out += [(float(x.z0), False), (float(x.length), True)]
+    return out
+
+
+def _shape(m):
+    return [(w.name, len(w.taper), w.one_side) for w in m.wires], len(m.lines)
+
+
+def _term(c, k, first):
+    a = abs(c)
+    t = k if a == 1 else f"{k} / {round(1 / a):g}" if a < 1 and abs(1 / a - round(1 / a)) < 1e-9 else f"{a:.9g} * {k}"
+    return ("-" if c < 0 else "") + t if first else (" - " if c < 0 else " + ") + t
+
+
+def _formulas(m, build, v, names):
+    """Each slot of m (see _slots) as text: a formula of the sizes `names` where it is a plain sum of them, else its number.
+    build(values) makes the model again from other values. A slot counts as a plain sum when nudging each size moves it by a
+    fixed amount, and nudging them all at once, twice, moves it by the sum of those amounts."""
+    base = _slots(m)
+    b = np.array([x for x, _ in base])
+    slope, step = {}, {}
+    for k in names:
+        if k not in v:
+            continue
+        step[k] = max(abs(v[k]) * 1e-3, 1e-6)
+        try:
+            q = build(dict(v, **{k: v[k] + step[k]}))
+        except ValueError:
+            continue
+        if _shape(q) == _shape(m):
+            slope[k] = (np.array([x for x, _ in _slots(q)]) - b) / step[k]
+    plain = np.ones(len(b), bool)
+    for n, kk in ((3, 1), (-2, -1)):                                   # two probes, every size nudged at once
+        move = {k: n * step[k] * (kk if j % 2 else 1) for j, k in enumerate(slope)}
+        try:
+            q = build(dict(v, **{k: v[k] + move[k] for k in move}))
+        except ValueError:
+            return [f"{x:.6g}" for x in b]
+        if _shape(q) != _shape(m):
+            return [f"{x:.6g}" for x in b]
+        guess = b + sum((slope[k] * move[k] for k in move), np.zeros(len(b)))
+        plain &= np.abs(np.array([x for x, _ in _slots(q)]) - guess) <= 1e-9 * (1 + np.abs(b))
+    out = []
+    for i, (x, length) in enumerate(base):
+        terms = []
+        for k in slope:
+            c = slope[k][i]
+            c8 = round(c * 8) / 8
+            c = c8 if abs(c - c8) < 1e-7 else c                       # halves, quarters and eighths come out exact
+            if c != 0:
+                terms.append((c, k))
+        if not plain[i] or not terms:
+            out.append(f"{x:.6g}")
+            continue
+        rest = x - sum(c * v[k] for c, k in terms)
+        t = "".join(_term(c, k, j == 0) for j, (c, k) in enumerate(terms))
+        if abs(rest) > 1e-9 * (1 + abs(x)):
+            t += f" {'-' if rest < 0 else '+'} {abs(rest):.9g}" + (" m" if length else "")
+        try:
+            ok = abs(P.evaluate(t, v) - x) <= 1e-7 * (1 + abs(x))
+        except ValueError:
+            ok = False
+        out.append(t if ok else f"{x:.6g}")
+    return out
+
+
+def _whole_lengths(params):
+    """Projects of 0.0.3.5 and before gave the two-driver Yagi's elements as half lengths (half1..half3). Now they are whole
+    lengths (len1..len3): doubled, and other formulas that named a half length get (lenN / 2)."""
+    for i in (1, 2, 3):
+        old, new = f"half{i}", f"len{i}"
+        if old not in params or new in params:
+            continue
+        t = params.pop(old)
+        m = re.fullmatch(r"\s*((?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*(.*?)\s*", t)
+        params[new] = f"{2 * float(m[1]):g} {m[2]}".strip() if m and not P.names_in(t) else f"2 * ({t})"
+        for k, v in params.items():
+            if k != new:
+                params[k] = re.sub(rf"\b{old}\b", f"({new} / 2)", v)
 
 
 def stepped(text, w, e):
     """The steps of a stepped tube, written from the middle outwards as "length: radius; length: radius; : radius". The last
-    length may be left out: it is what remains of the half."""
-    out, half = [], w.length() / 2
-    for i, part in enumerate(x for x in text.split(";") if x.strip()):
+    length may be left out: it is what remains of the half. Starting with ">", the steps run from the wire's start to its end:
+    half of an element, held at its start (sets w.one_side). Then a first item without a colon is how far its start is from the
+    element's centre (w.inset), as in ">0.12; 0.48: 9.5 mm; : 6.35 mm"."""
+    text = text.strip()
+    w.one_side = text.startswith(">")
+    parts = [x for x in text.lstrip(">").split(";") if x.strip()]
+    if w.one_side and parts and ":" not in parts[0]:
+        w.inset = e(parts.pop(0))
+        if w.inset < 0:
+            raise ValueError(f"{w.name}: its start cannot be less than nothing from the centre")
+    out, half = [], w.length() / (1 if w.one_side else 2)
+    for i, part in enumerate(parts):
         a, _, b = part.partition(":")
         if not b.strip():
             raise ValueError(f'{w.name}: write each step as "length: radius"')
         out.append((e(a) if a.strip() else half - sum(q for q, _ in out), e(b)))
-    if abs(sum(q for q, _ in out) - half) > 1e-4 * half or min(min(q) for q in out) <= 0:
-        raise ValueError(f"{w.name}: its steps do not add up to half its length ({half:.5g} m)")
+    if min(min(q) for q in out) <= 0:
+        raise ValueError(f"{w.name}: its inner steps are longer than half its length ({half:.5g} m). Shorten them, or make the wire longer")
+    if abs(sum(q for q, _ in out) - half) > 1e-4 * half:
+        raise ValueError(f"{w.name}: its steps do not add up to half its length ({half:.5g} m). "
+                         "Leave the last step's length out (\": radius\") and it takes up the rest")
     return tuple(out)
 
 
@@ -464,6 +597,119 @@ def rotation(turn, tilt=0.0):
     a, b = math.radians(turn), math.radians(tilt)
     T = np.array([[1, 0, 0], [0, math.cos(b), -math.sin(b)], [0, math.sin(b), math.cos(b)]])
     return np.array([[math.cos(a), -math.sin(a), 0], [math.sin(a), math.cos(a), 0], [0, 0, 1]]) @ T
+
+
+# ------------------------------------------------------------ elements across a boom, placed by their centre
+#
+# An element is a straight wire across the boom (along y), centred on it, as the beam templates build them. By default it stays
+# so. Its plan (Design.placement[name]) may slide it along the boom and:
+#   mode "whole":  turn it about its centre: "turn" degrees in its plane (+: its left end forward; left is +y, seen looking the
+#                  way the beam points) and "tilt" degrees about the boom (+: its left end up);
+#   mode "halves": split it into a short centre piece on the boom and two halves, each with its own "length" from the centre
+#                  (empty: the template's), "sweep" (+: tip forward) and "droop" (+: tip down), in degrees.
+# The centre piece, 0.9 of a solver segment (0.9 λ/40), stands for the clamp on the boom: the feed and the phasing lines of
+# the element sit on it. A stepped tube's halves start where the centre piece ends: their first step is shorter by that much,
+# and the solver's plain stand-in for them is still worked out from the centre (nec._ends).
+
+def plan_default():
+    half = dict(length="", sweep="0", droop="0")
+    return dict(mode="", slide="0", turn="0", tilt="0", left=dict(half), right=dict(half))
+
+
+def elements(m):
+    """Indices of the straight elements centred across the boom, or [] when there is no boom."""
+    if not m.boom:
+        return []
+    out = []
+    for k, w in enumerate(m.wires):
+        a, b = np.asarray(w.a, float), np.asarray(w.b, float)
+        L = np.linalg.norm(b - a)
+        if L > 0 and abs(a[0] - b[0]) < 1e-9 * L and abs(a[2] - b[2]) < 1e-9 * L and abs(a[1] + b[1]) < 1e-6 * L:
+            out.append(k)
+    return out
+
+
+def _cut(taper, g):
+    """A taper from the centre out, without its first g metres."""
+    out, left = [], g
+    for s, r in taper:
+        if left >= s:
+            left -= s
+            continue
+        out.append((s - left, r))
+        left = 0.0
+    return tuple(out)
+
+
+def place(m, plan, e, lam):
+    """The model with its boom's elements moved, turned or split as `plan` ({element name: plan_default()-like}) says; feeds,
+    loads and lines follow the wire they were on. e evaluates a formula; lam is the wavelength in m."""
+    from .nec import PER_WAVE
+    els, wires, at = set(elements(m)), [], {}
+    for k, w in enumerate(m.wires):
+        p = plan.get(w.name)
+        if k not in els or not p:
+            at[k] = lambda t, i=len(wires): (i, t)
+            wires.append(w)
+            continue
+        a, b = np.asarray(w.a, float), np.asarray(w.b, float)
+        h = float(np.linalg.norm(b - a)) / 2
+        c = (a + b) / 2 + (e(p.get("slide") or "0"), 0.0, 0.0)
+        if p.get("mode") != "halves":
+            t, s = math.radians(e(p.get("turn") or "0")), math.radians(e(p.get("tilt") or "0"))
+            d = np.array([math.sin(t), math.cos(t) * math.cos(s), math.cos(t) * math.sin(s)])
+            wires.append(Wire(tuple(c - h * d), tuple(c + h * d), w.r, w.name, w.material, w.segs, w.taper, w.coat))
+            at[k] = lambda t, i=len(wires) - 1: (i, t)
+            continue
+        r0 = w.taper[0][1] if w.taper else w.r
+        g = min(.45 * lam / PER_WAVE, .25 * h)                   # 0.9 of a segment: one for certain, not one or two by rounding
+        i0 = len(wires)
+        wires.append(Wire(tuple(c - (0, g, 0)), tuple(c + (0, g, 0)), r0, f"{w.name}, centre", w.material, coat=w.coat))
+        L = {}
+        for side, sign in (("left", 1.0), ("right", -1.0)):
+            q = p.get(side) or {}
+            L[side] = n = e(q["length"]) if str(q.get("length", "")).strip() else h
+            if n <= g * 1.01:
+                raise ValueError(f"{w.name}, {side} half: {n:.3g} m from the centre is no longer than the centre piece that holds it on the boom ({g:.3g} m)")
+            sw, dr = math.radians(e(q.get("sweep") or "0")), math.radians(e(q.get("droop") or "0"))
+            d = np.array([math.sin(sw) * math.cos(dr), sign * math.cos(sw) * math.cos(dr), -math.sin(dr)])
+            start = c + (0, sign * g, 0)
+            taper = ()
+            if w.taper:
+                inner = w.taper[:-1]
+                tip = n - sum(s for s, _ in inner)
+                if tip <= 0:
+                    raise ValueError(f"{w.name}, {side} half: its inner tubes are longer than its {n:.3g} m from the centre")
+                taper = _cut(inner + ((tip, w.taper[-1][1]),), g)
+            wires.append(Wire(tuple(start), tuple(start + (n - g) * d), w.taper[-1][1] if w.taper else w.r, f"{w.name}, {side} half",
+                              w.material, taper=taper, coat=w.coat, one_side=True, inset=g))
+
+        def where(t, i0=i0, h=h, g=g, L=L):
+            s = (t - .5) * 2 * h                                      # from the centre, + towards the left end
+            if abs(s) <= g:
+                return i0, (s + g) / (2 * g)
+            side = "left" if s > 0 else "right"
+            n = L[side]
+            return i0 + (1 if side == "left" else 2), float(np.clip((abs(s) * n / h - g) / (n - g), 0, 1))
+        at[k] = where
+    feeds = []
+    for f in m.feeds:
+        i, t = at[f.wire](f.at)
+        feeds.append(Feed(i, t, f.amps, f.phase))
+    loads = []
+    for x in m.loads:
+        i, t = at[x.wire](x.at)
+        loads.append(Load(i, t, x.r, x.l, x.c, x.parallel))
+    lines = []
+    for x in m.lines:
+        (i, ta), (j, tb) = at[x.a](x.at_a), at[x.b](x.at_b)
+        lines.append(Line(i, j, x.z0, x.length, x.crossed, ta, tb))
+    boom = m.boom
+    if any((plan.get(m.wires[k].name) or {}).get("slide") not in (None, "", "0") for k in els):
+        xs = [x for w in wires for x in (w.a[0], w.b[0])]                # the boom reaches every element
+        (a, b, r), = boom[:1] or [((0, 0, 0), (0, 0, 0), .016)]
+        boom = [((min(a[0], min(xs)), a[1], a[2]), (max(b[0], max(xs)), b[1], b[2]), r)] + list(boom[1:])
+    return Model(wires, feeds, loads, lines, boom)
 
 
 def crossing(wires):

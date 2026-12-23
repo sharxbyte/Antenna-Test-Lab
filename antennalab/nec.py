@@ -19,33 +19,64 @@ PER_WAVE = 40                                # segments in a wavelength of wire
 
 # ------------------------------------------------------------ elements of stepped tube
 
-def _xin(secs, f):
-    """Reactance of an open-ended stepped line, secs from the centre out: (length, radius) in m; f in MHz."""
+def _zc(h, a):
+    """Characteristic impedance of a tube of radius a in an element of half length h, as the open line model takes it."""
+    return 120 * (np.log(2 * h / a) - 1)
+
+
+def _gamma(secs, f, zr):
+    """Reflection coefficient, against zr ohm, of an open-ended stepped line, secs from the centre out: (length, radius) in m;
+    f in MHz. The same line as a reactance X = zr (1 + G) / (1 - G) / j, but |G| = 1 and it stays finite where X has a pole
+    (each half a whole half wave long), so a fit through it does not break there."""
     k = 2 * np.pi * f * 1e6 / C0
     h = sum(s for s, _ in secs)
-    Y = 0j
-    for s, a in reversed(secs):
-        z = 120 * (np.log(2 * h / a) - 1)
-        t = np.tan(k * s)
-        Y = (Y + 1j * t / z) / (1 + 1j * Y * z * t)
-    return (1 / Y).imag
+    z = [_zc(h, a) for _, a in secs]
+    G = 1 + 0j                                           # the open tip, against the tip tube's impedance
+    for i in range(len(secs) - 1, -1, -1):
+        G *= np.exp(-2j * k * secs[i][0])                # along the section
+        z2 = z[i - 1] if i else zr                       # into the next tube in, or the reference at the centre
+        p = (z[i] - z2) / (z[i] + z2)
+        G = (p + G) / (1 + p * G)
+    return G
 
 
 @lru_cache(maxsize=512)
 def uniform(secs, f):
     """(half length, radius) of the plain tube that behaves like a stepped one near f (MHz): the same reactance 2% below
-    and 2% above. The wire solver itself gives wrong answers where the thickness jumps."""
+    and 2% above, matched as reflection angles so it holds through a reactance pole. The wire solver itself gives wrong
+    answers where the thickness jumps."""
     from scipy.optimize import fsolve
     h = sum(s for s, _ in secs)
-    if len({a for _, a in secs}) == 1:
+    radii = [a for _, a in secs]
+    if len(set(radii)) == 1:
         return h, secs[0][1]
     r = np.exp(sum(s * np.log(a) for s, a in secs) / h)
-    d = .02 * f
-    want = np.array([_xin(secs, f - d), _xin(secs, f + d)])
-    s = fsolve(lambda q: np.array([_xin(((q[0] * h, np.exp(q[1])),), g) for g in (f - d, f + d)]) - want, [1.0, np.log(r)])
-    if not .8 < s[0] < 1.2:
-        raise ValueError("The stepped tube could not be turned into a plain one at this frequency")
-    return float(s[0] * h), float(np.exp(s[1]))
+    zr, d = _zc(h, r), .02 * f
+    want = [_gamma(secs, g, zr) for g in (f - d, f + d)]
+
+    def miss(q):
+        return np.array([np.angle(_gamma(((q[0] * h, np.exp(q[1])),), g, zr) / w) for g, w in zip((f - d, f + d), want)])
+    with np.errstate(all="ignore"):
+        s, _, ok, _ = fsolve(miss, [1.0, np.log(r)], full_output=True)
+        left = np.abs(miss(s)).max()
+    a = float(np.exp(s[1]))
+    # Near some lengths (halves about 0.35 or 1 wave long) the two reactances hardly depend on the radius: the fit may not
+    # converge, or lands on a radius outside the tubes' own, flipping between roots from one frequency to the next (0.6 mm
+    # and 35 mm for tubes of 6.4 to 9.5 mm; once 1e300 m). A plain stand-in is taken to lie between the thinnest and the
+    # thickest tube. Otherwise it keeps the tubes' mean radius (weighted by length, on a log scale) and only its length is
+    # found, from the reactance at f alone.
+    if ok == 1 and left < 1e-6 and .8 < s[0] < 1.2 and min(radii) <= a <= max(radii):
+        return float(s[0] * h), a
+    at_f = _gamma(secs, f, zr)
+
+    def miss1(q):
+        return np.array([np.angle(_gamma(((q[0] * h, r),), f, zr) / at_f)])
+    with np.errstate(all="ignore"):
+        s, _, ok, _ = fsolve(miss1, [1.0], full_output=True)
+        left = abs(miss1(s)[0])
+    if ok == 1 and left < 1e-6 and .8 < s[0] < 1.2:
+        return float(s[0] * h), float(r)
+    raise ValueError(f"The stepped tube could not be turned into a plain one at {f:.6g} MHz")
 
 
 def coated(r, coat):
@@ -60,9 +91,18 @@ def _ends(w, mhz):
     """(end, end, radius) the solver uses for a wire."""
     a, b, r = np.array(w.a, float), np.array(w.b, float), w.r
     if w.taper:
-        h, r = uniform(tuple((float(s), float(q)) for s, q in w.taper), mhz)
-        mid, u = (a + b) / 2, (b - a) / np.linalg.norm(b - a)
-        a, b = mid - u * h, mid + u * h
+        u = (b - a) / np.linalg.norm(b - a)
+        if w.one_side:
+            # half of an element, held at a, which is `inset` out from the element's centre (on a centre piece of the first
+            # step's radius). Its plain stand-in is the one of a symmetric element of such halves, worked out from the centre,
+            # and starts at a. Estimate: in tests a split but straight element moved the impedance by up to 4 %.
+            secs = (((w.inset, w.taper[0][1]),) if w.inset > 0 else ()) + tuple(w.taper)
+            h, r = uniform(tuple((float(s), float(q)) for s, q in secs), mhz)
+            b = a + u * (h - w.inset)
+        else:
+            h, r = uniform(tuple((float(s), float(q)) for s, q in w.taper), mhz)
+            mid = (a + b) / 2
+            a, b = mid - u * h, mid + u * h
     return a, b, coated(float(r), w.coat)[0] if w.coat else float(r)
 
 

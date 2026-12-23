@@ -4,12 +4,14 @@ from __future__ import annotations
 from copy import deepcopy
 
 import numpy as np
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QFileDialog, QHeaderView, QInputDialog, QLineEdit, QMenu, QSlider, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import (QFileDialog, QHeaderView, QInputDialog, QLineEdit, QMenu, QMessageBox, QSlider, QSplitter, QTableWidget, QTableWidgetItem,
+                               QVBoxLayout, QWidget)
 
 from .. import bands, nec, station, wizard
+from .. import params as P
 from ..const import C0
-from ..antennas import EARTHS, GROUNDS, TEMPLATES, Design
+from ..antennas import EARTHS, GROUNDS, TEMPLATES, Design, elements, plan_default
 from ..materials import library
 from . import common
 from .common import Formula, Later, Polar, Tab
@@ -19,7 +21,7 @@ from .widgets import Choice, Number, button, check, documents, label, remember, 
 
 GROUPS = [("Wires", ["dipole", "inverted_v", "ocf", "efhw", "folded", "delta"]), ("Verticals", ["vertical", "ground_plane", "jpole", "phased"]),
           ("Beams", ["yagi3", "yagi5", "moxon", "quad", "lpda", "phased_yagi", "flattop"]), ("Loops and coils", ["loop", "helix"])]
-WIRE_HEAD = ["Name", "X start", "Y start", "Z start", "X end", "Y end", "Z end", "Radius", "Material", "Steps"]
+WIRE_HEAD = ["Name", "X start", "Y start", "Z start", "X end", "Y end", "Z end", "Radius", "Material", "Steps", "Pieces"]
 
 
 def metals():
@@ -34,7 +36,9 @@ class DesignTab(Tab):
         self.table = QTableWidget(0, len(WIRE_HEAD))
         self.table.setHorizontalHeaderLabels(WIRE_HEAD)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.table.setToolTip("Every place and size may be a formula. Steps: a tube that gets thinner, from the middle outwards, as\nlength: radius; length: radius; : radius")
+        self.table.setToolTip("Every place and size may be a formula of the sizes on the left: change a size and the wires that use it move.\n"
+                              "Steps: a tube that gets thinner, from the middle outwards, as length: radius; length: radius; : radius\n"
+                              "Pieces: how many segments the solver cuts the wire into; empty: its own choice")
         self.table.cellChanged.connect(self._cell)
         s = QSplitter(Qt.Orientation.Vertical)
         s.addWidget(self.view)
@@ -57,6 +61,7 @@ class DesignTab(Tab):
         self.show_pattern, self.opacity, self.fit, self.span = True, .45, True, 30.0
         self.later = Later(self, self.solve)
         self.filling = False
+        self.element = None                                # the boom element whose placement is shown
         self.numbers = label("", wrap=True)
         self.numbers.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.az, self.el = Polar("Seen from above, dBi"), Polar("Seen from the side, dBi")
@@ -84,7 +89,8 @@ class DesignTab(Tab):
                   button("⋯", self._more, "Rename, copy, delete, import and export")))
         if getattr(self, "assist", False):
             self._assistant(p)
-        about = TEMPLATES[d.kind].about if d.kind != "own" else "Your own wires. Edit them in the table under the picture."
+        about = TEMPLATES[d.kind].about if d.kind != "own" else (
+            "Your own wires. Edit them in the table under the picture." + (" Table cells that name a size, such as len1 / 2, follow it when it changes." if d.params else ""))
         p.add(label(about, "muted"))
         p.head("Frequency and power")
         f = Number(d.freq, "MHz", 1e-6, .003, 300_000, 6, .05, lambda v: self._set("freq", v))
@@ -93,13 +99,14 @@ class DesignTab(Tab):
         p.field("Band", self._band())
         p.field("Power", Number(d.power, "W", 1, 0, 2e6, 3, 10, lambda v: self._set("power", max(v, 1e-9))))
         p.head("Sizes")
-        info = {k: (a, t) for k, a, _, t in TEMPLATES[d.kind].params} if d.kind != "own" else {}
+        info = {k: (a, t) for k, a, _, t in TEMPLATES[d.kind].params} if d.kind != "own" else {k: tuple(x) for k, x in d.labels.items()}
         for k, v in d.params.items():
             a, t = info.get(k, (k, "Your own value"))
             plain = not any(u in v for u in ("wavelength", "in", "mm", "cm", " m", "ft"))
             p.field(a, Formula(v, lambda s, k=k: self._param(k, s), self._known, f"{t}\nName in formulas: {k}", not plain, self.app.unit))
         p.add(row(button("Add a value", self._add_value, "A named number or length that formulas can use"), *([button("Remove a value", self._drop_value)] if d.kind == "own" and d.params else []), stretch=True))
         if d.kind != "own":
+            self._elements(p, d)
             p.add(button("Edit every wire", self._own, "Turn this antenna into own wires with its present sizes. Wires, feeds, loads and lines can then be changed one by one"))
         else:
             self._parts(p, d)
@@ -179,6 +186,122 @@ class DesignTab(Tab):
             if len(d.rows) > 1:
                 p.add(button("Add a line", lambda: (d.lines.append([0, 1, "250", "0", False]), self._edited(True))))
 
+    # ------------------------------------------------------------ elements on the boom
+    def _elements(self, p, d):
+        """Each element across the boom, centred on it unless moved: slid, turned or tipped whole, or split into two halves."""
+        try:
+            m = TEMPLATES[d.kind].build(d.values())
+        except ValueError:
+            return
+        names = [m.wires[k].name for k in elements(m)]
+        if not names:
+            return
+        p.head("Elements on the boom")
+        if self.element not in names:
+            self.element = names[0]
+        n = self.element
+        q = self._plan(n)
+        p.field("Element", Choice([(x + (" (moved)" if x in d.placement else ""), x) for x in names], n, self._pick_element))
+        p.field("Slide along the boom", Formula(q["slide"], lambda v: self._place(n, None, "slide", v), self._known,
+                                                "+: forward, from where the sizes put it", True, self.app.unit))
+        if q["mode"] != "halves":
+            p.field("Turned, °", Formula(q["turn"], lambda v: self._angle(n, "turn", v), self._known,
+                                         "In its own plane, about its centre. +: its left end forward (left, looking the way the beam points)", False))
+            p.field("Tipped, °", Formula(q["tilt"], lambda v: self._angle(n, "tilt", v), self._known, "About the boom, at its centre. +: its left end up", False))
+            p.add(row(button("Split into two halves", lambda: self._split(n), "A short centre piece on the boom and two halves, each with its own length and angles"),
+                      *([button("Straighten", lambda: self._join(n), "Back to straight and centred")] if n in d.placement else []), stretch=True))
+            return
+        for side, title in (("left", "Left half"), ("right", "Right half")):
+            h = q[side]
+            p.field(f"{title}, from centre", Formula(h["length"], lambda v, s=side: self._place(n, s, "length", v), self._known,
+                                                     "Out to its tip. Empty: the half length in Sizes", True, self.app.unit, blank="as in Sizes"))
+            p.field(f"{title}, swept, °", Formula(h["sweep"], lambda v, s=side: self._place(n, s, "sweep", v), self._known, "+: tip forward, -: tip back", False))
+            p.field(f"{title}, droop, °", Formula(h["droop"], lambda v, s=side: self._place(n, s, "droop", v), self._known, "+: tip down, -: tip up", False))
+        p.add(row(button("Join into one straight wire", lambda: self._join(n), "Back to one straight element, centred on the boom"), stretch=True))
+
+    def _plan(self, n):
+        q = plan_default()
+        for k, v in (self.p.design.placement.get(n) or {}).items():
+            q[k] = dict(q[k], **v) if isinstance(v, dict) else v
+        return q
+
+    def _keep_plan(self, n, q):
+        """Store the plan, or drop it when it leaves the element straight and centred."""
+        d = self.p.design
+        if q == plan_default() or (q["mode"] != "halves" and {k: q[k] for k in ("slide", "turn", "tilt")} == dict(slide="0", turn="0", tilt="0")):
+            d.placement.pop(n, None)
+        else:
+            d.placement[n] = q
+
+    def _pick_element(self, n):
+        self.element = n
+        self.refresh()
+
+    def _try_plan(self, n, q, rebuild=False):
+        """Use the plan if the antenna can be built with it, else give the reason (the box shows it)."""
+        d = self.p.design
+        old = deepcopy(d.placement)
+        self._keep_plan(n, q)
+        try:
+            d.model()
+        except ValueError as e:
+            d.placement = old
+            return str(e)
+        self._edited(rebuild)
+        return None
+
+    def _place(self, n, side, k, v):
+        q = self._plan(n)
+        (q[side] if side else q)[k] = v
+        return self._try_plan(n, q)
+
+    def _angle(self, n, k, v):
+        """A whole element's angle. The first time, ask whether it turns whole or both halves change alike."""
+        q = self._plan(n)
+        try:
+            new = P.evaluate(v, self._known())
+        except ValueError as e:
+            return str(e)
+        if q["mode"] == "" and new != 0:
+            how = self._ask_how(n)
+            if how is None:
+                QTimer.singleShot(0, self.refresh)                     # put the box back as it was
+                return None
+            if how == "halves":
+                q["mode"] = "halves"
+                if k == "turn":
+                    q["left"]["sweep"] = q["right"]["sweep"] = v
+                else:                                                  # both ends up by the angle: tips up, that is droop of minus it
+                    q["left"]["droop"] = q["right"]["droop"] = f"{-new:g}" if Formula.BARE.fullmatch(v) else f"-({v})"
+                return self._try_plan(n, q, True)
+            q["mode"] = "whole"
+        q[k] = v
+        return self._try_plan(n, q, q["mode"] == "whole" and n not in self.p.design.placement)
+
+    def _ask_how(self, n):
+        """'halves', 'whole' or None (cancelled)."""
+        b = QMessageBox(QMessageBox.Icon.Question, "Change the angle", f"{n}: should both halves change alike, or the whole wire turn on its centre?\n\n"
+                        "Both halves alike splits it into two halves on a short centre piece. Each half then has its own length and angles from the centre.", parent=self)
+        halves = b.addButton("Both halves alike", QMessageBox.ButtonRole.AcceptRole)
+        whole = b.addButton("Turn the whole wire", QMessageBox.ButtonRole.AcceptRole)
+        b.addButton(QMessageBox.StandardButton.Cancel)
+        b.exec()
+        return "halves" if b.clickedButton() is halves else "whole" if b.clickedButton() is whole else None
+
+    def _split(self, n):
+        q = self._plan(n)
+        q["mode"] = "halves"
+        why = self._try_plan(n, q, True)
+        if why:
+            self.app.say(why, True)
+
+    def _join(self, n):
+        q = plan_default()
+        q["slide"] = self._plan(n)["slide"]
+        why = self._try_plan(n, q, True)
+        if why:
+            self.app.say(why, True)
+
     def _band(self):
         here = bands.at(self.p.design.freq)
         rows = [("None chosen" if not here else bands.title(here[0]), None)]
@@ -212,8 +335,18 @@ class DesignTab(Tab):
             d.values()
         except ValueError as e:
             d.params[k] = old
-            self.app.say(str(e), True)
-            return
+            return str(e)
+        try:
+            d.model()                                      # sizes that fit no antenna, such as tubes longer than their element
+        except ValueError as e:
+            d.params[k] = old
+            try:
+                d.model()
+            except ValueError:                             # it was already wrong: take the change, which may be the cure
+                d.params[k] = text
+                self._edited()
+                return None
+            return str(e)
         self._edited()
 
     def _add_value(self):
@@ -542,14 +675,19 @@ class DesignTab(Tab):
         a, t = np.radians(q["phi"]), np.radians(q["theta"])
         u = np.array([np.sin(t) * np.cos(a), np.sin(t) * np.sin(a), np.cos(t)])
         base = mid if r.ground == "free" else np.array([mid[0], mid[1], 0])
-        # the arrow starts clear of every wire, so it is never read as part of the antenna: past the antenna's own reach along u, plus a gap
-        P = np.array([q for w in m.wires for q in (w.a, w.b)], float)
-        reach = float(np.max((P - base) @ u))
-        gap = max(size, 1e-3) * .25
-        common.arrows(v, "beam", base + u * (max(reach, 0.0) + gap), u[None] * max(size, 1e-3) * .45, "s3", 2)
+        # A solid arrow in a colour no part of the antenna has, lifted clear of the wires and past their front, so it never
+        # lines up with the boom or an element and is never read as part of the antenna
+        ends = np.array([q for w in m.wires for q in (w.a, w.b)], float)
+        up = np.array([0, 0, 1.0]) - u * u[2]
+        if np.linalg.norm(up) < .3:                        # pointing up or down: lift it sideways
+            up = np.array([1.0, 0, 0]) - u * u[0]
+        up /= np.linalg.norm(up)
+        s = max(size, 1e-3)
+        start = base + u * (max(float(np.max((ends - base) @ u)), 0.0) + s * .15) + up * (max(float(np.max((ends - base) @ up)), 0.0) + s * .35)
+        common.pointer(v, "strongest", start, u * s * .22, "s4")
+        v.label("strongest_text", start + u * s * .22, "Strongest direction", "s4", 11)
         v.corner_text("tl", f"{self.p.design.name}   {q['gain']:.1f} dBi")
-        v.corner_text("bl", "Colour along the wires: current, from grey (none) to orange (most). Pink dot: feed point. "
-                            "Green arrow, set apart from the antenna: strongest direction, not a wire")
+        v.corner_text("bl", "Wire colour: current, from grey (none) to orange (most). Pink dot: feed point. Purple arrow: strongest direction")
         if self.fit:
             v.look(base, size * 3.2)
             self.fit = False

@@ -377,7 +377,8 @@ def parts(design, wiring=None, spare=.05, unit="m", wall=.058 * .0254):
             r["length"] += length * n * (1 + spare)
     for w in m.wires:
         alu = "lumin" in w.material
-        for L, r, n in ([(L * 2 if i == 0 else L, r, 1 if i == 0 else 2) for i, (L, r) in enumerate(w.taper)] if w.taper else [(w.length(), w.r, 1)]):
+        steps = [(L, r, 1) for L, r in w.taper] if w.one_side else [(L * 2 if i == 0 else L, r, 1 if i == 0 else 2) for i, (L, r) in enumerate(w.taper)]
+        for L, r, n in (steps if w.taper else [(w.length(), w.r, 1)]):
             rod = 2 * r < .004
             size = f"{show(2 * r, unit)} across"
             if rod:

@@ -9,16 +9,25 @@ import math
 import re
 
 UNITS = {"mm": 1e-3, "cm": 1e-2, "m": 1.0, "km": 1e3, "in": .0254, '"': .0254, "ft": .3048, "'": .3048, "mil": 2.54e-5, "deg": 1.0}
+# the ways people write them, in any case; each maps to a key of UNITS
+SPELLED = {"millimetre": "mm", "millimetres": "mm", "millimeter": "mm", "millimeters": "mm", "centimetre": "cm", "centimetres": "cm",
+           "centimeter": "cm", "centimeters": "cm", "metre": "m", "metres": "m", "meter": "m", "meters": "m", "kilometre": "km",
+           "kilometres": "km", "kilometer": "km", "kilometers": "km", "inch": "in", "inches": "in", "foot": "ft", "feet": "ft",
+           "mils": "mil", "degree": "deg", "degrees": "deg", "°": "deg", **{k: k for k in UNITS}}
 FUNCS = {"sqrt": math.sqrt, "sin": lambda x: math.sin(math.radians(x)), "cos": lambda x: math.cos(math.radians(x)),
          "tan": lambda x: math.tan(math.radians(x)), "log": math.log, "log10": math.log10, "abs": abs, "min": min, "max": max, "round": round}
 _OPS = {ast.Add: lambda a, b: a + b, ast.Sub: lambda a, b: a - b, ast.Mult: lambda a, b: a * b, ast.Div: lambda a, b: a / b,
         ast.Pow: lambda a, b: a ** b, ast.Mod: lambda a, b: a % b}
-_UNIT = re.compile(r"(?<![\w.])((?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*(mm|cm|km|mil|m|in|ft|deg|\"|')(?![\w])")
+_NUM = r"((?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)"
+_WORDS = "|".join(re.escape(k) for k in sorted(SPELLED, key=len, reverse=True))
+_UNIT = re.compile(rf"(?<![\w.]){_NUM}\s*({_WORDS})(?![\w])", re.IGNORECASE)
+_FEET_INCHES = re.compile(rf"(?<![\w.]){_NUM}\s*(?:'|ft|foot|feet)\s*{_NUM}\s*(?:\"|in|inch|inches)(?![\w])", re.IGNORECASE)   # 8' 9" or 8 ft 9 in
 CONST = {"pi": math.pi}
 
 
 def _tree(text):
-    s = _UNIT.sub(lambda m: f"({m[1]}*{UNITS[m[2]]!r})", str(text).strip()).replace("^", "**").replace("λ", "wavelength")
+    s = _FEET_INCHES.sub(lambda m: f"({m[1]}*{UNITS['ft']!r}+{m[2]}*{UNITS['in']!r})", str(text).strip())
+    s = _UNIT.sub(lambda m: f"({m[1]}*{UNITS[SPELLED[m[2].lower()]]!r})", s).replace("^", "**").replace("λ", "wavelength")
     if not s:
         raise ValueError("A value is missing")
     try:

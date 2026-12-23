@@ -1,6 +1,8 @@
 """What every tab shares: background work, formula boxes, the polar plot, and drawing an antenna."""
 from __future__ import annotations
 
+import re
+
 import numpy as np
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QPainter, QPen, QPolygonF
@@ -75,39 +77,69 @@ class Later(QTimer):
 
 
 class Formula(QLineEdit):
-    """A length or number typed as a formula. The answer shows in the tip; a wrong formula turns red and is not used."""
+    """A length or number typed as a formula. The answer shows in the tip; a wrong formula turns red, is said in the status bar
+    (through `complain`, set by the window) and is not used. A bare number in a length box takes the unit the box showed."""
+    complain = None
+    BARE = re.compile(r"\s*[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\s*")
+    ENDS = re.compile(r"(?:\d|\.)\s*(" + P._WORDS + r")\s*$", re.IGNORECASE)
 
-    def __init__(self, text, fn, known=None, tip="", length=True, unit="m"):
+    def __init__(self, text, fn, known=None, tip="", length=True, unit="m", blank=""):
+        """blank: what an empty box means, shown greyed in it; empty: an empty box is wrong."""
         super().__init__(str(text))
         self.fn, self.known, self.tip, self.length, self.unit, self.last = fn, known or (lambda: {}), tip, length, unit, str(text)
+        self.blank = blank
+        self.setPlaceholderText(blank)
         self.setMinimumWidth(80)
         self.editingFinished.connect(self._done)
         self.show_value()
 
     def value(self):
+        """The number, or None for an empty box that may be empty."""
+        if self.blank and not self.text().strip():
+            return None
         return P.evaluate(self.text(), self.known())
 
     def show_value(self):
         try:
             v = self.value()
-            t = P.show(v, self.unit) if self.length else f"{v:.6g}"
+            t = self.blank if v is None else P.show(v, self.unit) if self.length else f"{v:.6g}"
             self.setStyleSheet("")
         except ValueError as e:
             t = str(e)
             self.setStyleSheet(f"border-color: {theme.c('error')};")
-        self.setToolTip(f"{self.tip}\n= {t}\nFormulas may use f (MHz), wavelength, the names here, and units: mm, cm, m, in, ft".strip())
+        self.setToolTip((f"{self.tip}\n= {t}\nFormulas may use f (MHz), wavelength, the names here, and units: mm, cm, m, in, ft, 8' 9\"."
+                         + (f"\nA bare number means {self.bare_unit()}" if self.length else "")).strip())
+
+    def bare_unit(self):
+        """The unit a bare number typed here means: the one the box showed, else the window's."""
+        m = self.ENDS.search(self.last)
+        return m[1] if m else ("ft" if self.unit == "ft" else "m")
 
     def _done(self):
         t = self.text().strip()
+        if self.length and self.BARE.fullmatch(t) and float(t) != 0:
+            t = f"{t} {self.bare_unit()}"
+            self.setText(t)
         if t == self.last:
             return
         self.show_value()
         try:
             self.value()
-        except ValueError:
+        except ValueError as e:
+            self.refuse(str(e))
+            return
+        why = self.fn(t)                               # fn may refuse a good formula with a reason, such as a tube longer than its element
+        if isinstance(why, str):
+            self.refuse(why)
             return
         self.last = t
-        self.fn(t)
+
+    def refuse(self, why):
+        """Mark the box wrong and say why; the old value stays in use."""
+        self.setStyleSheet(f"border-color: {theme.c('error')};")
+        self.setToolTip(f"{self.tip}\nNot used: {why}".strip())
+        if Formula.complain:
+            Formula.complain(f"Not used: {why}")
 
 
 class Tab(QWidget):
@@ -344,3 +376,30 @@ def arrows(view, name, P0, vec, color, width=2, opacity=1.0):
     V = np.concatenate([P0, tip, tip - vec * .28 + side * L * .12, tip - vec * .28 - side * L * .12])
     i = np.arange(n)
     view.lines(name, V, np.concatenate([np.c_[i, i + n], np.c_[i + n, i + 2 * n], np.c_[i + n, i + 3 * n]]), color, width, opacity, front="near")
+
+
+def pointer(view, name, P0, vec, color, sides=12):
+    """One solid arrow from P0 along vec: a round shaft and a cone, so it never reads as a wire or a line."""
+    P0, vec = np.asarray(P0, float), np.asarray(vec, float)
+    L = float(np.linalg.norm(vec))
+    if L <= 0:
+        view.remove(name)
+        return
+    u = vec / L
+    a = np.cross(u, [0, 0, 1.0]) if abs(u[2]) < .9 else np.cross(u, [1.0, 0, 0])
+    a /= np.linalg.norm(a)
+    b = np.cross(u, a)
+    t = np.linspace(0, 2 * np.pi, sides, endpoint=False)
+    ring = np.cos(t)[:, None] * a + np.sin(t)[:, None] * b
+    neck = P0 + vec * .65
+    shaft, head = .035 * L, .11 * L
+    V = np.concatenate([P0 + ring * shaft, neck + ring * shaft, neck + ring * head, [P0, neck, P0 + vec]])
+    c0, cn, tip = 3 * sides, 3 * sides + 1, 3 * sides + 2
+    F = []
+    for k in range(sides):
+        j = (k + 1) % sides
+        F += [[k, j, sides + j], [k, sides + j, sides + k],          # shaft
+              [c0, j, k],                                            # its back cap
+              [cn, 2 * sides + k, 2 * sides + j],                     # the cone's base
+              [2 * sides + k, tip, 2 * sides + j]]                    # the cone
+    view.mesh(name, V, np.array(F), color, smooth=False)

@@ -13,6 +13,7 @@ from .. import __version__, legal
 from ..const import data_dir
 from ..project import SUFFIX, Project, _plain, example
 from . import theme
+from .common import Formula
 from .widgets import Tabs, button, label, projects
 
 NAME = "Antenna Test Lab"
@@ -61,6 +62,7 @@ class Window(QMainWindow):
         b.setContentsMargins(10, 4, 10, 4)
         self.status, self.bar, self.stop_b = label("", "muted", False), QProgressBar(), button("Stop", self._stop, "Stop the work in progress")
         self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        Formula.complain = lambda t: self.say(t, True)
         self.bar.setFixedWidth(180)
         self.bar.setTextVisible(False)
         b.addWidget(self.status, 1)

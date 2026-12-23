@@ -30,3 +30,19 @@
 - Results after QRZ (2026-12-19): full suite 60 passed, 1 failed: `test_new_window_parts` with "the window did not come to rest" (the wait in `check.spin` ran out). It passed alone (8 s) and with `test_new_parts.py` + `test_qrz.py` (24 passed), so it looks intermittent under a long run; watch for it. `main.py check` ok in every step.
 - The report no longer opens the browser when the window runs quiet (tests, `main.py check`): each test run used to open a saved report page.
 - Results 2026-12-19: full suite 55 passed; `main.py check` ok in every step (solver, solids, lab, links, rest, extras, window).
+
+## 2026-12-22, released as 0.0.4 on 2026-12-23 (user report: "changing the length doesn't update the model"; "the arrow is massive and looks connected")
+
+- Length boxes (`common.Formula`): a bare number takes the unit the box showed ("110" in a box of "102.5 in" is 110 in, not 110 m), and the text is rewritten with it. A refused value turns the box red and says why in the status bar (`Formula.complain`, set by the window). The handler may refuse with a reason: `DesignTab._param` refuses sizes that build no antenna (tubes longer than their element), and keeps the old value.
+- `params`: units in any case and spelled out (inches, feet, metres, meters, centimetres...), and feet with inches (`8' 9"`, `8 ft 9 in`).
+- **Edit every wire** writes the tip step of a stepped tube as `: radius`, so the tip takes up the rest when a wire is lengthened; the step errors say what to do.
+- The direction arrow (`common.pointer`): a small solid purple arrow labelled "Strongest direction", lifted above the antenna and past its front. Decision 4 in `docs/DECISIONS.md` updated.
+- Not reproduced: in tests, committing a Sizes box (Enter, Tab, clicking the next box or the picture) always updated the model. The likely cause of the report was a bare number taken as metres or a refused spelling with only a red border. Ask the user if it still happens.
+- Tests: `tests/test_length_edits.py` (15). With `test_window.py` and `test_engine.py`: 52 passed.
+- **Elements on the boom** (user's request): `Design.placement`, `antennas.place`, `elements`, `plan_default`; panel section in `DesignTab._elements`. Slide along the boom; the first angle asks "Both halves alike" (split: centre piece + two halves, each with length from centre, sweep, droop) or "Turn the whole wire" (turn in plane, tip about the boom). Halves are `Wire.one_side` with `inset`; own-wire steps write them as `>inset; steps`. Wind load and parts list take one-sided halves. Decisions 24 and 25.
+- Tests: `tests/test_elements.py` (9). Full suite 2026-12-22: 85 passed. `main.py check`: ok in every step.
+- Later the same day (user: "the solver cannot take these wires" at a 205 in half length; "sizes need to correspond with the edit wires boxes"):
+  - `nec.uniform` (stepped tube to plain tube) failed near halves of 0.35 and 1 wave: it gave a 1e300 m radius, so one point of the SWR sweep threw. Now it matches reflection angles (`_gamma`, finite through reactance poles), keeps the fit only when its radius lies between the tubes' own, and otherwise keeps their mean radius and fits the length alone. 0 of 2379 fits fail; sweeps are smooth; the article Yagi gives the same 53.06 + j2.14 ohm.
+  - The two-driver Yagi's Sizes are whole lengths (`len1..len3`, 205 / 193 / 190 in). Old projects convert on load (`antennas._whole_lengths`).
+  - **Edit every wire** keeps the Sizes (`Design.labels` keeps their names) and writes every cell that is a plain sum of them as a formula (`antennas._formulas`: each size nudged, linearity checked with two joint probes). A **Pieces** column carries the template's segment counts: before, own wires of the end-fed half wave, J-pole, loop and helix gave different results from their templates (end-fed 56 % off). Every template now matches its own wires within 1e-4.
+  - Full suite: 88 passed.

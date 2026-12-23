@@ -192,8 +192,9 @@ def beams(model, s):
         a, b = np.array(w.a, float), np.array(w.b, float)
         L, mid = np.linalg.norm(b - a), (a + b) / 2
         u = (b - a) / L
-        if feet.get(k) == 0.0:
-            out.append(Beam(w.name, a, u, [(L, w.r, min(s.wall, w.r))], METALS.get(w.material, metal)))
+        if feet.get(k) == 0.0 or w.one_side:                           # held at its start: a vertical's foot, half of a split element
+            secs = [(x, r, min(s.wall, r)) for x, r in w.taper] if w.taper else [(L, w.r, min(s.wall, w.r))]
+            out.append(Beam(w.name, a, u, secs, METALS.get(w.material, metal)))
             continue
         for sign in (1, -1):
             secs = [(x, r, min(s.wall, r)) for x, r in w.taper] if w.taper else [(L / 2, w.r, min(s.wall, w.r))]

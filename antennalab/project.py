@@ -143,7 +143,7 @@ def example():
     """The 10 m Yagi with two driven elements, in a small lab with a wall, ready to try every tab."""
     from .shielding import PRESETS
     p = Project([Design.new("phased_yagi", 28.5e6, "10 m Yagi, heavy tubes"), Design.new("phased_yagi", 28.5e6, "10 m Yagi, medium tubes"), Design.new("ground_plane", 146e6, "2 m ground plane")])
-    p.designs[1].params.update(half1="103 in", half2="97 in", half3="95.5 in", r1="0.3125 in", r2="0.25 in", r3="0.1875 in", s1="36 in", s2="33 in")
+    p.designs[1].params.update(len1="206 in", len2="194 in", len3="191 in", r1="0.3125 in", r2="0.25 in", r3="0.1875 in", s1="36 in", s2="33 in")
     p.lab["sources"] = [dict(design=2, on=True, x=0.0, y=0.0, z=1.5, turn=0.0, power=10.0, phase=0.0)]
     p.walls = [Wall((2.0, -2.5), (2.0, 2.5), 2.6, 0.0, PRESETS[7], name="Concrete wall")]
     p.lab["probes"] = [[1.0, 0.0, 1.5], [4.0, 0.0, 1.5]]

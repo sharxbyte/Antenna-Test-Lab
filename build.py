@@ -18,7 +18,7 @@ import quiet
 
 ROOT = Path(__file__).parent
 OUT = ROOT / "dist" / "AntennaTestLab"
-VERSION = "0.0.3.5"
+VERSION = "0.0.4"
 # only the parts of imagecodecs that elevation maps use
 CODECS = ["_imcd", "_shared", "_shared_cython", "_zlib", "_deflate", "_lzma", "_zstd", "_lerc", "_jpeg", "_numpy"]
 # Left out of the compile: not used by the program, though a development venv or another package may bring them.

@@ -4,19 +4,20 @@
 
 At the first start the program shows what its results are and are not: read it and accept it to go on. **Help** holds it again, a **Directory** of useful radio sites, **Station settings** (your callsign, time zone and QRZ.com login, kept between sessions) and a joke chicken calculator that is clearly not engineering.
 
-Lengths take units and formulas: `5 m`, `16 ft`, `102.5 in`, `wavelength / 4`, `0.95 * half1`. Ctrl+Z undoes any change. The buttons at the top right change units and colours. In every 3D picture: right drag turns, middle drag moves, the wheel zooms.
+Lengths take units and formulas: `5 m`, `16 ft`, `102.5 in`, `8' 9"`, `105 inches`, `wavelength / 4`, `0.95 * len1`. A bare number takes the unit the box showed: typing `110` over `102.5 in` gives `110 in`. A value that cannot be used turns its box red, the status line at the bottom says why, and the old value stays. Ctrl+Z undoes any change. The buttons at the top right change units and colours. In every 3D picture: right drag turns, middle drag moves, the wheel zooms.
 
 ## Antenna design
 
 Choose an antenna with **New**. It sizes itself for the frequency or band you pick. Change any size and the result follows.
 
 - **Tuning**: choose what may change, then **Make it resonate** or **Lowest SWR**.
-- **Edit every wire** turns a template into your own wires, feed points, coils, capacitors, traps and lines.
+- **Elements on the boom** (Yagis and the log-periodic): every element stays centred on the boom unless you move it. Choose an element, then **Slide along the boom**, or give it an angle. The first angle asks how: **Turn the whole wire** turns it about its centre (**Turned**: its left end forward; **Tipped**: its left end up; left as seen looking the way the beam points). **Both halves alike** splits it into a short centre piece on the boom, which keeps the feed and the phasing line, and two halves. Each half has its own length from the centre (empty: the half length in Sizes), sweep (+ forward) and droop (+ down). **Join into one straight wire** or **Straighten** puts it back. A split element of stepped tubes is an estimate: split but straight, it reads up to 4 % off the whole element.
+- **Edit every wire** turns a template into your own wires, feed points, coils, capacitors, traps and lines. The sizes stay on the left, and every table cell that is a plain sum of them is written as one (`-len1 / 2`, `x2`, `s1: r1; s2: r2; : r3`), so changing a size still moves the wires. Cells that are not (angles, fitted curves) are numbers. **Pieces** is how many segments the solver cuts a wire into; empty lets it choose. A stepped tube's last step has no length (`: radius`), so it takes up the rest when the wire is made longer. Steps starting with `>` belong to half of a split element: they run from its start, after how far that start is from the centre.
 - **⋯** imports and exports NEC files and saves the pattern.
 - **Ground**: free space, perfect ground, or real ground at a height.
 - **Assistant**: say what the antenna is for, and any of frequency, power, range, room and height allowed. **Suggest** solves each style that suits and lists gain, SWR, size and the ideal height, and the best height within your limit. **Make this** adds it, sized and tuned. Choose a style first to have only its sizes worked out.
 - **Two driven dipoles, phased (W8JK type)** under Beams: set the phase between them. 180° close-spaced is two-way end-fire; about 135° at an eighth of a wave is one way.
-- The **Smith chart** under the SWR plots shows the feed point over the swept band; kept results are dashed. **Lobe scale** stretches the pattern's differences so the way it points stands out. The green arrow, set apart from the wires, marks the strongest direction.
+- The **Smith chart** under the SWR plots shows the feed point over the swept band; kept results are dashed. **Lobe scale** stretches the pattern's differences so the way it points stands out. The small purple arrow labelled "Strongest direction" floats above and in front of the antenna, apart from every wire, and points the strongest way.
 - Antenna design holds what radiates and carries the signal: elements, feed lines, matching. What holds it belongs in CAD.
 
 ## CAD
