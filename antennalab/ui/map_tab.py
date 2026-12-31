@@ -9,7 +9,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QInputDialog, QLineEdit, QSlider
 
 from .. import foxhunt, globe, grid, ground, landcover, links, nec, obstacles, qrz, results, sky, sun, terrain, weather
-from ..const import EARTH_R_EFF
+from ..const import EARTH_R_EFF, user_dir
+from ..project import HOME_MAP, MAP_SUFFIX, load_map, save_map
 from . import common, plots, theme
 from .help import qrz_client
 from .common import Tab
@@ -85,6 +86,12 @@ class MapTab(Tab):
                   button("Open a file", self._file, "GeoTIFF, HGT, ASC or a grey picture"), stretch=True))
         if s.map is not None:
             p.add(row(button("Fetch trees and buildings", self._cover, "Land cover from ESA WorldCover: woods and towns stand in the way of the signal. Uses the internet"), button("Remove the map", self._clear), stretch=True))
+            home = user_dir() / HOME_MAP
+            p.add(row(button("Save the map", self._save_map, f"The map, its place and the structures on it, as a {MAP_SUFFIX} file to open in any project"),
+                      button("Keep for new projects", self._keep_map, "New projects start on this map. The map is also kept in every saved project and in the last session"),
+                      *([button("Stop keeping it", self._forget_map, "New projects start without a map")] if home.exists() else []), stretch=True))
+            if home.exists():
+                p.add(label("A map is kept for new projects", "muted"))
         elif s.kind == "land":
             p.add(label("Flat land is used until a map is fetched", "muted"))
         p.field("Open ground", Choice([(g.replace(" (ITU)", ""), g) for g in links.known_grounds()], s.ground, lambda v: self._site("ground", v)))
@@ -410,6 +417,8 @@ class MapTab(Tab):
 
     def _st(self, k, v, rebuild=False):
         self.p.station[k] = v
+        if k == "design":                                  # the station's antenna is the one every tab shows
+            self.p.current, self.fit = v, True
         self._edited(rebuild)
 
     def _rx(self, k, v):
@@ -440,8 +449,17 @@ class MapTab(Tab):
         self.run.start(lambda p, s: terrain.fetch_map(lat, lon, width, lambda x, t=None: p(x), stop=s), done, "Fetching the land")
 
     def _file(self):
-        f, _ = QFileDialog.getOpenFileName(self, "Open a height map", documents(), "Height maps (*.tif *.tiff *.hgt *.asc *.png *.jpg *.bmp)")
+        f, _ = QFileDialog.getOpenFileName(self, "Open a height map", documents(), f"Height maps (*{MAP_SUFFIX} *.tif *.tiff *.hgt *.asc *.png *.jpg *.bmp)")
         if not f:
+            return
+        if f.lower().endswith(MAP_SUFFIX):
+            try:
+                load_map(self.p.site, f)
+            except (ValueError, OSError) as e:
+                self.app.say(str(e), True)
+                return
+            self.cover, self.fit, self.places, self.path = None, True, [], None
+            self._edited(True)
             return
         try:
             m = terrain.read_map(f)
@@ -460,6 +478,24 @@ class MapTab(Tab):
         s = self.p.site
         s.map, s.cover_grid, s.kind, self.cover, self.fit = m, None, "land", None, True
         self._edited(True)
+
+    def _save_map(self):
+        f, _ = QFileDialog.getSaveFileName(self, "Save the map", documents((self.p.site.map.name or "Map") + MAP_SUFFIX), f"Antenna Test Lab maps (*{MAP_SUFFIX})")
+        if f:
+            self.app.guard(lambda: save_map(self.p.site, f if f.endswith(MAP_SUFFIX) else f + MAP_SUFFIX), f"Saved {f}. Open a file opens it again")
+
+    def _keep_map(self):
+        self.app.guard(lambda: save_map(self.p.site, user_dir() / HOME_MAP), "New projects will start on this map")
+        self.refresh()
+
+    def _forget_map(self):
+        try:
+            (user_dir() / HOME_MAP).unlink()
+        except OSError as e:
+            self.app.say(f"The kept map could not be removed: {e}", True)
+            return
+        self.app.say("New projects start without a map")
+        self.refresh()
 
     def _clear(self):
         s = self.p.site

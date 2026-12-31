@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QFileDialog, QHeaderView, QSplitter, QTableWidget,
 
 from .. import nec, station
 from . import theme
+from . import common
 from .common import Later, Tab
 from .widgets import Choice, Number, button, documents, label, remember, row
 
@@ -143,8 +144,7 @@ class StationTab(Tab):
         self.diagram.joined.connect(self._join)
         self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(["Item", "Size", "Number", "Total length", "Note", "Find it"])
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        common.resizable(self.table, self.app.settings, "station_columns")
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         s = QSplitter(Qt.Orientation.Vertical)
         s.addWidget(self.diagram)

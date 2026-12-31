@@ -10,8 +10,8 @@ from PySide6.QtGui import QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QFileDialog, QHBoxLayout, QMainWindow, QMenu, QMessageBox, QProgressBar, QStackedWidget, QVBoxLayout, QWidget
 
 from .. import __version__, legal
-from ..const import data_dir
-from ..project import SUFFIX, Project, _plain, example
+from ..const import data_dir, user_dir
+from ..project import SESSION, SUFFIX, Project, _plain, example, fresh
 from . import theme
 from .common import Formula
 from .widgets import Tabs, button, label, projects
@@ -96,6 +96,7 @@ class Window(QMainWindow):
 
     def changed(self):
         """The project was changed by the user: remember how it was, and let the other tabs catch up when they are opened."""
+        self.p.follow()
         now = self._state()
         if now == self.mark:
             return
@@ -124,6 +125,7 @@ class Window(QMainWindow):
         self._reload()
 
     def _reload(self):
+        self.p.follow()
         for t in self.pages:
             t.stale = True
         self.stack.currentWidget().shown()
@@ -142,7 +144,7 @@ class Window(QMainWindow):
         m = QMenu(self)
         m.addAction("New\tCtrl+N", self.new)
         m.addAction("Open...\tCtrl+O", self.open)
-        m.addAction("Open the example", lambda: self.leave() and self.use(example()))
+        m.addAction("Open the demo", lambda: self.leave() and self.use(example()))
         m.addSeparator()
         m.addAction("Save\tCtrl+S", self.save)
         m.addAction("Save as...", self.save_as)
@@ -188,7 +190,10 @@ class Window(QMainWindow):
 
     def new(self):
         if self.leave():
-            self.use(Project())
+            p, note = fresh()
+            self.use(p)
+            if note:
+                self.say(note, True)
 
     def open(self):
         if not self.leave():
@@ -220,6 +225,22 @@ class Window(QMainWindow):
         self._words()
         self.say(f"Saved {f}")
         return True
+
+    def remember(self):
+        """What the start screen offers as the last session: the project's own file, or for a project never saved under a
+        name, a copy of it with its map in the user's folder."""
+        if self.quiet:
+            return
+        if self.p.path:
+            self.settings.setValue("last_project", self.p.path)
+            return
+        f = user_dir() / SESSION
+        try:
+            self.p.save(f, copy=True)
+        except OSError as e:
+            QMessageBox.warning(self, NAME, f"The session could not be kept for next time: {e}")
+            return
+        self.settings.setValue("last_project", str(f))
 
     def guard(self, fn, said):
         """Do something with a file, and say how it went."""
@@ -281,6 +302,7 @@ class Window(QMainWindow):
         if not self.leave():
             e.ignore()
             return
+        self.remember()
         for t in self.pages:
             t.run.wait()
             if getattr(t, "view", None) is not None:
@@ -295,11 +317,22 @@ def run(path=None):
     if sys.platform == "win32":
         import ctypes
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("sharxbyte.AntennaTestLab")
-    w = Window()
+    settings = QSettings("AntennaTestLab", "AntennaTestLab")
+    theme.set_theme(settings.value("theme", "dark"))
     from .help import accepted
-    if not accepted(w, w.settings):
+    if not accepted(None, settings):
         return 0
-    w.showMaximized()
+    note = ""
     if path:
+        w = Window(None, settings)
         w.open_path(path)
+    else:
+        from .start import Start
+        s = Start(settings)
+        if not s.exec() or s.project is None:
+            return 0
+        w, note = Window(s.project, settings), s.note
+    w.showMaximized()
+    if note:
+        w.say(note, True)
     return app.exec()

@@ -28,3 +28,4 @@ Oak,680,60,12.5,Wood (ITU),"USDA Wood Handbook, clear straight-grained wood at 1
 Plywood,600,25,8.0,Plywood (ITU),"Usual handbook value, entered from memory: check the maker's data sheet",unverified
 Concrete,2400,2.5,25,Concrete (ITU),"Usual handbook value, entered from memory: check the maker's data sheet. Strength in tension, without steel",unverified
 "Ceramic, porcelain",2400,50,70,Porcelain,"Usual handbook value, entered from memory: check the maker's data sheet. It breaks without warning",unverified
+"EMT conduit, galvanised steel",7850,205,200,Zinc,"Taken as ""Steel pipe, galvanised"", entered from memory: check the maker's data sheet or ANSI C80.3",unverified

@@ -21,13 +21,13 @@ Made from the text of Title 47; see [RESEARCH.md](../docs/RESEARCH.md).
 |---|---|---|
 | [permittivity.csv](materials/permittivity.csv) | Permittivity and loss at single frequencies: plastics, wood, glass, stone, ceramics, laminates | 100 |
 | [itu_p2040_4_fits.csv](materials/itu_p2040_4_fits.csv) | Building materials and ground, as formulas in frequency (ITU-R P.2040-4) | 38 |
-| [conductors.csv](materials/conductors.csv) | Conductivity of metals, with the range of use | 6 |
+| [conductors.csv](materials/conductors.csv) | Conductivity of metals, with the range of use; zinc stands for the surface of EMT conduit | 7 |
 | [shields.csv](materials/shields.csv) | Foils and meshes: wire size and spacing. Nominal trade sizes | 7 |
 | [thermal.csv](materials/thermal.csv) | Expansion, stiffness, strength and heat, by temperature | 396 |
 | [coverage.csv](materials/coverage.csv) | How each material stands up to water | 56 |
 | [coax.csv](feedlines/coax.csv) | Coaxial cables: impedance, velocity and loss (a and b in loss = a sqrt(f) + b f) | 25 |
 | [hardware_store.csv](materials/hardware_store.csv) | Hardware-store finds (EMT, PVC, driveway markers, copper pipe, tape measure, foil tape): which material each is and its nominal trade size, estimated | 11 |
-| [structural.csv](materials/structural.csv) | Masts, booms, insulators and hardware-store finds: density, strength, stiffness, radio material | 29 |
+| [structural.csv](materials/structural.csv) | Masts, booms, insulators and hardware-store finds (EMT conduit included): density, strength, stiffness, radio material | 30 |
 
 ## Terrain, weather and air
 

@@ -21,6 +21,10 @@ from .windload import Setup
 
 SUFFIX = ".antproj"
 FORMAT = 1
+MAP_SUFFIX = ".antmap"
+HOME_MAP = "home map" + MAP_SUFFIX                    # in the user's folder: the map new projects start with
+SESSION = "last session" + SUFFIX                     # in the user's folder: an unnamed project as it was when the program closed
+MAP_FIELDS = ("dx", "dy", "x0", "y0", "name", "credit", "lat", "lon", "step", "low")
 
 
 def lab():
@@ -54,6 +58,17 @@ class Project:
     def design(self):
         return self.designs[min(self.current, len(self.designs) - 1)]
 
+    def follow(self):
+        """One antenna for every tab: the lab's first antenna and the map's own station are the chosen design. Added antennas
+        and other stations keep their own choice."""
+        self.current = max(0, min(self.current, len(self.designs) - 1))
+        if self.lab["sources"]:
+            self.lab["sources"][0]["design"] = self.current
+        self.station["design"] = self.current
+        for s in self.lab["sources"][1:] + self.station["others"]:
+            s["design"] = max(0, min(s.get("design", 0), len(self.designs) - 1))
+        return self
+
     # ------------------------------------------------------------ plain data
     def to_dict(self):
         """Everything but the map's grids."""
@@ -81,10 +96,11 @@ class Project:
         self.station, self.receiver, self.wind = {**station(), **deepcopy(d["station"])}, known(Receiver, d["receiver"]), known(Setup, d["wind"])
         self.wiring, self.sun = Wiring.from_dict(d["wiring"]), deepcopy(d["sun"])
         self.checks = deepcopy(d.get("checks", {}))
-        return self
+        return self.follow()
 
     # ------------------------------------------------------------ files
-    def save(self, path):
+    def save(self, path, copy=False):
+        """copy: a copy kept elsewhere (the last session); the project keeps its own file name."""
         from .ground import CoverMap
         path = Path(path)
         tmp = path.with_suffix(".part")
@@ -95,7 +111,7 @@ class Project:
             keep = dict(g.__dict__)
             if name == "map":
                 grids["map_q"] = keep["q"]
-                about["map"] = {k: keep[k] for k in ("dx", "dy", "x0", "y0", "name", "credit", "lat", "lon", "step", "low")}
+                about["map"] = {k: keep[k] for k in MAP_FIELDS}
             else:
                 assert isinstance(g, CoverMap)
                 grids["cover_k"] = keep["k"]
@@ -107,7 +123,8 @@ class Project:
                 np.savez_compressed(b, **grids)
                 z.writestr("grids.npz", b.getvalue())
         tmp.replace(path)
-        self.path = str(path)
+        if not copy:
+            self.path = str(path)
 
     @staticmethod
     def load(path):
@@ -121,14 +138,63 @@ class Project:
         p = Project().take(d)
         a = d.get("grids", {})
         if "map" in a:
-            m = dict(a["map"])
-            z = m.pop("low") + g["map_q"].astype(float) * m.pop("step")
-            p.site.map = HeightMap(z, **m)
+            p.site.map = _height_map(a["map"], g["map_q"])
         if "cover" in a:
             c = {k: (tuple(v) if k == "tiles" else v) for k, v in a["cover"].items()}
             p.site.cover_grid = CoverMap(g["cover_k"], **c)
         p.path = str(path)
         return p
+
+
+def _height_map(about, q):
+    m = dict(about)
+    z = m.pop("low") + np.asarray(q).astype(float) * m.pop("step")
+    return HeightMap(z, **m)
+
+
+def save_map(site, path):
+    """The map of a site with what says where it is and what lies on it (land or sea, structures), as its own file."""
+    m = site.map
+    if m is None:
+        raise ValueError("There is no map to keep")
+    about = dict(map={k: m.__dict__[k] for k in MAP_FIELDS}, site={k: deepcopy(v) for k, v in site.__dict__.items() if k not in ("map", "cover_grid")})
+    path = Path(path)
+    tmp = path.with_suffix(".part")
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("map.json", json.dumps(about, indent=1, default=_plain))
+        b = io.BytesIO()
+        np.savez_compressed(b, map_q=m.q)
+        z.writestr("map.npz", b.getvalue())
+    tmp.replace(path)
+
+
+def load_map(site, path):
+    """Put a map saved by save_map on a site, with its place, kind of land and structures."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            about = json.loads(z.read("map.json"))
+            q = np.load(io.BytesIO(z.read("map.npz")), allow_pickle=False)["map_q"]
+    except (zipfile.BadZipFile, KeyError, json.JSONDecodeError):
+        raise ValueError(f"{Path(path).name} is not a map saved by this program") from None
+    for k, v in about.get("site", {}).items():
+        if k in Site.__dataclass_fields__ and k not in ("map", "cover_grid"):
+            setattr(site, k, v)
+    site.map, site.cover_grid = _height_map(about["map"], q), None
+    return site
+
+
+def fresh(design=None):
+    """(project, note): a new project with one antenna (a dipole if none is given), on the map kept for new projects if there
+    is one. note says what went wrong with the kept map, or is empty."""
+    from .const import user_dir
+    p = Project([design] if design is not None else [Design.new("dipole")])
+    home = user_dir() / HOME_MAP
+    if home.exists():
+        try:
+            load_map(p.site, home)
+        except (ValueError, OSError) as e:
+            return p, f"The map kept for new projects could not be read ({e}): this project starts without it"
+    return p, ""
 
 
 def _plain(x):
@@ -144,9 +210,10 @@ def example():
     from .shielding import PRESETS
     p = Project([Design.new("phased_yagi", 28.5e6, "10 m Yagi, heavy tubes"), Design.new("phased_yagi", 28.5e6, "10 m Yagi, medium tubes"), Design.new("ground_plane", 146e6, "2 m ground plane")])
     p.designs[1].params.update(len1="206 in", len2="194 in", len3="191 in", r1="0.3125 in", r2="0.25 in", r3="0.1875 in", s1="36 in", s2="33 in")
-    p.lab["sources"] = [dict(design=2, on=True, x=0.0, y=0.0, z=1.5, turn=0.0, power=10.0, phase=0.0)]
+    p.lab["sources"] = [dict(design=0, on=True, x=0.0, y=0.0, z=1.5, turn=0.0, power=10.0, phase=0.0)]
     p.walls = [Wall((2.0, -2.5), (2.0, 2.5), 2.6, 0.0, PRESETS[7], name="Concrete wall")]
     p.lab["probes"] = [[1.0, 0.0, 1.5], [4.0, 0.0, 1.5]]
     p.station.update(design=0, power=100.0, height=12.0, reach=40_000.0, mode="SSB voice")
     p.receiver = Receiver("Mobile", 2.0, 0.0, 2700.0, 10.0, 10.0, "Rural")
-    return p
+    p.lab["view"]["size"] = 12.0                       # the 10 m Yagi is 5.2 m across
+    return p.follow()

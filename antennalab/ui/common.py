@@ -66,6 +66,26 @@ class Runner(QObject):
             self.job.wait(20_000)
 
 
+def resizable(table, settings, key, widths=None):
+    """Columns the user can drag wider or narrower, that keep their widths between sessions. The last one fills the rest."""
+    from PySide6.QtWidgets import QHeaderView
+    h = table.horizontalHeader()
+    h.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+    h.setStretchLastSection(True)
+    h.setMinimumSectionSize(36)
+    old = settings.value(key)
+    if old:
+        try:
+            for i, x in enumerate(str(old).split(",")[:table.columnCount()]):
+                table.setColumnWidth(i, max(36, int(x)))
+        except ValueError:
+            settings.remove(key)                           # written by something else: start again from the usual widths
+    else:
+        for i in range(table.columnCount()):
+            table.setColumnWidth(i, (widths or {}).get(i, 110))
+    h.sectionResized.connect(lambda *_: settings.setValue(key, ",".join(str(table.columnWidth(i)) for i in range(table.columnCount()))))
+
+
 class Later(QTimer):
     """Calls a function once, a moment after the last of several changes."""
 

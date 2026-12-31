@@ -1,7 +1,7 @@
 name,material,shape,outside_mm,wall_mm,width_mm,use,source,status
-"EMT conduit, 1/2 in trade size","Steel pipe, galvanised",tube,17.9,1.07,,"Masts, booms, ground-plane radials","Nominal trade size of US electrical metallic tubing (ANSI C80.3), as remembered","estimated: measure your part"
-"EMT conduit, 3/4 in trade size","Steel pipe, galvanised",tube,23.4,1.24,,"Masts and booms","Nominal trade size of US electrical metallic tubing (ANSI C80.3), as remembered","estimated: measure your part"
-"EMT conduit, 1 in trade size","Steel pipe, galvanised",tube,29.5,1.45,,"Masts","Nominal trade size of US electrical metallic tubing (ANSI C80.3), as remembered","estimated: measure your part"
+"EMT conduit, 1/2 in trade size","EMT conduit, galvanised steel",tube,17.9,1.07,,"Masts, booms, ground-plane radials","Nominal trade size of US electrical metallic tubing (ANSI C80.3), as remembered","estimated: measure your part"
+"EMT conduit, 3/4 in trade size","EMT conduit, galvanised steel",tube,23.4,1.24,,"Masts and booms","Nominal trade size of US electrical metallic tubing (ANSI C80.3), as remembered","estimated: measure your part"
+"EMT conduit, 1 in trade size","EMT conduit, galvanised steel",tube,29.5,1.45,,"Masts","Nominal trade size of US electrical metallic tubing (ANSI C80.3), as remembered","estimated: measure your part"
 "PVC pipe, schedule 40, 1/2 in","PVC, rigid",tube,21.3,2.77,,"Spreaders, J-pole and loop supports, radome sleeves","Nominal size, ASTM D1785 schedule 40, as remembered","estimated: measure your part"
 "PVC pipe, schedule 40, 3/4 in","PVC, rigid",tube,26.7,2.87,,"Spreaders, short masts","Nominal size, ASTM D1785 schedule 40, as remembered","estimated: measure your part"
 "PVC pipe, schedule 40, 1 in","PVC, rigid",tube,33.4,3.38,,"Short masts, radomes","Nominal size, ASTM D1785 schedule 40, as remembered","estimated: measure your part"

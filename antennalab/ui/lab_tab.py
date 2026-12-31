@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from collections import OrderedDict
 from copy import deepcopy
 
 import numpy as np
@@ -30,6 +31,9 @@ def kinds():
     return obstacles.walls() + shielding.shields()[0]
 
 
+KEEP = 8                                               # solved antennas kept, so switching back is quick
+
+
 class LabTab(Tab):
     title = "Antenna Lab"
 
@@ -41,7 +45,7 @@ class LabTab(Tab):
 
     def __init__(self, app):
         super().__init__(app)
-        self.solved = {}                                   # design as text -> (Model, Result)
+        self.solved = OrderedDict()                        # design as text -> (Model, Result): the last few only, or every edit would be kept
         self.parts, self.key, self.want, self.grid = {}, {}, None, None
         self.sel, self.drawing, self.start, self.fit, self.phase = 0, False, None, True, 0.0
         self.later = Later(self, self.solve, 300)
@@ -80,7 +84,7 @@ class LabTab(Tab):
         p.head("Antennas in the room")
         for i, s in enumerate(lab["sources"]):
             s["design"] = min(s["design"], len(self.p.designs) - 1)
-            p.add(row(check("", s["on"], lambda v, s=s: self._put(s, "on", v), "Switch this antenna on or off"), Choice([(d.name, k) for k, d in enumerate(self.p.designs)], s["design"], lambda v, s=s: self._put(s, "design", v))))
+            p.add(row(check("", s["on"], lambda v, s=s: self._put(s, "on", v), "Switch this antenna on or off" + (". It is the antenna chosen in every tab" if i == 0 else "")), Choice([(d.name, k) for k, d in enumerate(self.p.designs)], s["design"], lambda v, s=s: self._put(s, "design", v))))
             p.field("x, y", row(self.metres(s["x"], lambda v, s=s: self._put(s, "x", v)), self.metres(s["y"], lambda v, s=s: self._put(s, "y", v))))
             if self.p.designs[s["design"]].ground == "free":
                 p.field("Height", self.metres(s["z"], lambda v, s=s: self._put(s, "z", v)))
@@ -193,6 +197,8 @@ class LabTab(Tab):
 
     def _put(self, d, k, v, again=True):
         d[k] = v
+        if k == "design" and self.p.lab["sources"] and d is self.p.lab["sources"][0]:
+            self.p.current, self.fit = v, True             # the first antenna is the one every tab shows
         if k == "design":
             self._edited(True)
         elif again:
@@ -415,6 +421,9 @@ class LabTab(Tab):
                 if t not in solved:
                     m = d.model()
                     solved[t] = m, nec.solve(m, d.freq, d.ground, d.earth, 1.0, d.z0)
+                    while len(solved) > KEEP:
+                        solved.popitem(last=False)
+                solved.move_to_end(t)
                 m, r = solved[t]
                 grounded = d.ground != "free"
                 src = fields.Source.of(r, (s["x"], s["y"], 0.0 if grounded else s["z"]), s["turn"], split=2, name=d.name)

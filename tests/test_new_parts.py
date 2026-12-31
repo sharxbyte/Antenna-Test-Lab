@@ -162,7 +162,8 @@ def test_new_window_parts(win, tmp_path, monkeypatch):
     spin(app, w)
     m = w.pages[3]
     m._tool("other")
-    m.p.station["others"].append(dict(name="Station 2", x=2000.0, y=0.0, height=10.0, design=0, power=5.0, loss=1.0, turn=0.0))
+    # the own station follows the chosen antenna (one antenna for every tab), now the assistant's: the other one uses it too
+    m.p.station["others"].append(dict(name="Station 2", x=2000.0, y=0.0, height=10.0, design=w.p.current, power=5.0, loss=1.0, turn=0.0))
     m.p.site.things.append(__import__("antennalab").obstacles.make("rebar", [[1000, -100], [1000, 100]]))
     m.p.station["bearings"] += [[0.0, 0.0, 45.0], [1000.0, 0.0, 315.0]]
     m.refresh()
@@ -197,7 +198,7 @@ def test_cad_parts_ghost_and_held_load(win):
     c._material(c.body.parts[0], "hw:EMT conduit, 1/2 in trade size")
     c._part(c.body.parts[0], "carries", True)
     spin(app, w)
-    assert c.body.parts[0]["material"] == "Steel pipe, galvanised" and c.body.parts[0]["preset"].startswith("EMT")
+    assert c.body.parts[0]["material"] == "EMT conduit, galvanised steel" and c.body.parts[0]["preset"].startswith("EMT")
     assert "ghost" in c.view.actors and c.shape is not None
     c.body.parts.append(sketch.new_part("Part 2"))
     c._drop_part(1)

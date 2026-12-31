@@ -378,6 +378,7 @@ class CadTab(Tab):
                 p.add(button(f"Add to {d.name}", lambda: self._wires(False)))
         p.head("Solid")
         p.add(Choice([("Add a step...", None)] + [(v[0], k) for k, v in sketch.FEATURES.items() if k != "solid"], None, self._add), button("Import STEP, IGES or BREP", self._import))
+        p.add(button("Design a coil or balun...", self._coil, "An air coil, a coax choke or a ferrite-ring choke or transformer: as a part here, a STEP or STL file, or a load on a wire"))
         for i, f in enumerate(b.features):
             p.add(row(check("", f["on"], lambda v, f=f: self._put(f, "on", v), "Switch this step off without losing it"), button(("▾ " if i == self.feat else "▸ ") + f"{i + 1}. {f['name']}", lambda i=i: (setattr(self, "feat", i), self.refresh())), stretch=True))
             if i == self.feat:
@@ -704,6 +705,11 @@ class CadTab(Tab):
             self.feat, self.fit = len(self.body.features) - 1, True
             self._edited(True)
         self.run.start(lambda p, s: sketch.imported(path), done, "Reading the file")
+
+    def _coil(self):
+        from .coil_dialog import CoilDialog
+        CoilDialog(self.app).exec()
+        self.refresh()
 
     def _wires(self, new):
         s = self.sk

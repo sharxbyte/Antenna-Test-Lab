@@ -355,7 +355,7 @@ class Design:
     kind: str = "dipole"                              # key of TEMPLATES, or "own"
     freq: float = 14.2e6
     params: dict = field(default_factory=dict)        # name -> formula
-    rows: list = field(default_factory=list)          # own wires: [name, x1, y1, z1, x2, y2, z2, radius, material, steps, pieces], as formulas
+    rows: list = field(default_factory=list)          # own wires: [name, x1, y1, z1, x2, y2, z2, radius, material, steps, pieces, insulation, its thickness], as formulas
     feeds: list = field(default_factory=list)         # own feeds: [wire number, place, share, phase]
     loads: list = field(default_factory=list)         # [wire number, place, ohm, uH, pF, parallel]; also on a template
     lines: list = field(default_factory=list)         # own lines: [wire a, wire b, ohm, length, crossed]
@@ -372,6 +372,8 @@ class Design:
     purpose: dict = field(default_factory=dict)       # what the design assistant was asked for
     placement: dict = field(default_factory=dict)     # elements across a boom, by name: moved, turned or split (see `place`)
     labels: dict = field(default_factory=dict)        # own wires made from a template: its sizes' {name: [label, tip]}
+    follow: bool = True                               # fixed lengths are scaled when the frequency changes (see `retune`)
+    halves: bool = False                              # element lengths are shown and typed as one half, from the centre
 
     @staticmethod
     def new(kind, freq=14.2e6, name=None):
@@ -380,6 +382,61 @@ class Design:
 
     def values(self):
         return P.resolve(self.params, self.freq)
+
+    def load_wires(self):
+        """The wires that loads are numbered by: the template's or the table's, before elements are moved on the boom."""
+        v = self.values()
+        return (self._own(v) if self.kind == "own" else TEMPLATES[self.kind].build(v)).wires
+
+    def size_label(self, k):
+        """(label, tip) of a size."""
+        if self.kind != "own":
+            return next(((a, t) for n, a, _, t in TEMPLATES[self.kind].params if n == k), (k, "Your own value"))
+        return tuple(self.labels.get(k, (k, "Your own value")))
+
+    def follows(self, k):
+        """Whether a size is scaled with the wavelength: lengths are, the thickness of tubes and wires is not."""
+        a, _ = self.size_label(k)
+        return not any(w in a.lower() for w in ("radius", "thick", "diameter of the tube", "coat"))
+
+    def mirrored(self, k):
+        """Whether a size is a whole element, end to end, that can be typed as one half of it."""
+        a, t = self.size_label(k)
+        return "end to end" in t.lower() or "both legs" in t.lower() or k in ("reflector", "driven") or bool(re.fullmatch(r"director\d+", k))
+
+    def retune(self, freq):
+        """Move to another frequency. Sizes in wavelengths follow by themselves; with `follow`, fixed lengths ("205 in") are
+        scaled by the ratio of wavelengths too, and so are plain numbers in an own-wire table, so the antenna keeps its shape in
+        wavelengths. Radii and tube thickness stay: the hardware does not change. Returns the names of what was scaled."""
+        k, done = self.freq / freq, []
+        if self.follow and abs(k - 1) > 1e-12:
+            for n, v in list(self.params.items()):
+                if self.follows(n) and P.fixed_length(v):
+                    self.params[n] = P.scaled(v, k)
+                    done.append(n)
+            bare = re.compile(r"\s*[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\s*")
+            for r in self.rows:
+                for j in range(1, 7):
+                    t = str(r[j])
+                    if bare.fullmatch(t):
+                        r[j] = f"{float(t) * k:.6g}"
+                    elif P.fixed_length(t):
+                        r[j] = P.scaled(t, k)
+                    else:
+                        continue
+                    done.append(f"{r[0]} ends")
+            for x in self.lines:
+                if P.fixed_length(str(x[3])):
+                    x[3] = P.scaled(str(x[3]), k)
+            for q in self.placement.values():
+                for side in ("left", "right"):
+                    h = q.get(side) or {}
+                    if P.fixed_length(str(h.get("length", ""))):
+                        h["length"] = P.scaled(h["length"], k)
+                if P.fixed_length(str(q.get("slide", ""))):
+                    q["slide"] = P.scaled(q["slide"], k)
+        self.freq = freq
+        return list(dict.fromkeys(done))
 
     def model(self, placed=True):
         """The wires, turned; placed: also lifted to its height when it stands over ground."""
@@ -427,6 +484,13 @@ class Design:
                 x.segs = int(round(e(str(r[10]))))
                 if x.segs < 1:
                     raise ValueError(f"{x.name}: it needs at least one piece")
+            if len(r) > 11 and str(r[11]).strip():                     # this wire's own insulation, and its thickness
+                t = e(str(r[12])) if len(r) > 12 and str(r[12]).strip() else 0.0
+                if t < 0:
+                    raise ValueError(f"{x.name}: the insulation cannot be thinner than nothing")
+                if t == 0:
+                    raise ValueError(f"{x.name}: give the thickness of its {r[11]} insulation")
+                x.coat = (t, coating_eps(str(r[11]), self.freq))
             w.append(x)
         return Model(w, [Feed(int(a), float(b), float(c), float(d)) for a, b, c, d in self.feeds],
                      lines=[Line(int(a), int(b), e(z), e(L), bool(x)) for a, b, z, L, x in self.lines])

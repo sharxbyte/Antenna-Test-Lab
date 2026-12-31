@@ -21,11 +21,28 @@ from .widgets import Choice, Number, button, check, documents, label, remember, 
 
 GROUPS = [("Wires", ["dipole", "inverted_v", "ocf", "efhw", "folded", "delta"]), ("Verticals", ["vertical", "ground_plane", "jpole", "phased"]),
           ("Beams", ["yagi3", "yagi5", "moxon", "quad", "lpda", "phased_yagi", "flattop"]), ("Loops and coils", ["loop", "helix"])]
-WIRE_HEAD = ["Name", "X start", "Y start", "Z start", "X end", "Y end", "Z end", "Radius", "Material", "Steps", "Pieces"]
+WIRE_HEAD = ["Name", "X start", "Y start", "Z start", "X end", "Y end", "Z end", "Radius", "Material", "Steps", "Pieces", "Insulation", "Its thickness"]
 
 
 def metals():
     return [n for n, m in library().items() if m.sigma]
+
+
+def insulators():
+    """Materials a wire can be coated with: everything with a permittivity and no conductivity, air left out."""
+    return sorted(n for n, m in library().items() if m.sigma is None and n != "Air" and (m.points or m.fits))
+
+
+def tube_sizes():
+    """Hardware-store tubes that conduct: (name, outside radius in m, the metal the solver uses for their surface)."""
+    from .cad_tab import hardware
+    from ..windload import structural
+    out = []
+    for h in hardware():
+        radio = getattr(structural().get(h["material"]), "radio", "") or ""
+        if h["shape"] in ("tube", "rod") and h["outside_mm"] and radio in library() and library()[radio].sigma:
+            out.append((h["name"], float(h["outside_mm"]) / 2000, radio))
+    return out
 
 
 class DesignTab(Tab):
@@ -35,11 +52,15 @@ class DesignTab(Tab):
         self.view = View3D()
         self.table = QTableWidget(0, len(WIRE_HEAD))
         self.table.setHorizontalHeaderLabels(WIRE_HEAD)
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        common.resizable(self.table, self.app.settings, "design_columns", {0: 120, **{j: 78 for j in range(1, 8)}, 8: 110, 9: 150, 10: 60, 11: 130, 12: 80})
         self.table.setToolTip("Every place and size may be a formula of the sizes on the left: change a size and the wires that use it move.\n"
                               "Steps: a tube that gets thinner, from the middle outwards, as length: radius; length: radius; : radius\n"
-                              "Pieces: how many segments the solver cuts the wire into; empty: its own choice")
+                              "Pieces: how many segments the solver cuts the wire into; empty: its own choice\n"
+                              "Insulation and its thickness: a sleeve or coat on this wire only (Metal and insulation, on the left, sets every wire at once)\n"
+                              "Click a wire in the picture to choose it: its row is chosen here, and the panel offers to split it or put a part on it")
         self.table.cellChanged.connect(self._cell)
+        self.table.itemSelectionChanged.connect(self._row_chosen)
+        self.view.clicked.connect(self._clicked)
         s = QSplitter(Qt.Orientation.Vertical)
         s.addWidget(self.view)
         box = QWidget()
@@ -62,6 +83,7 @@ class DesignTab(Tab):
         self.later = Later(self, self.solve)
         self.filling = False
         self.element = None                                # the boom element whose placement is shown
+        self.chosen, self.at = None, .5                    # the wire clicked in the picture (its number in the model), and a place along it
         self.numbers = label("", wrap=True)
         self.numbers.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.az, self.el = Polar("Seen from above, dBi"), Polar("Seen from the side, dBi")
@@ -97,16 +119,34 @@ class DesignTab(Tab):
         f.setToolTip("The frequency the antenna is made for. Sizes written with wavelength follow it")
         p.field("Frequency", f)
         p.field("Band", self._band())
+        p.add(check("Sizes follow the band", d.follow, lambda v: self._set("follow", v),
+                    "On: choosing another band or frequency scales the lengths given in inches, feet or metres by the wavelength, so the antenna "
+                    "keeps its shape. Radii and tube thickness stay. Sizes in wavelengths always follow. Then use Make it resonate to fine-tune"))
         p.field("Power", Number(d.power, "W", 1, 0, 2e6, 3, 10, lambda v: self._set("power", max(v, 1e-9))))
         p.head("Sizes")
         info = {k: (a, t) for k, a, _, t in TEMPLATES[d.kind].params} if d.kind != "own" else {k: tuple(x) for k, x in d.labels.items()}
+        if any(d.mirrored(k) for k in d.params):
+            p.add(check("Element lengths as one half", d.halves, lambda v: self._set("halves", v, True),
+                        "Type the length of one half, from the centre out to the tip: the other half is the same, mirrored. "
+                        "The size itself stays the whole length, end to end"))
         for k, v in d.params.items():
             a, t = info.get(k, (k, "Your own value"))
             plain = not any(u in v for u in ("wavelength", "in", "mm", "cm", " m", "ft"))
+            if d.halves and d.mirrored(k):
+                p.field(f"{a}, one half", Formula(P.times(v, .5), lambda s, k=k: self._param(k, P.times(s, 2)), self._known,
+                                                  f"One half, from the centre out; the other half mirrors it. {t}\nName in formulas: {k} (the whole length)", True, self.app.unit))
+                continue
             p.field(a, Formula(v, lambda s, k=k: self._param(k, s), self._known, f"{t}\nName in formulas: {k}", not plain, self.app.unit))
         p.add(row(button("Add a value", self._add_value, "A named number or length that formulas can use"), *([button("Remove a value", self._drop_value)] if d.kind == "own" and d.params else []), stretch=True))
+        self._chosen_wire(p, d)
+        self._wires_and_tubes(p, d)
         if d.kind != "own":
             self._elements(p, d)
+            if d.loads:
+                try:
+                    self._loads(p, d, [(w.name, i) for i, w in enumerate(d.load_wires())])
+                except ValueError as e:
+                    p.add(label(f"Coils, capacitors and resistors cannot be shown: {e}", "warn"))
             p.add(button("Edit every wire", self._own, "Turn this antenna into own wires with its present sizes. Wires, feeds, loads and lines can then be changed one by one"))
         else:
             self._parts(p, d)
@@ -145,6 +185,187 @@ class DesignTab(Tab):
         self._fill_table()
         self.later.start()
 
+    # ------------------------------------------------------------ a wire chosen in the picture
+    def _clicked(self, pos, mods):
+        """Choose the wire nearest the click, within a few pixels of its line on the screen; a click on nothing lets go."""
+        m = self.model
+        if m is None:
+            return
+        best, near = None, 12.0
+        for i, w in enumerate(m.wires):
+            (a, b), ok = self.view.project([w.a, w.b])
+            if not ok.all():
+                continue
+            ab, ap = b - a, np.array([pos.x(), pos.y()]) - a
+            t = float(np.clip(ap @ ab / max(ab @ ab, 1e-9), 0, 1))
+            dist = float(np.linalg.norm(ap - t * ab))
+            if dist < near:
+                best, near, self.at = i, dist, round(t, 3)
+        if best is None and self.chosen is None:
+            return
+        self.chosen = best
+        if best is not None and self.p.design.kind == "own" and best < self.table.rowCount():
+            self.filling = True
+            self.table.selectRow(best)
+            self.filling = False
+        busy = self.later.isActive()
+        self.refresh()
+        if not busy:                                       # choosing a wire changes nothing to solve
+            self.later.stop()
+            self._mark()
+
+    def _row_chosen(self):
+        if self.filling:
+            return
+        rows = {x.row() for x in self.table.selectedIndexes()}
+        if len(rows) == 1 and self.chosen != (r := rows.pop()):
+            self.chosen = r
+            self._mark()
+
+    def _mark(self):
+        """The chosen wire drawn over the antenna, thick and in a colour of its own, with the place along it."""
+        v, m = self.view, self.model
+        v.remove("chosen")
+        if m is not None and self.chosen is not None and self.chosen < len(m.wires):
+            w = m.wires[self.chosen]
+            v.lines("chosen", np.array([w.a, w.b], float), np.array([[0, 1]]), "s3", 7, .9, front="near")
+            q = np.add(w.a, np.multiply(np.subtract(w.b, w.a), self.at))
+            v.points("chosen_at", np.array([q]), "s3", 12)
+        v.redraw()
+
+    def _chosen_wire(self, p, d):
+        m = self.model
+        if self.chosen is None or m is None or self.chosen >= len(m.wires):
+            self.chosen = None
+            p.head("Wires in the picture")
+            p.add(label("Click a wire in the picture to choose it: then split it, or put an insulator, coil, capacitor, resistor or feed on it.", "muted"))
+            return
+        w = m.wires[self.chosen]
+        p.head(f"Chosen wire: {w.name}")
+        p.add(label(f"{self.length(w.length())} long, radius {self.length(w.r)}, {w.material}" + (f", insulated {self.length(w.coat[0])} (εr {w.coat[1]:.2g})" if w.coat else "")
+                    + ". Click elsewhere to let go.", "muted"))
+        if d.kind != "own":
+            p.add(button("Edit every wire, to change this one", self._own, "Turn the template into own wires; this wire stays chosen"))
+            return
+        n = Number(self.at, "", 1, 0, 1, 3, .05, lambda v: (setattr(self, "at", v), self._mark()))
+        n.setToolTip("0: its start, 1: its end. Clicking on the wire sets it too")
+        p.field("Place along it", n)
+        p.add(row(button("Split here", lambda: self._split_wire(self.chosen, self.at), "Two wires that meet here: a connection point other wires can start from"),
+                  button("New wire from here", lambda: self._branch(self.chosen, self.at), "Splits the wire here and starts a new wire at the point, going up"), stretch=True))
+        p.add(row(button("Insulator here", lambda: self._insulator(self.chosen, self.at), "Breaks the wire for the radio: a small capacitance in series, as a gap or an egg insulator is"),
+                  button("Coil, capacitor or resistor here", lambda: self._load_here(self.chosen, self.at), "A part in series; its values are under Coils, capacitors and resistors"), stretch=True))
+        p.add(row(button("Feed here", lambda: self._feed_here(self.chosen, self.at), "A feed point at this place"),
+                  button("Delete this wire", lambda: (self.table.selectRow(self.chosen), self._delete_wire()), "With its feeds, parts and lines"), stretch=True))
+
+    @staticmethod
+    def _lerp(a, b, t):
+        """The formula of a point a share t of the way from a to b: a number when both are numbers."""
+        if Formula.BARE.fullmatch(str(a)) and Formula.BARE.fullmatch(str(b)):
+            return f"{float(a) + (float(b) - float(a)) * t:.6g}"
+        return f"({a}) * {1 - t:.6g} + ({b}) * {t:.6g}"
+
+    def _split_wire(self, i, t, say=True):
+        """Wire i becomes two that meet at the share t along it; feeds, parts and lines move to the half they were on."""
+        d = self.p.design
+        t = float(t)
+        r = d.rows[i] + [""] * (len(WIRE_HEAD) - len(d.rows[i]))
+        if not .001 < t < .999:
+            self.app.say("Choose a place between the ends of the wire", True)
+            return None
+        if str(r[9]).strip():
+            self.app.say(f"{r[0]} is a stepped tube: split its steps into two wires by hand", True)
+            return None
+        mid = [self._lerp(r[1 + k], r[4 + k], t) for k in range(3)]
+        a = [r[0] + " a", *r[1:4], *mid, *r[7:9], "", "", *r[11:13]]
+        b = [r[0] + " b", *mid, *r[4:7], *r[7:9], "", "", *r[11:13]]
+        d.rows[i:i + 1] = [a, b]
+
+        def move(x, k_wire, k_at):
+            if x[k_wire] > i:
+                x[k_wire] += 1
+            elif x[k_wire] == i:
+                if x[k_at] <= t:
+                    x[k_at] = round(x[k_at] / t, 6)
+                else:
+                    x[k_wire], x[k_at] = i + 1, round((x[k_at] - t) / (1 - t), 6)
+        for x in d.feeds:
+            move(x, 0, 1)
+        for x in d.loads:
+            move(x, 0, 1)
+        for x in d.lines:
+            x[0] += x[0] > i
+            x[1] += x[1] > i
+        self.chosen, self.at = i, 1.0
+        if say:
+            self.app.say(f"{r[0]} is now {a[0]} and {b[0]}, which meet at the point. New wires may start there")
+        self._edited(True)
+        return mid
+
+    def _branch(self, i, t):
+        d = self.p.design
+        name = d.rows[i][0]
+        mid = self._split_wire(i, t, False) if .001 < t < .999 else [d.rows[i][1 + k] if t <= .001 else d.rows[i][4 + k] for k in range(3)]
+        if mid is None:
+            return
+        up = f"{.05 * C0 / d.freq:.4g}"
+        top = mid[:2] + [f"({mid[2]}) + {up}" if not Formula.BARE.fullmatch(str(mid[2])) else f"{float(mid[2]) + float(up):.6g}"]
+        r = d.rows[i]
+        d.rows.append([f"Wire {len(d.rows) + 1}", *mid, *top, r[7], r[8], "", ""])
+        self.chosen, self.at = len(d.rows) - 1, .5
+        self.app.say(f"A new wire starts on {name}, going up {self.length(float(up))}: change its far end in the table")
+        self._edited(True)
+
+    def _insulator(self, i, t):
+        pf, ok = QInputDialog.getDouble(self, "Insulator", "Its capacitance, pF (small: nearly an open gap):", 1.0, .01, 1000, 3)
+        if ok:
+            self.p.design.loads.append([i, float(t), "0", "0", f"{pf:g}", False])
+            self.app.say(f"Insulator on {self.p.design.rows[i][0]}: {pf:g} pF in series. Type your insulator's own capacitance if you know it")
+            self._edited(True)
+
+    def _load_here(self, i, t):
+        self.p.design.loads.append([i, float(t), "0", "1", "0", False])
+        self.app.say("A 1 µH coil is on the wire: change it, or make it a capacitor or resistor, under Coils, capacitors and resistors")
+        self._edited(True)
+
+    def _feed_here(self, i, t):
+        d = self.p.design
+        d.feeds.append([i, float(t), 1.0, 0.0])
+        self.app.say("Feed point added" + (": with several feeds, set the share of current and phase of each" if len(d.feeds) > 1 else ""))
+        self._edited(True)
+
+    def _wires_and_tubes(self, p, d):
+        """One metal and one insulation for every wire, and tube sizes from the hardware store for the radii."""
+        p.head("Metal and insulation")
+        lib = library()
+        names = [("As each wire says" if d.kind == "own" else "As the template says", "")] + [
+            (n + (" (galvanised steel, EMT)" if n == "Zinc" else "") + (" (estimated)" if lib[n].status in ("unverified", "estimated") else ""), n) for n in metals()]
+        w = Choice(names, d.metal, lambda v: self._set("metal", v))
+        w.setToolTip("The metal of every wire and tube, for its loss. Zinc stands for galvanised steel such as EMT conduit: only its zinc surface is "
+                     "modelled, so at low HF, where the coat is thinner than the skin depth, the real loss is higher")
+        p.field("Metal of every wire", w)
+        w = Choice([("Bare", "")] + [(n, n) for n in insulators()], d.coating, lambda v: self._set("coating", v, True))
+        w.setToolTip("Insulation, sleeve or paint on every wire, by its material: it slows the wave, so the antenna resonates lower")
+        p.field("Insulation", w)
+        if d.coating:
+            p.field("Its thickness", Formula(d.coat, lambda v: self._set("coat", v), self._known, "Of the insulation, all round the wire", True, self.app.unit))
+        radii = [k for k in d.params if not d.follows(k) and "radius" in d.size_label(k)[0].lower()]
+        if radii and tube_sizes():
+            k = radii[0] if len(radii) == 1 else None
+            opts = [("Hardware-store tube for the radius...", None)] + [(f"{n} ({r * 2000:.1f} mm across)", n) for n, r, _ in tube_sizes()]
+            w = Choice(opts, None, lambda v: v and self._tube(v, radii))
+            w.setToolTip("Sets " + (f"{d.size_label(k)[0]}" if k else "every radius") + " to the tube's outside radius and the metal to its surface. "
+                         "Trade sizes are nominal: measure your tube")
+            p.add(w)
+
+    def _tube(self, name, radii):
+        d = self.p.design
+        n, r, radio = next(x for x in tube_sizes() if x[0] == name)
+        for k in radii:
+            d.params[k] = f"{r * 1000:.4g} mm"
+        d.metal = radio
+        self.app.say(f"{n}: radius {r * 1000:.4g} mm, metal {radio}. Nominal trade size (estimated): measure your tube")
+        self._edited(True)
+
     def _parts(self, p, d):
         """Feeds, loads and lines of own wires."""
         n = [(r[0], i) for i, r in enumerate(d.rows)]
@@ -166,15 +387,7 @@ class DesignTab(Tab):
                 p.add(button("Remove this feed", lambda i=i: drop(d.feeds, i)))
         if d.rows:
             p.add(button("Add a feed point", lambda: (d.feeds.append([0, .5, 1.0, 0.0]), self._edited(True))))
-        p.head("Coils, capacitors and resistors")
-        for i, x in enumerate(d.loads):
-            p.field("On wire", Choice(n, x[0], lambda v, i=i: put(d.loads, i, 0, v)))
-            p.field("Place along it", Number(x[1], "", 1, 0, 1, 3, .05, lambda v, i=i: put(d.loads, i, 1, v)))
-            for k, t in ((2, "Ohm"), (3, "Microhenry"), (4, "Picofarad")):
-                p.field(t, Formula(x[k], lambda v, i=i, k=k: put(d.loads, i, k, v), self._known, "0 for none", False))
-            p.add(check("Side by side (a trap)", bool(x[5]), lambda v, i=i: put(d.loads, i, 5, v), "Off: one after the other"), button("Remove this part", lambda i=i: drop(d.loads, i)))
-        if d.rows:
-            p.add(button("Add a part", lambda: (d.loads.append([0, .5, "0", "1", "0", False]), self._edited(True))))
+        self._loads(p, d, n)
         if len(d.rows) > 1 or d.lines:
             p.head("Lines between wires")
             for i, x in enumerate(d.lines):
@@ -185,6 +398,25 @@ class DesignTab(Tab):
                 p.add(check("Crossed", bool(x[4]), lambda v, i=i: put(d.lines, i, 4, v), "The two conductors swap sides once"), button("Remove this line", lambda i=i: drop(d.lines, i)))
             if len(d.rows) > 1:
                 p.add(button("Add a line", lambda: (d.lines.append([0, 1, "250", "0", False]), self._edited(True))))
+
+    def _loads(self, p, d, n):
+        """Coils, capacitors, resistors and insulators on the wires, of own wires or of a template."""
+        def put(rows, i, k, v):
+            rows[i][k] = v
+            self._edited()
+
+        def drop(rows, i):
+            rows.pop(i)
+            self._edited(True)
+        p.head("Coils, capacitors and resistors")
+        for i, x in enumerate(d.loads):
+            p.field("On wire", Choice(n, x[0], lambda v, i=i: put(d.loads, i, 0, v)))
+            p.field("Place along it", Number(x[1], "", 1, 0, 1, 3, .05, lambda v, i=i: put(d.loads, i, 1, v)))
+            for k, t in ((2, "Ohm"), (3, "Microhenry"), (4, "Picofarad")):
+                p.field(t, Formula(x[k], lambda v, i=i, k=k: put(d.loads, i, k, v), self._known, "0 for none", False))
+            p.add(check("Side by side (a trap)", bool(x[5]), lambda v, i=i: put(d.loads, i, 5, v), "Off: one after the other"), button("Remove this part", lambda i=i: drop(d.loads, i)))
+        if n:
+            p.add(button("Add a part", lambda: (d.loads.append([0, .5, "0", "1", "0", False]), self._edited(True)), "Or click a wire in the picture and put it where it belongs"))
 
     # ------------------------------------------------------------ elements on the boom
     def _elements(self, p, d):
@@ -324,7 +556,15 @@ class DesignTab(Tab):
             self.later.start()
 
     def _set(self, k, v, rebuild=False):
-        setattr(self.p.design, k, v)
+        d = self.p.design
+        if k == "freq":
+            old = d.freq
+            done = d.retune(v)
+            if done:
+                self.app.say(f"Sizes scaled by {old / v:.4g} for {v / 1e6:.6g} MHz: " + ", ".join(d.size_label(n)[0] if n in d.params else n for n in done[:6])
+                             + (" and more" if len(done) > 6 else "") + ". Make it resonate fine-tunes the length")
+        else:
+            setattr(d, k, v)
         self._edited(rebuild or k == "freq")
 
     def _param(self, k, text):
@@ -373,7 +613,7 @@ class DesignTab(Tab):
             self._edited(True)
 
     def _choose(self, i):
-        self.p.current, self.fit = i, True
+        self.p.current, self.fit, self.chosen = i, True, None
         self._edited(True)
 
     def _new(self):
@@ -465,7 +705,40 @@ class DesignTab(Tab):
         m.addAction("Import a NEC file", self._import)
         m.addAction("Export a NEC file", self._export)
         m.addAction("Save the pattern as CSV", self._save_pattern).setEnabled(self.result is not None)
+        m.addSeparator()
+        m.addAction("Export a PDF drawing: views, dimensions, cut list, performance", self._drawing)
+        m.addAction("Export the CAD model: STEP, STL or DXF", self._cad_model)
+        m.addAction("Design a coil or balun...", self._coil)
         m.exec(self.cursor().pos())
+
+    def _coil(self):
+        from .coil_dialog import CoilDialog
+        CoilDialog(self.app).exec()
+        self.refresh()
+
+    def _drawing(self):
+        from . import drawing
+        d = deepcopy(self.p.design)
+        f, _ = QFileDialog.getSaveFileName(self, "Export a PDF drawing", documents(d.name + " drawing.pdf"), "PDF (*.pdf)")
+        if not f:
+            return
+        f = f if f.lower().endswith(".pdf") else f + ".pdf"
+        unit, call = self.app.unit, self.app.settings.value("callsign", "") or ""
+        self.run.start(lambda pr, st: drawing.solve(d, pr, st), lambda out: self.app.guard(lambda: drawing.write(d, f, out, unit, call), f"Saved {f}"),
+                       "Working out the drawing")
+
+    def _cad_model(self):
+        from .. import export
+        d = deepcopy(self.p.design)
+        f, kind = QFileDialog.getSaveFileName(self, "Export the CAD model", documents(d.name + ".step"),
+                                              "STEP, millimetres (*.step);;STL, millimetres (*.stl);;DXF centre lines, millimetres (*.dxf)")
+        if not f:
+            return
+        ext = ".stl" if "STL" in kind else ".dxf" if "DXF" in kind else ".step"
+        f = f if f.lower().endswith(ext) else f + ext
+        fn = {".stl": export.write_stl, ".dxf": export.write_dxf, ".step": export.write_step}[ext]
+        self.run.start(lambda pr, st: fn(d, f), lambda _: self.app.say(f"Saved {f}. Each tube is its own solid; overlaps and clamps are not drawn"),
+                       "Writing the CAD model")
 
     def _rename(self):
         n, ok = QInputDialog.getText(self, "Rename", "Name:", QLineEdit.EchoMode.Normal, self.p.design.name)
@@ -529,6 +802,8 @@ class DesignTab(Tab):
             for j, v in enumerate(r):
                 if j == 8:
                     t.setCellWidget(i, j, Choice(metals(), v, lambda m, i=i: self._cell_set(i, 8, m)))
+                elif j == 11:
+                    t.setCellWidget(i, j, Choice([("Bare", "")] + [(n, n) for n in insulators()], v, lambda m, i=i: self._cell_set(i, 11, m)))
                 else:
                     t.setItem(i, j, QTableWidgetItem(str(v)))
         self.filling = False
@@ -593,6 +868,8 @@ class DesignTab(Tab):
         s = nec.swr(z, d.z0)
         b = nec.band(f, s)
         self.app.results[d.name] = r
+        for k in [k for k in self.app.results if k not in {x.name for x in self.p.designs}]:
+            del self.app.results[k]                        # renamed or deleted antennas: their results are not wanted again
         w = [f"Gain {q['gain']:.2f} dBi ({q['gain'] - 2.15:.2f} dBd), strongest {q['elevation']:.0f}° above the horizon" if r.ground != "free" or q["elevation"] else f"Gain {q['gain']:.2f} dBi ({q['gain'] - 2.15:.2f} dBd)",
              f"Impedance {r.z[0].real:.1f} {'+' if r.z[0].imag >= 0 else '−'} j{abs(r.z[0].imag):.1f} Ω, SWR {r.swr:.2f} against {d.z0:g} Ω"]
         if len(r.z) > 1:
@@ -691,7 +968,7 @@ class DesignTab(Tab):
         if self.fit:
             v.look(base, size * 3.2)
             self.fit = False
-        v.redraw()
+        self._mark()
 
     def _pattern_on(self, on):
         self.show_pattern = on

@@ -219,6 +219,12 @@ class Panel(QScrollArea):
         self.reset()
 
     def reset(self):
+        """A new, empty column. The old one is deleted only once the window is back in its event loop: the panel is often built
+        again from a signal of one of its own boxes, and QScrollArea.setWidget would delete that box while it is still sending."""
+        old = self.takeWidget()
+        if old is not None:
+            old.hide()
+            old.deleteLater()
         w = QWidget()
         w.setObjectName("panel")
         self.box = QVBoxLayout(w)

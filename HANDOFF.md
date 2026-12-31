@@ -46,3 +46,13 @@
   - The two-driver Yagi's Sizes are whole lengths (`len1..len3`, 205 / 193 / 190 in). Old projects convert on load (`antennas._whole_lengths`).
   - **Edit every wire** keeps the Sizes (`Design.labels` keeps their names) and writes every cell that is a plain sum of them as a formula (`antennas._formulas`: each size nudged, linearity checked with two joint probes). A **Pieces** column carries the template's segment counts: before, own wires of the end-fed half wave, J-pole, loop and helix gave different results from their templates (end-fed 56 % off). Every template now matches its own wires within 1e-4.
   - Full suite: 88 passed.
+
+## 2026-12-31, for 0.0.5 (user's list in ROADMAP "For 0.0.5")
+
+- The three crashes were one bug (decision 28): `Panel.reset` deleted the panel while one of its boxes was still sending. Fixed in `widgets.Panel.reset` (take the widget, `deleteLater`). Reproduced first with real key presses (access violation on the 6th mast edit). `check.spin` now also runs deferred deletes, as the real event loop does, or tests would pile up old panels.
+- Built: sizes follow the band (`Design.retune`, `params.fixed_length/scaled/times`), half lengths (`Design.halves`, `mirrored`), resizable table columns (`common.resizable`), map save/keep/session (`project.save_map/load_map/fresh`, `Window.remember`, `ui/start.py`), one antenna for every tab (`Project.follow`), PDF drawing (`ui/drawing.py`), CAD export (`export.py`), wires chosen in the picture with split/branch/insulator/part/feed (`DesignTab._clicked`, `_chosen_wire`...), per-wire insulation (table columns 11-12), metal/insulation/tube size for every wire, coils and baluns (`coils.py`, `ui/coil_dialog.py`), zinc and EMT data rows, bounded Lab cache.
+- Memory: widgets and Python objects stay flat over repeated rebuilds of every tab (scratch measurement). The Lab's `solved` cache was unbounded; now 8.
+- Tests: `tests/test_suite_005.py`.
+- Results 2026-12-31: new tests 21 passed; full suite 108 passed, 1 failed (`test_new_window_parts`: its second station used design 0 while the own station now follows the assistant's new design; test updated, passes). `main.py check` ok in every step. Memory over 40 rounds of rebuilding every tab: widgets 1053 and Python objects 133421 every round; working set levels off near 498 MB from round 20 (undo history fills to its 100).
+- Culled after the full suite (passing, feature unchanged and not shared): `tests/test_qrz.py`, in git at b4d341e.
+- Released as 0.0.5 (the user wrote "0.5"; taken as the next of the 0.0.x pre-releases).

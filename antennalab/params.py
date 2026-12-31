@@ -103,6 +103,44 @@ def resolve(table, freq):
     return out
 
 
+def fixed_length(text):
+    """The unit of a fixed length such as "205 in", "8' 9\"" or "1.2 m + 3 cm", or None: a formula with names (wavelength,
+    other sizes), a bare number, or an angle."""
+    t = str(text)
+    if not t.strip() or names_in(t):
+        return None
+    words = [SPELLED[m[2].lower()] for m in _UNIT.finditer(t)] + (["in"] if _FEET_INCHES.search(t) else [])
+    words = [{"'": "ft", '"': "in"}.get(w, w) for w in words if w != "deg"]
+    if not words or "deg" in [SPELLED[m[2].lower()] for m in _UNIT.finditer(t)]:
+        return None
+    return words[0]
+
+
+def scaled(text, k):
+    """A fixed length times k, written in its own first unit ("205 in" * 0.5 is "102.5 in"); anything else unchanged."""
+    u = fixed_length(text)
+    if u is None:
+        return str(text)
+    v = evaluate(text) * k / UNITS[u]
+    return f"{v:.6g} {u}"
+
+
+_WAVES = re.compile(rf"\s*{_NUM}\s*\*\s*(?:wavelength|λ)\s*")
+
+
+def times(text, k):
+    """A formula k times as large, written as simply as it allows: "205 in" * 2 is "410 in", "0.239 * wavelength" * 2 is
+    "0.478 * wavelength", anything else is wrapped: "2 * (len1 - gap)"."""
+    t = str(text).strip()
+    if fixed_length(t):
+        return scaled(t, k)
+    if m := _WAVES.fullmatch(t):
+        return f"{float(m[1]) * k:.6g} * wavelength"
+    if re.fullmatch(_NUM, t):
+        return f"{float(t) * k:.6g}"
+    return f"{k:g} * ({t})"
+
+
 def show(metres, unit="m"):
     """A length in the unit people would use for it."""
     if unit == "ft":

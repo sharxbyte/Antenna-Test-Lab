@@ -125,10 +125,13 @@ def window():
 
 
 def spin(app, w, most=120.0):
-    """Let the window work until every tab is at rest."""
+    """Let the window work until every tab is at rest. Widgets let go of with deleteLater are deleted too, as the program's own
+    event loop does (processEvents alone never does it)."""
+    from PySide6.QtCore import QEvent
     end, calm = time.time() + most, time.time() + .5
     while time.time() < calm:
         app.processEvents()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         time.sleep(.01)
         if any(t.run.busy() or getattr(t, "later", None) is not None and t.later.isActive() for t in w.pages):
             calm = time.time() + .2

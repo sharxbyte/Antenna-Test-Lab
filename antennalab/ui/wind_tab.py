@@ -32,7 +32,7 @@ class WindTab(Tab):
         self.info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.table = QTableWidget(0, 5)
         self.table.setHorizontalHeaderLabels(["Part", "Load", "Yields at", "Advised limit", "Tip bends"])
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        common.resizable(self.table, self.app.settings, "wind_columns")
         self.table.verticalHeader().hide()
         self.table.setMinimumHeight(230)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)

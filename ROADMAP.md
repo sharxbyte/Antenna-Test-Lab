@@ -25,6 +25,10 @@ Built in 0.0.2: band units, the arrow, Smith chart, Help (directory, disclaimer,
 - [ ] The Moxon size formula, and the effective heights used with the Bullington method, were written from memory. Check them against their sources.
 - [ ] Concrete, brick and plaster below 1 GHz: the ITU-R P.2040 value at 1 GHz is used, and the program says so. Find HF and VHF measurements.
 - [ ] Pages that could not be opened: `docs/RESEARCH_PAGES_TO_OPEN.md`.
+- [ ] Zinc in `conductors.csv` (5.90e-8 ohm m, CRC handbook, entered from memory): check the page. Find the zinc thickness of EMT (ANSI C80.3) and model the steel under it where the coat is thinner than the skin depth.
+- [ ] `EMT conduit, galvanised steel` in `structural.csv` copies the galvanised pipe row: find EMT's own strength.
+- [ ] Coils: self-capacitance and self-resonance from a sourced formula (Medhurst, or Knight's fit to it); ferrite chokes from the maker's complex permeability once the mixes are in (section 4).
+- [ ] Sizes follow the band: decide with the user whether coils and capacitors on the wires should scale too (L and C with the size keep the same resonance).
 
 ## 2. Antenna engine
 
